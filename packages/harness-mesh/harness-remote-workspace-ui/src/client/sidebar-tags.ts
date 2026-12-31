@@ -40,17 +40,10 @@ function parseRemoteSessionId(sessionId: string): { deviceNetId: string; session
   return { deviceNetId: rest.slice(0, sep), sessionId: rest.slice(sep + 1) }
 }
 
-export function resolveRemoteBadgeText(lang?: string): {
+export function resolveRemoteBadgeText(_lang?: string): {
   remoteTag: string
   sectionLabel: string
 } {
-  const normalized = (lang ?? '').trim().toLowerCase()
-  if (normalized.startsWith('zh')) {
-    return {
-      remoteTag: '远程',
-      sectionLabel: '远程设备',
-    }
-  }
   return {
     remoteTag: 'Remote',
     sectionLabel: 'Remote',

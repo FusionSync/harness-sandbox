@@ -1,4 +1,4 @@
-package api
+package api_test
 
 import (
 	"bytes"
@@ -9,424 +9,620 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+	"github.com/gorilla/websocket"
+
+	"github.com/harness-sandbox/harness-sandbox/internal/control/api"
 	"github.com/harness-sandbox/harness-sandbox/internal/control/auth"
-	"github.com/harness-sandbox/harness-sandbox/internal/control/autoscale"
-	"github.com/harness-sandbox/harness-sandbox/internal/control/grant"
 	"github.com/harness-sandbox/harness-sandbox/internal/control/ice"
+	"github.com/harness-sandbox/harness-sandbox/internal/control/instance"
 	"github.com/harness-sandbox/harness-sandbox/internal/control/lease"
 	"github.com/harness-sandbox/harness-sandbox/internal/control/mesh"
+	"github.com/harness-sandbox/harness-sandbox/internal/control/policy"
 	"github.com/harness-sandbox/harness-sandbox/internal/control/signal"
+	"github.com/harness-sandbox/harness-sandbox/internal/control/store"
 	"github.com/harness-sandbox/harness-sandbox/internal/pkg/clock"
-	"github.com/harness-sandbox/harness-sandbox/internal/pkg/ids"
-	pkgmetrics "github.com/harness-sandbox/harness-sandbox/internal/pkg/metrics"
-	"github.com/harness-sandbox/harness-sandbox/internal/pkg/secret"
-	"github.com/harness-sandbox/harness-sandbox/pkg/sdk/controlv1"
 	"github.com/harness-sandbox/harness-sandbox/pkg/sdk/meshv1"
 )
 
-type apiMemMeshRepo struct {
-	nodes map[ids.NodeKey]mesh.Node
+type testEnv struct {
+	srv          *api.Server
+	ts           *httptest.Server
+	db           *store.DB
+	redisMgr     *lease.RedisManager
+	policyEngine *policy.Engine
+	hosts        *instance.HostRegistry
 }
 
-func (m *apiMemMeshRepo) Get(_ context.Context, k ids.NodeKey) (mesh.Node, error) {
-	n, ok := m.nodes[k]
-	if !ok {
-		return mesh.Node{}, mesh.ErrNotFound
-	}
-	return n, nil
-}
-func (m *apiMemMeshRepo) Put(_ context.Context, n mesh.Node) error {
-	m.nodes[n.Key] = n
-	return nil
-}
-func (m *apiMemMeshRepo) List(_ context.Context, owner ids.Owner, _ mesh.ListFilter) ([]mesh.Node, error) {
-	var out []mesh.Node
-	for k, n := range m.nodes {
-		if k.Owner == owner {
-			out = append(out, n)
-		}
-	}
-	return out, nil
-}
-func (m *apiMemMeshRepo) Delete(_ context.Context, k ids.NodeKey) error {
-	delete(m.nodes, k)
-	return nil
-}
-func (m *apiMemMeshRepo) GetByExternalID(_ context.Context, tenant ids.TenantID, extID ids.ExternalID) (mesh.Node, error) {
-	for k, n := range m.nodes {
-		if k.Owner.TenantID == tenant && n.ExternalID == extID {
-			return n, nil
-		}
-	}
-	return mesh.Node{}, mesh.ErrNotFound
-}
-func (m *apiMemMeshRepo) GetByDeviceNetID(_ context.Context, dnID ids.DeviceNetID) (mesh.Node, error) {
-	for _, n := range m.nodes {
-		if n.DeviceNetID == dnID {
-			return n, nil
-		}
-	}
-	return mesh.Node{}, mesh.ErrNotFound
-}
-func (m *apiMemMeshRepo) ListByTenant(_ context.Context, tenant ids.TenantID) ([]mesh.Node, error) {
-	var out []mesh.Node
-	for k, n := range m.nodes {
-		if k.Owner.TenantID == tenant {
-			out = append(out, n)
-		}
-	}
-	return out, nil
-}
-func (m *apiMemMeshRepo) BatchGet(_ context.Context, tenant ids.TenantID, owner *ids.Owner, q mesh.BatchQuery) ([]mesh.Node, error) {
-	nSet := make(map[ids.NodeID]struct{}, len(q.NodeIDs))
-	for _, id := range q.NodeIDs {
-		nSet[id] = struct{}{}
-	}
-	eSet := make(map[ids.ExternalID]struct{}, len(q.ExternalIDs))
-	for _, id := range q.ExternalIDs {
-		eSet[id] = struct{}{}
-	}
-	var out []mesh.Node
-	for k, n := range m.nodes {
-		if tenant != "" && k.Owner.TenantID != tenant {
-			continue
-		}
-		if owner != nil && k.Owner != *owner {
-			continue
-		}
-		_, okN := nSet[k.NodeID]
-		_, okE := eSet[n.ExternalID]
-		if okN || (n.ExternalID != "" && okE) {
-			out = append(out, n)
-		}
-	}
-	return out, nil
-}
-
-type apiMemGrantRepo struct {
-	grants map[string]grant.Grant
-}
-
-func (m *apiMemGrantRepo) Put(_ context.Context, g grant.Grant) error { m.grants[g.ID] = g; return nil }
-func (m *apiMemGrantRepo) Delete(_ context.Context, id string) error {
-	delete(m.grants, id)
-	return nil
-}
-func (m *apiMemGrantRepo) ListByResource(_ context.Context, res ids.NodeKey) ([]grant.Grant, error) {
-	var out []grant.Grant
-	for _, g := range m.grants {
-		if g.Resource == res {
-			out = append(out, g)
-		}
-	}
-	return out, nil
-}
-func (m *apiMemGrantRepo) ListByGrantee(_ context.Context, grantee ids.Owner) ([]grant.Grant, error) {
-	var out []grant.Grant
-	for _, g := range m.grants {
-		if g.Grantee == grantee {
-			out = append(out, g)
-		}
-	}
-	return out, nil
-}
-func (m *apiMemGrantRepo) ListAll(_ context.Context) ([]grant.Grant, error) {
-	out := make([]grant.Grant, 0, len(m.grants))
-	for _, g := range m.grants {
-		out = append(out, g)
-	}
-	return out, nil
-}
-func (m *apiMemGrantRepo) GetByExternalRef(_ context.Context, tenant ids.TenantID, ref string) (grant.Grant, error) {
-	for _, g := range m.grants {
-		if g.ExternalRef == ref && (g.CreatedBy.TenantID == tenant || g.Resource.Owner.TenantID == tenant || (g.Subject != nil && g.Subject.TenantID == tenant)) {
-			return g, nil
-		}
-	}
-	return grant.Grant{}, grant.ErrNotFound
-}
-func (m *apiMemGrantRepo) DeleteByExternalRef(_ context.Context, tenant ids.TenantID, ref string) error {
-	for id, g := range m.grants {
-		if g.ExternalRef == ref && (g.CreatedBy.TenantID == tenant || g.Resource.Owner.TenantID == tenant || (g.Subject != nil && g.Subject.TenantID == tenant)) {
-			delete(m.grants, id)
-		}
-	}
-	return nil
-}
-func (m *apiMemGrantRepo) DeleteByResource(_ context.Context, res ids.NodeKey) (int, error) {
-	n := 0
-	for id, g := range m.grants {
-		if g.Resource == res || (g.Selector != nil && g.Selector.NodeKey == res) {
-			delete(m.grants, id)
-			n++
-		}
-	}
-	return n, nil
-}
-
-func TestAPIPairingHealthMetricsAndGrantTicket(t *testing.T) {
+func newTestEnv(t *testing.T) *testEnv {
+	t.Helper()
+	ctx := context.Background()
 	clk := clock.Real()
-	rev := secret.NewRevealer()
-	bp, err := auth.NewBuiltinProvider(auth.WithClock(clk), auth.WithRevealer(rev))
-	if err != nil {
-		t.Fatal(err)
-	}
-	userTok, err := bp.Issue(context.Background(), auth.Principal{
-		TenantID: "t1", UserID: "alice", Subject: "alice", Roles: []string{auth.RoleUser},
-	}, time.Hour)
-	if err != nil {
-		t.Fatal(err)
-	}
 
-	mRepo := &apiMemMeshRepo{nodes: make(map[ids.NodeKey]mesh.Node)}
-	gRepo := &apiMemGrantRepo{grants: make(map[string]grant.Grant)}
-	signer, err := grant.NewEd25519Signer(nil, nil, clk)
-	if err != nil {
-		t.Fatal(err)
-	}
-	grantSvc := grant.NewService(gRepo, signer, clk)
-	meshReg := mesh.NewRegistry(mRepo, nil, lease.NewMemoryStore(clk), mesh.WithClock(clk), mesh.WithSharedNodeLister(grantSvc))
-	hub, err := signal.NewEmbeddedWSHub(signal.WSHubConfig{Revealer: rev, Clock: clk})
-	if err != nil {
-		t.Fatal(err)
-	}
-	router := signal.NewRouter(meshReg, hub, signal.WithClock(clk))
-	reg := pkgmetrics.NewRegistry()
-	reg.Gauge("harness_control_up", "Control plane liveness").Set(1, nil)
-
-	srv := NewServer(Deps{
-		Auth:    bp,
-		Mesh:    meshReg,
-		ICE:     ice.NewIssuer(ice.IssuerConfig{Clock: clk}),
-		Grants:  grantSvc,
-		Signal:  router,
-		Hub:     hub,
-		Scaler:  autoscale.NewCalculator(),
-		Metrics: reg,
-	}, WithPairing(bp))
-
-	ts := httptest.NewServer(srv.Handler())
-	defer ts.Close()
-
-	// 1. /healthz, /readyz, /v1/metrics.
-	for _, path := range []string{"/healthz", "/readyz", "/v1/metrics"} {
-		resp, err := http.Get(ts.URL + path)
-		if err != nil || resp.StatusCode != http.StatusOK {
-			t.Fatalf("GET %s failed: resp=%v err=%v", path, resp, err)
+	var (
+		db  *store.DB
+		err error
+	)
+	if pgDSN := os.Getenv("TEST_POSTGRES_DSN"); pgDSN != "" {
+		db, err = store.Open(ctx, store.DBConfig{Driver: store.DriverPostgres, DSN: pgDSN, QuietLog: true})
+		if err != nil {
+			t.Fatalf("open test postgres: %v", err)
 		}
-		if strings.Contains(path, "metrics") {
-			var buf bytes.Buffer
-			_, _ = buf.ReadFrom(resp.Body)
-			if !strings.Contains(buf.String(), "harness_control_up 1") {
-				t.Fatalf("unexpected metrics body: %s", buf.String())
+		// Clean tables for isolated test run on shared postgres test DB.
+		for _, tbl := range []string{"policy_rules", "instances", "connection_records", "relay_endpoints", "nodes", "users"} {
+			if err := db.GORM.Exec("DELETE FROM " + tbl).Error; err != nil {
+				t.Fatalf("clean table %s: %v", tbl, err)
 			}
 		}
-		resp.Body.Close()
+	} else {
+		db, err = store.Open(ctx, store.DBConfig{Driver: store.DriverSQLite, DSN: ":memory:", QuietLog: true})
+		if err != nil {
+			t.Fatalf("open test sqlite: %v", err)
+		}
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	memPresence := lease.NewMemoryPresence(clk)
+	var (
+		leaseStore    lease.Store         = lease.NewMemoryStore(clk)
+		presenceStore lease.PresenceStore = memPresence
+		pairingStore  lease.PairingStore  = memPresence
+		redisMgr      *lease.RedisManager
+	)
+	if rURL := os.Getenv("TEST_REDIS_URL"); rURL != "" {
+		redisMgr, err = lease.NewRedisManager(lease.RedisConfig{
+			URL:       rURL,
+			KeyPrefix: "htest_" + store.NewUUIDv7().String()[:8],
+			Clock:     clk,
+		})
+		if err != nil {
+			t.Fatalf("init test redis: %v", err)
+		}
+		if err := redisMgr.Ping(ctx); err != nil {
+			t.Fatalf("ping test redis: %v", err)
+		}
+		t.Cleanup(func() { _ = redisMgr.Close() })
+		leaseStore = redisMgr
+		presenceStore = redisMgr
+		pairingStore = redisMgr
 	}
 
-	// 2. Device pairing (--pair) start + exchange -> usable node JWT.
-	reqStart, _ := http.NewRequest(http.MethodPost, ts.URL+"/v1/pair/start", bytes.NewReader([]byte(`{"ttlSeconds":120}`)))
-	reqStart.Header.Set("Authorization", "Bearer "+userTok)
-	respStart, err := http.DefaultClient.Do(reqStart)
-	if err != nil || respStart.StatusCode != http.StatusOK {
-		t.Fatalf("pair/start failed: resp=%v err=%v", respStart, err)
-	}
-	var startOut struct {
-		Code string `json:"code"`
-	}
-	_ = json.NewDecoder(respStart.Body).Decode(&startOut)
-	respStart.Body.Close()
-	if startOut.Code == "" {
-		t.Fatal("expected non-empty pairing code")
-	}
-
-	exBody, _ := json.Marshal(map[string]any{"code": startOut.Code, "nodeId": "byo-server-1"})
-	respEx, err := http.Post(ts.URL+"/v1/pair/exchange", "application/json", bytes.NewReader(exBody))
-	if err != nil || respEx.StatusCode != http.StatusOK {
-		t.Fatalf("pair/exchange failed: resp=%v err=%v", respEx, err)
-	}
-	var exOut struct {
-		Token string `json:"token"`
-	}
-	_ = json.NewDecoder(respEx.Body).Decode(&exOut)
-	respEx.Body.Close()
-	if exOut.Token == "" {
-		t.Fatal("expected minted node token")
-	}
-
-	// Verify minted node token authenticates /v1/nodes.
-	reqNodes, _ := http.NewRequest(http.MethodGet, ts.URL+"/v1/nodes", nil)
-	reqNodes.Header.Set("Authorization", "Bearer "+exOut.Token)
-	respNodes, err := http.DefaultClient.Do(reqNodes)
-	if err != nil || respNodes.StatusCode != http.StatusOK {
-		t.Fatalf("GET /v1/nodes with paired token failed: resp=%v err=%v", respNodes, err)
-	}
-	respNodes.Body.Close()
-
-	// 3. Grant ticket issuance & Ed25519 verification.
-	tBody, _ := json.Marshal(map[string]any{"nodeId": "byo-server-1", "sessionId": "s-1"})
-	reqTicket, _ := http.NewRequest(http.MethodPost, ts.URL+"/v1/grants/ticket", bytes.NewReader(tBody))
-	reqTicket.Header.Set("Authorization", "Bearer "+userTok)
-	respTicket, err := http.DefaultClient.Do(reqTicket)
-	if err != nil || respTicket.StatusCode != http.StatusOK {
-		t.Fatalf("POST /v1/grants/ticket failed: resp=%v err=%v", respTicket, err)
-	}
-	var tOut struct {
-		Ticket string `json:"ticket"`
-	}
-	_ = json.NewDecoder(respTicket.Body).Decode(&tOut)
-	respTicket.Body.Close()
-	claims, err := signer.Verify(tOut.Ticket)
-	if err != nil || claims.Role != grant.RoleOwner || claims.DecisionID == "" {
-		t.Fatalf("verify issued ticket failed: claims=%+v err=%v", claims, err)
-	}
-}
-
-func TestStage5APIBatchStatusBanDeleteGrantsAndKillSwitch(t *testing.T) {
-	clk := clock.Real()
-	rev := secret.NewRevealer()
-	bp, err := auth.NewBuiltinProvider(auth.WithClock(clk), auth.WithRevealer(rev))
+	authSvc, err := auth.NewService(auth.Config{
+		DB:        db.GORM,
+		JWTSecret: []byte("test-jwt-secret-32-bytes-minimum"),
+		Pairing:   pairingStore,
+		Clock:     clk,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx := context.Background()
-	adminTok, _ := bp.Issue(ctx, auth.Principal{TenantID: "acme", UserID: "ops", Roles: []string{auth.RoleAdmin, auth.RoleService}}, time.Hour)
-	aliceTok, _ := bp.Issue(ctx, auth.Principal{TenantID: "acme", UserID: "alice", Roles: []string{auth.RoleUser}}, time.Hour)
-	bobTok, _ := bp.Issue(ctx, auth.Principal{
-		TenantID: "acme", UserID: "bob", Roles: []string{auth.RoleUser}, Groups: []string{"team-eng"}, TokenID: "jti-bob-1",
-	}, time.Hour)
+	cipher, err := store.NewAuthConfigCipher([]byte("test-relay-key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	iceSvc, err := ice.NewService(db.GORM, cipher, time.Hour, clk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := policy.NewTicketSigner(nil, nil, clk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	polEngine := policy.NewEngine(db.GORM, policy.NewRegistry(), signer, clk)
+	sigHub, err := signal.NewHub("/v1/signal/ws", []byte("test-signal-secret"), clk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	meshSvc := mesh.NewService(db.GORM, presenceStore, polEngine, sigHub, clk)
+	hosts := instance.NewHostRegistry(clk)
+	instSvc := instance.NewService(instance.Config{
+		DB:     db.GORM,
+		Leases: leaseStore,
+		Hosts:  hosts,
+		Providers: map[string]instance.Provider{
+			store.ProviderSandboxSlot: instance.NewSandboxSlotProvider(hosts, "", nil),
+		},
+		Mesh:   meshSvc,
+		Policy: polEngine,
+		Hub:    sigHub,
+		Clock:  clk,
+	})
 
-	mRepo := &apiMemMeshRepo{nodes: make(map[ids.NodeKey]mesh.Node)}
-	gRepo := &apiMemGrantRepo{grants: make(map[string]grant.Grant)}
-	signer, _ := grant.NewEd25519Signer(nil, nil, clk)
-	grantSvc := grant.NewService(gRepo, signer, clk)
-	meshReg := mesh.NewRegistry(mRepo, nil, lease.NewMemoryStore(clk), mesh.WithClock(clk), mesh.WithSharedNodeLister(grantSvc))
-	hub, _ := signal.NewEmbeddedWSHub(signal.WSHubConfig{Revealer: rev, Clock: clk})
-	router := signal.NewRouter(meshReg, hub, signal.WithClock(clk))
-
-	srv := NewServer(Deps{
-		Auth:   bp,
-		Mesh:   meshReg,
-		ICE:    ice.NewIssuer(ice.IssuerConfig{Clock: clk}),
-		Grants: grantSvc,
-		Signal: router,
-		Hub:    hub,
+	srv := api.NewServer(api.Deps{
+		Auth:           authSvc,
+		Mesh:           meshSvc,
+		ICE:            iceSvc,
+		Policy:         polEngine,
+		Signal:         sigHub,
+		Instances:      instSvc,
+		Hosts:          hosts,
+		CompatPrefixes: []string{"/client"},
+		Readiness: func(rctx context.Context) error {
+			if err := db.Ping(rctx); err != nil {
+				return err
+			}
+			if redisMgr != nil {
+				return redisMgr.Ping(rctx)
+			}
+			return nil
+		},
 	})
 	ts := httptest.NewServer(srv.Handler())
-	defer ts.Close()
+	t.Cleanup(ts.Close)
+	sigHub.SetPublicWSURL("ws" + strings.TrimPrefix(ts.URL, "http") + "/v1/signal/ws")
 
-	adminClient := controlv1.NewHTTPClient(ts.URL, controlv1.WithBearerToken(adminTok))
-	aliceMesh := meshv1.NewHTTPClient(ts.URL, meshv1.PrefixV1, meshv1.WithBearerToken(aliceTok))
+	return &testEnv{
+		srv:          srv,
+		ts:           ts,
+		db:           db,
+		redisMgr:     redisMgr,
+		policyEngine: polEngine,
+		hosts:        hosts,
+	}
+}
 
-	// 1. Register Alice's node with ExternalID, Labels, Capabilities, and valid derived DeviceNetID.
-	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
-	dnID, _ := mesh.DeriveDeviceNetID(pub)
-	ch, err := aliceMesh.Challenge(ctx, meshv1.ChallengeRequest{TerminalID: "gpu-node-1"})
+func doJSON(t *testing.T, method, url, token string, body any) (int, map[string]any) {
+	t.Helper()
+	var rdr *bytes.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rdr = bytes.NewReader(b)
+	} else {
+		rdr = bytes.NewReader(nil)
+	}
+	req, err := http.NewRequest(method, url, rdr)
 	if err != nil {
-		t.Fatalf("Challenge: %v", err)
+		t.Fatal(err)
 	}
-	nonce, _ := base64.StdEncoding.DecodeString(ch.Nonce)
-	if _, err := aliceMesh.Register(ctx, meshv1.RegisterRequest{
-		TerminalID:   "gpu-node-1",
-		ExternalID:   "cmdb-gpu-01",
-		DeviceNetID:  string(dnID),
-		PublicKey:    base64.StdEncoding.EncodeToString(pub),
-		Nonce:        ch.Nonce,
-		Signature:    base64.StdEncoding.EncodeToString(ed25519.Sign(priv, nonce)),
-		BootID:       "boot-1",
-		Kind:         "byo_server",
-		Capabilities: []string{"dsh.v2", "tcp"},
-		Labels:       map[string]string{"env": "prod"},
-	}); err != nil {
-		t.Fatalf("Register: %v", err)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
 	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("%s %s failed: %v", method, url, err)
+	}
+	defer resp.Body.Close()
+	var out map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&out)
+	return resp.StatusCode, out
+}
 
-	// 2. Batch status by externalId.
-	batchRes, err := adminClient.BatchNodeStatus(ctx, controlv1.BatchNodeStatusRequest{
-		ExternalIDs: []string{"cmdb-gpu-01", "cmdb-missing"},
+func registerTestNode(t *testing.T, baseURL, token, terminalID, instanceID string) (nodeID string, deviceNetID string, regResp meshv1.RegisterResponse) {
+	t.Helper()
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dn, _, err := mesh.DeriveDeviceNetID(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubB64 := base64.StdEncoding.EncodeToString(pub)
+
+	st, chMap := doJSON(t, http.MethodPost, baseURL+"/v1/mesh/devicenet/challenge", token, map[string]any{
+		"terminal_id":   terminalID,
+		"device_net_id": dn,
+		"public_key":    pubB64,
 	})
-	if err != nil || len(batchRes.Nodes) != 1 || batchRes.Nodes[0].ExternalID != "cmdb-gpu-01" || len(batchRes.NotFoundExternalIDs) != 1 {
-		t.Fatalf("BatchNodeStatus unexpected: %+v err=%v", batchRes, err)
+	if st != http.StatusOK {
+		t.Fatalf("challenge status=%d body=%v", st, chMap)
 	}
+	nonceB64 := chMap["nonce"].(string)
+	nonceBytes, _ := base64.StdEncoding.DecodeString(nonceB64)
+	sigB64 := base64.StdEncoding.EncodeToString(ed25519.Sign(priv, nonceBytes))
 
-	// 3. L2 idempotent PUT /v1/grants/by-ref/{ref} granting team-eng collaborator on label env=prod,
-	// then verify Bob receives a valid collaborator ticket with AllowTerminal=false!
-	putBody, _ := json.Marshal(map[string]any{
-		"subject":  map[string]any{"tenantId": "acme", "type": "group", "id": "team-eng"},
-		"selector": map[string]any{"labels": map[string]string{"env": "prod"}},
-		"preset":   "collaborator",
-		"revision": 1,
+	rawBody, _ := json.Marshal(map[string]any{
+		"terminal_id":   terminalID,
+		"instance_id":   instanceID,
+		"device_net_id": dn,
+		"public_key":    pubB64,
+		"nonce":         nonceB64,
+		"signature":     sigB64,
+		"boot_id":       "boot-" + terminalID,
+		"kind":          "desktop",
+		"display_name":  "Device " + terminalID,
+		"capabilities":  []string{"dsh-v2"},
 	})
-	putReq, _ := http.NewRequest(http.MethodPut, ts.URL+"/v1/grants/by-ref/crm-share-1", bytes.NewReader(putBody))
-	putReq.Header.Set("Authorization", "Bearer "+adminTok)
-	putReq.Header.Set("Content-Type", "application/json")
-	putResp, err := http.DefaultClient.Do(putReq)
-	if err != nil || putResp.StatusCode != http.StatusOK {
-		t.Fatalf("PUT /v1/grants/by-ref failed: resp=%v err=%v", putResp, err)
+	req, _ := http.NewRequest(http.MethodPost, baseURL+"/v1/mesh/devicenet/register", bytes.NewReader(rawBody))
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("register status=%v err=%v", resp.StatusCode, err)
 	}
-	putResp.Body.Close()
+	defer resp.Body.Close()
+	if err := json.NewDecoder(resp.Body).Decode(&regResp); err != nil {
+		t.Fatal(err)
+	}
+	return regResp.NodeID, dn, regResp
+}
 
-	ticketBody, _ := json.Marshal(map[string]any{
-		"ownerUserId": "alice",
-		"nodeId":      "gpu-node-1",
-		"externalId":  "cmdb-gpu-01",
-		"sessionId":   "s-collab",
+func TestFullV2ControlPlaneLifecycleAndInvariants(t *testing.T) {
+	env := newTestEnv(t)
+	base := env.ts.URL
+
+	// 0. Health & readiness
+	st, _ := doJSON(t, http.MethodGet, base+"/healthz", "", nil)
+	if st != http.StatusOK {
+		t.Fatalf("healthz: %d", st)
+	}
+	st, _ = doJSON(t, http.MethodGet, base+"/readyz", "", nil)
+	if st != http.StatusOK {
+		t.Fatalf("readyz: %d", st)
+	}
+
+	// 1. Auth: setup-status -> setup -> 409 lock -> login -> me -> change password
+	st, body := doJSON(t, http.MethodGet, base+"/v1/auth/setup-status", "", nil)
+	if st != http.StatusOK || body["initialized"] != false {
+		t.Fatalf("expected initialized=false before setup: %d %v", st, body)
+	}
+	st, setupResp := doJSON(t, http.MethodPost, base+"/v1/auth/setup", "", map[string]any{
+		"username":    "rootadmin",
+		"password":    "Secret123!",
+		"displayName": "Root Admin",
 	})
-	ticketReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/v1/grants/ticket", bytes.NewReader(ticketBody))
-	ticketReq.Header.Set("Authorization", "Bearer "+bobTok)
-	ticketReq.Header.Set("Content-Type", "application/json")
-	ticketResp, err := http.DefaultClient.Do(ticketReq)
-	if err != nil || ticketResp.StatusCode != http.StatusOK {
-		t.Fatalf("POST /v1/grants/ticket for Bob failed: resp=%v err=%v", ticketResp, err)
+	if st != http.StatusCreated {
+		t.Fatalf("setup failed: %d %v", st, setupResp)
 	}
-	var bobTicket struct {
-		Ticket string `json:"ticket"`
-	}
-	_ = json.NewDecoder(ticketResp.Body).Decode(&bobTicket)
-	ticketResp.Body.Close()
-	bobClaims, err := signer.Verify(bobTicket.Ticket)
-	if err != nil || bobClaims.Preset != grant.PresetCollaborator || bobClaims.AllowTerminal {
-		t.Fatalf("unexpected Bob collaborator ticket claims: %+v err=%v", bobClaims, err)
-	}
+	adminTok := setupResp["token"].(string)
+	adminID := setupResp["user"].(map[string]any)["id"].(string)
 
-	// 4. Sub-2s Kill Switch revokes Bob's unexpired JWT immediately!
-	revRes, err := adminClient.RevokePrincipal(ctx, "bob", controlv1.PrincipalRevokeRequest{
-		TenantID: "acme",
-		JTI:      "jti-bob-1",
-		Reason:   "offboarding",
+	// Second setup MUST return 409 Conflict
+	st, _ = doJSON(t, http.MethodPost, base+"/v1/auth/setup", "", map[string]any{
+		"username": "second",
+		"password": "Secret123!",
 	})
-	if err != nil || !revRes.OK {
-		t.Fatalf("RevokePrincipal failed: %+v err=%v", revRes, err)
-	}
-	bobReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/v1/nodes", nil)
-	bobReq.Header.Set("Authorization", "Bearer "+bobTok)
-	bobResp, err := http.DefaultClient.Do(bobReq)
-	if err != nil || bobResp.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("expected revoked Bob JWT to return 401 immediately, got resp=%v err=%v", bobResp, err)
-	}
-	bobResp.Body.Close()
-
-	// 6. Ban by externalId rejects Challenge immediately; Delete by externalId removes node & grants.
-	banReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/v1/nodes/by-external/cmdb-gpu-01/ban", nil)
-	banReq.Header.Set("Authorization", "Bearer "+adminTok)
-	banResp, err := http.DefaultClient.Do(banReq)
-	if err != nil || banResp.StatusCode != http.StatusOK {
-		t.Fatalf("POST ban by-external failed: resp=%v err=%v", banResp, err)
-	}
-	banResp.Body.Close()
-
-	if _, err := aliceMesh.Challenge(ctx, meshv1.ChallengeRequest{TerminalID: "gpu-node-1"}); err == nil {
-		t.Fatal("expected Challenge to fail for banned node")
+	if st != http.StatusConflict {
+		t.Fatalf("expected 409 on duplicate setup, got %d", st)
 	}
 
-	if err := adminClient.DeleteNodeByExternalID(ctx, "cmdb-gpu-01"); err != nil {
-		t.Fatalf("DeleteNodeByExternalID failed: %v", err)
+	// Login & change password
+	st, loginResp := doJSON(t, http.MethodPost, base+"/v1/auth/login", "", map[string]any{
+		"username": "rootadmin",
+		"password": "Secret123!",
+	})
+	if st != http.StatusOK || loginResp["token"] == "" {
+		t.Fatalf("login failed: %d %v", st, loginResp)
 	}
-	if _, err := adminClient.GetNodeByExternalID(ctx, "cmdb-gpu-01"); err == nil {
-		t.Fatal("expected 404 after DeleteNodeByExternalID")
+	st, _ = doJSON(t, http.MethodPut, base+"/v1/auth/password", adminTok, map[string]any{
+		"oldPassword": "Secret123!",
+		"newPassword": "NewSecret456!",
+	})
+	if st != http.StatusOK {
+		t.Fatalf("change password failed: %d", st)
+	}
+	st, _ = doJSON(t, http.MethodPost, base+"/v1/auth/login", "", map[string]any{
+		"username": "rootadmin",
+		"password": "NewSecret456!",
+	})
+	if st != http.StatusOK {
+		t.Fatalf("login with new password failed: %d", st)
+	}
+
+	// 2. Users: create local member Bob, upsert external OIDC shadow user Carol, reject password reset for external user.
+	st, bobUser := doJSON(t, http.MethodPost, base+"/v1/users", adminTok, map[string]any{
+		"username":    "bob",
+		"password":    "BobPass123!",
+		"displayName": "Bob Member",
+	})
+	if st != http.StatusCreated {
+		t.Fatalf("create bob failed: %d %v", st, bobUser)
+	}
+	bobID := bobUser["id"].(string)
+	_, bobLogin := doJSON(t, http.MethodPost, base+"/v1/auth/login", "", map[string]any{
+		"username": "bob",
+		"password": "BobPass123!",
+	})
+	bobTok := bobLogin["token"].(string)
+
+	st, extUser := doJSON(t, http.MethodPut, base+"/v1/users/external", adminTok, map[string]any{
+		"authProvider": "oidc",
+		"authSubject":  "oidc-sub-carol",
+		"displayName":  "Carol External",
+	})
+	if st != http.StatusOK {
+		t.Fatalf("upsert external user failed: %d %v", st, extUser)
+	}
+	carolID := extUser["id"].(string)
+	// Idempotent upsert returns same UUID
+	st, extUser2 := doJSON(t, http.MethodPut, base+"/v1/users/external", adminTok, map[string]any{
+		"authProvider": "oidc",
+		"authSubject":  "oidc-sub-carol",
+		"displayName":  "Carol Updated",
+	})
+	if st != http.StatusOK || extUser2["id"].(string) != carolID {
+		t.Fatalf("external user upsert not idempotent: %v vs %v", carolID, extUser2)
+	}
+	// Reset password on external user MUST fail 400
+	st, _ = doJSON(t, http.MethodPost, base+"/v1/users/"+carolID+"/reset-password", adminTok, map[string]any{
+		"newPassword": "CannotSetPassword123",
+	})
+	if st != http.StatusBadRequest {
+		t.Fatalf("expected 400 when resetting password on external user, got %d", st)
+	}
+
+	// 3. Relays: create TURN (encrypted auth_config) + STUN + Relay -> verify dynamic ice_servers coturn HMAC-SHA1!
+	st, relayResp := doJSON(t, http.MethodPost, base+"/v1/relays", adminTok, map[string]any{
+		"name":     "Primary TURN",
+		"kind":     "turn",
+		"endpoint": "turn:turn.example.com:3478?transport=udp",
+		"region":   "ap-east",
+		"weight":   200,
+		"authConfig": map[string]any{
+			"sharedSecret": "super-coturn-secret",
+		},
+	})
+	if st != http.StatusCreated || relayResp["hasAuthConfig"] != true {
+		t.Fatalf("create turn relay failed: %d %v", st, relayResp)
+	}
+	if _, leaked := relayResp["authConfig"]; leaked {
+		t.Fatal("relay response must NEVER leak plaintext authConfig")
+	}
+
+	// 4. Nodes + DeviceNet + WS Signaling + Archive (never hard delete)
+	aliceNodeID, _, aliceReg := registerTestNode(t, base, adminTok, "alice-desk", "")
+	if len(aliceReg.ICEServers) == 0 || aliceReg.ICEServers[0].Username == "" {
+		t.Fatalf("expected dynamic TURN credentials from relay_endpoints: %+v", aliceReg.ICEServers)
+	}
+	if !ice.VerifyTURNCredential([]byte("super-coturn-secret"), aliceReg.ICEServers[0].Username, aliceReg.ICEServers[0].Credential, time.Now().UTC()) {
+		t.Fatalf("coturn TURN HMAC-SHA1 verification failed for %+v", aliceReg.ICEServers[0])
+	}
+	bobNodeID, _, _ := registerTestNode(t, base, bobTok, "bob-desk", "")
+
+	// Connect Alice to gorilla/websocket signaling hub
+	wsConn, _, err := websocket.DefaultDialer.Dial(aliceReg.ControlPlane.WebsocketURL+"?token="+aliceReg.ControlPlane.Token, nil)
+	if err != nil {
+		t.Fatalf("dial signal ws: %v", err)
+	}
+	defer wsConn.Close()
+
+	// 5. Policy Center: 4 Iron Laws + Source Priority + Dynamic DSH Capability Registry + Signed Ticket
+	// Before any policy rule, Bob (non-owner) is DENIED signaling Alice's node (Iron Law #4)
+	st, _ = doJSON(t, http.MethodPost, base+"/v1/mesh/devicenet/signal", bobTok, map[string]any{
+		"from_terminal_id": "bob-desk",
+		"to_terminal_id":   "alice-desk",
+		"kind":             "offer",
+		"payload":          map[string]string{"sdp": "denied"},
+	})
+	if st != http.StatusForbidden {
+		t.Fatalf("expected 403 default deny before policy allow, got %d", st)
+	}
+
+	// Alice (owner) grants Bob mesh:connect
+	st, allowRule := doJSON(t, http.MethodPost, base+"/v1/policies", adminTok, map[string]any{
+		"source":       "owner",
+		"domain":       "mesh",
+		"subjectType":  "user",
+		"subjectId":    bobID,
+		"resourceType": "node",
+		"resourceId":   aliceNodeID,
+		"action":       "connect",
+		"effect":       "allow",
+	})
+	if st != http.StatusOK {
+		t.Fatalf("create owner allow rule failed: %d %v", st, allowRule)
+	}
+
+	// Now Bob CAN signal Alice, and Alice receives it live over gorilla/websocket!
+	st, _ = doJSON(t, http.MethodPost, base+"/v1/mesh/devicenet/signal", bobTok, map[string]any{
+		"from_terminal_id": "bob-desk",
+		"to_terminal_id":   "alice-desk",
+		"kind":             "offer",
+		"payload":          map[string]string{"sdp": "allowed-offer"},
+	})
+	if st != http.StatusOK {
+		t.Fatalf("expected 200 signal after allow policy, got %d", st)
+	}
+	_ = wsConn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_, msgBytes, err := wsConn.ReadMessage()
+	if err != nil || !strings.Contains(string(msgBytes), "allowed-offer") {
+		t.Fatalf("expected WS signal delivery, got %q err=%v", string(msgBytes), err)
+	}
+
+	// Admin creates a DENY rule with extra.reason -> Iron Law #2 (Deny ALWAYS overrides, even over owner allow!)
+	st, denyRule := doJSON(t, http.MethodPost, base+"/v1/policies", adminTok, map[string]any{
+		"source":       "admin",
+		"domain":       "mesh",
+		"subjectType":  "user",
+		"subjectId":    bobID,
+		"resourceType": "node",
+		"resourceId":   aliceNodeID,
+		"action":       "connect",
+		"effect":       "deny",
+		"extra":        map[string]any{"reason": "security_quarantine"},
+	})
+	if st != http.StatusOK {
+		t.Fatalf("create admin deny rule failed: %d %v", st, denyRule)
+	}
+	denyRuleID := denyRule["id"].(string)
+
+	// Bob (lower source) CANNOT delete admin's rule (403)!
+	st, _ = doJSON(t, http.MethodDelete, base+"/v1/policies/"+denyRuleID, bobTok, nil)
+	if st != http.StatusForbidden {
+		t.Fatalf("expected 403 when lower source tries to delete admin rule, got %d", st)
+	}
+
+	// Bob's signal is now denied with reason "security_quarantine"!
+	st, errBody := doJSON(t, http.MethodPost, base+"/v1/mesh/devicenet/signal", bobTok, map[string]any{
+		"from_terminal_id": "bob-desk",
+		"to_terminal_id":   "alice-desk",
+		"kind":             "offer",
+		"payload":          map[string]string{"sdp": "blocked"},
+	})
+	if st != http.StatusForbidden || !strings.Contains(errBody["message"].(string), "security_quarantine") {
+		t.Fatalf("expected 403 with security_quarantine reason, got %d %v", st, errBody)
+	}
+
+	// Dynamic Policy Capability Registration + Fine-Grained DSH Route Rules + Signed Ticket!
+	st, capsBody := doJSON(t, http.MethodGet, base+"/v1/policy/capabilities", adminTok, nil)
+	if st != http.StatusOK || len(capsBody["domains"].([]any)) < 3 {
+		t.Fatalf("expected >=3 built-in domains (mesh, compute, dsh), got %d %v", st, capsBody)
+	}
+	// Register a new custom plugin domain dynamically at runtime!
+	st, _ = doJSON(t, http.MethodPost, base+"/v1/policy/capabilities", adminTok, map[string]any{
+		"domain":      "gpu_notebook",
+		"description": "Custom GPU notebook plugin capabilities",
+		"capabilities": []map[string]any{
+			{"action": "kernel:execute", "description": "Execute notebook cells"},
+		},
+	})
+	if st != http.StatusOK {
+		t.Fatalf("dynamic capability registration failed: %d", st)
+	}
+	// Grant Bob DSH read-only file access with path restriction, but explicitly DENY terminal!
+	_, _ = doJSON(t, http.MethodPost, base+"/v1/policies", adminTok, map[string]any{
+		"source":       "owner",
+		"domain":       "dsh",
+		"subjectType":  "user",
+		"subjectId":    bobID,
+		"resourceType": "node",
+		"resourceId":   aliceNodeID,
+		"action":       "route:sidebar/files/read",
+		"effect":       "allow",
+		"conditions":   map[string]any{"paths": []string{"/workspace/docs", "/workspace/src"}, "readonly": true},
+	})
+	_, _ = doJSON(t, http.MethodPost, base+"/v1/policies", adminTok, map[string]any{
+		"source":       "external",
+		"domain":       "dsh",
+		"subjectType":  "user",
+		"subjectId":    bobID,
+		"resourceType": "node",
+		"resourceId":   aliceNodeID,
+		"action":       "route:sidebar/files/read",
+		"effect":       "allow",
+		"conditions":   map[string]any{"paths": []string{"/workspace/docs/public"}},
+	})
+	_, _ = doJSON(t, http.MethodPost, base+"/v1/policies", adminTok, map[string]any{
+		"source":       "admin",
+		"domain":       "dsh",
+		"subjectType":  "user",
+		"subjectId":    bobID,
+		"resourceType": "node",
+		"resourceId":   aliceNodeID,
+		"action":       "route:terminal/*",
+		"effect":       "deny",
+		"extra":        map[string]any{"reason": "no_pty_for_guests"},
+	})
+
+	// Bob requests a signed DSH policy ticket for Alice's node -> verify EdDSA signature & strictest intersection!
+	st, ticketResp := doJSON(t, http.MethodPost, base+"/v1/policy/ticket", bobTok, map[string]any{
+		"nodeId":    aliceNodeID,
+		"domain":    "dsh",
+		"sessionId": "sess-99",
+	})
+	if st != http.StatusOK {
+		t.Fatalf("issue policy ticket failed: %d %v", st, ticketResp)
+	}
+	claims, err := env.policyEngine.Signer().Verify(ticketResp["ticket"].(string))
+	if err != nil {
+		t.Fatalf("verify Ed25519 policy ticket failed: %v", err)
+	}
+	if claims.Domain != "dsh" || claims.IsOwner {
+		t.Fatalf("unexpected ticket claims: %+v", claims)
+	}
+	// Strictest path intersection of [/workspace/docs, /workspace/src] ∩ [/workspace/docs/public] = [/workspace/docs/public]!
+	if len(claims.Conditions.Paths) != 1 || claims.Conditions.Paths[0] != "/workspace/docs/public" {
+		t.Fatalf("expected intersected path [/workspace/docs/public], got %+v", claims.Conditions.Paths)
+	}
+	if claims.Conditions.ReadOnly == nil || !*claims.Conditions.ReadOnly {
+		t.Fatalf("expected intersected readonly=true, got %+v", claims.Conditions)
+	}
+
+	// 6. Real Connection Audit: both /v1/connections/report and /v1/mesh/devicenet/audit/report write to connection_records!
+	rtt := 18
+	st, connRec := doJSON(t, http.MethodPost, base+"/v1/connections/report", adminTok, map[string]any{
+		"connectionId": "conn-audit-1",
+		"srcNodeId":    bobNodeID,
+		"srcOwnerId":   bobID,
+		"dstNodeId":    aliceNodeID,
+		"dstOwnerId":   adminID,
+		"capability":   "dsh-v2",
+		"pathKind":     "p2p",
+		"rttMs":        rtt,
+		"status":       "active",
+	})
+	if st != http.StatusCreated || connRec["connectionId"] != "conn-audit-1" {
+		t.Fatalf("report connection failed: %d %v", st, connRec)
+	}
+	// Close it via DeviceNet wire audit/report!
+	st, _ = doJSON(t, http.MethodPost, base+"/v1/mesh/devicenet/audit/report", adminTok, map[string]any{
+		"terminal_id": "bob-desk",
+		"event":       "connection_closed",
+		"detail": map[string]any{
+			"connection_id": "conn-audit-1",
+			"close_reason":  "idle_timeout",
+		},
+	})
+	if st != http.StatusOK {
+		t.Fatalf("mesh audit report failed: %d", st)
+	}
+	st, connsResp := doJSON(t, http.MethodGet, base+"/v1/connections?status=closed&path_kind=p2p", adminTok, nil)
+	if st != http.StatusOK || len(connsResp["connections"].([]any)) != 1 {
+		t.Fatalf("expected 1 closed p2p connection record, got %d %v", st, connsResp)
+	}
+
+	// 7. Instances: create instance, register node carrying instance_id -> auto-backfills instances.node_id (zero DB FK!),
+	// then DELETE instance -> archives the node (status='archived', row preserved!).
+	st, instResp := doJSON(t, http.MethodPost, base+"/v1/instances", adminTok, map[string]any{
+		"provider":     "sandbox_slot",
+		"desiredState": "running",
+		"spec": map[string]any{
+			"limits":               map[string]any{"cpu_milli": 2000, "memory_mib": 2048, "pids": 512},
+			"idle_suspend_seconds": 900,
+		},
+	})
+	if st != http.StatusCreated {
+		t.Fatalf("create instance failed: %d %v", st, instResp)
+	}
+	instID := instResp["id"].(string)
+
+	// Register a node carrying instance_id -> automatically backfills instances.node_id!
+	instNodeID, _, _ := registerTestNode(t, base, adminTok, "slot-term-1", instID)
+	st, instCheck := doJSON(t, http.MethodGet, base+"/v1/instances/"+instID, adminTok, nil)
+	if st != http.StatusOK || instCheck["nodeId"] != instNodeID {
+		t.Fatalf("expected instances.node_id auto-backfilled to %s, got %d %v", instNodeID, st, instCheck)
+	}
+
+	// Delete instance -> must archive instNodeID (NOT hard delete!)
+	st, _ = doJSON(t, http.MethodDelete, base+"/v1/instances/"+instID, adminTok, nil)
+	if st != http.StatusOK {
+		t.Fatalf("delete instance failed: %d", st)
+	}
+	st, archivedNode := doJSON(t, http.MethodGet, base+"/v1/nodes/"+instNodeID, adminTok, nil)
+	if st != http.StatusOK || archivedNode["status"] != store.NodeStatusArchived {
+		t.Fatalf("expected node %s to be preserved with status='archived', got %d %v", instNodeID, st, archivedNode)
+	}
+
+	// Also test explicit POST /v1/nodes/:id/archive preserves row and refuses re-registration!
+	st, archAlice := doJSON(t, http.MethodPost, base+"/v1/nodes/"+aliceNodeID+"/archive", adminTok, nil)
+	if st != http.StatusOK || archAlice["status"] != store.NodeStatusArchived {
+		t.Fatalf("archive alice node failed: %d %v", st, archAlice)
+	}
+	// Reserved provider returns 501 cleanly
+	st, k8sInst := doJSON(t, http.MethodPost, base+"/v1/instances", adminTok, map[string]any{
+		"provider": "k8s_container",
+	})
+	if st != http.StatusCreated {
+		t.Fatalf("create k8s_container instance failed: %d", st)
+	}
+	st, _ = doJSON(t, http.MethodPost, base+"/v1/instances/"+k8sInst["id"].(string)+"/start", adminTok, nil)
+	if st != http.StatusNotImplemented {
+		t.Fatalf("expected 501 for reserved k8s_container provider start, got %d", st)
+	}
+
+	// Verify UUIDv7 format on generated IDs
+	if parsed, err := uuid.Parse(aliceNodeID); err != nil || parsed.Version() != 7 {
+		t.Fatalf("expected UUIDv7 for node id %q, got version %v", aliceNodeID, parsed.Version())
 	}
 }

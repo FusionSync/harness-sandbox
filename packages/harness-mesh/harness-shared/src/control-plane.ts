@@ -1,11 +1,13 @@
 /**
  * Standard HTTP JSON ControlPlaneAdapter (`createHttpControlPlaneAdapter`) supporting
- * native `harness-control` `/v1/mesh` and byte-compatible legacy `/client` prefixes.
+ * native `harness-control` `/v1/mesh` and byte-compatible legacy `/client` prefixes,
+ * plus v2 REST `/v1/nodes/:id` for node detail & metadata updates.
  */
 
 import type {
   ControlPlaneAdapter,
   ControlPlanePathPrefix,
+  DeviceEntry,
   MeshAccountProvider,
 } from './contracts'
 
@@ -42,15 +44,15 @@ export function createHttpControlPlaneAdapter(
   const prefix = normalizePathPrefix(opts.pathPrefix)
   const timeoutMs = opts.timeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS
 
-  const post = async <TRes>(subpath: string, payload: unknown): Promise<TRes> => {
+  const request = async <TRes>(method: string, fullPath: string, payload?: unknown): Promise<TRes> => {
     const baseUrl = normalizeBaseUrl(account.controlPlaneUrl())
-    const url = `${baseUrl}${prefix}${subpath}`
+    const url = `${baseUrl}${fullPath}`
     const token = await account.getAccessToken()
     const terminalId = opts.getTerminalId?.()
 
     const headers: Record<string, string> = {
       accept: 'application/json',
-      'content-type': 'application/json',
+      ...(payload !== undefined ? { 'content-type': 'application/json' } : {}),
       ...(opts.headers ?? {}),
     }
     if (token && token.trim()) {
@@ -67,9 +69,9 @@ export function createHttpControlPlaneAdapter(
     }
 
     const res = await fetchFn(url, {
-      method: 'POST',
+      method,
       headers,
-      body: JSON.stringify(payload ?? {}),
+      ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
       signal: AbortSignal.timeout(timeoutMs),
     })
 
@@ -91,7 +93,7 @@ export function createHttpControlPlaneAdapter(
         (typeof rec?.msg === 'string' && rec.msg)
         || (typeof rec?.message === 'string' && rec.message)
         || (typeof errObj?.message === 'string' && errObj.message)
-        || `ControlPlane HTTP ${res.status} on ${subpath}`
+        || `ControlPlane HTTP ${res.status} on ${fullPath}`
       throw Object.assign(new Error(msg), {
         status: res.status,
         httpStatus: res.status,
@@ -108,6 +110,9 @@ export function createHttpControlPlaneAdapter(
     return (parsed ?? ({} as unknown)) as TRes
   }
 
+  const post = <TRes>(subpath: string, payload: unknown): Promise<TRes> =>
+    request<TRes>('POST', `${prefix}${subpath}`, payload ?? {})
+
   return {
     challenge: (req) => post('/devicenet/challenge', req),
     register: (req) => post('/devicenet/register', req),
@@ -119,8 +124,34 @@ export function createHttpControlPlaneAdapter(
     signal: (req) => post('/devicenet/signal', req),
     close: (req) => post('/devicenet/close', req).then(() => undefined),
     auditReport: (req) => post('/devicenet/audit/report', req).then(() => undefined),
-    terminalDetail: (req) => post('/terminal/detail', req),
-    updateTerminalRemoteAccess: (req) => post('/terminal/update', req).then(() => undefined),
-    updateTerminalDisplayName: (req) => post('/terminal/update', req).then(() => undefined),
+    terminalDetail: async (req) => {
+      const id = encodeURIComponent(req.node_id || req.terminal_id)
+      const n = await request<Record<string, unknown>>('GET', `/v1/nodes/${id}`)
+      const extra = (n.extra && typeof n.extra === 'object' ? n.extra : {}) as Record<string, unknown>
+      return {
+        node_id: typeof n.id === 'string' ? n.id : req.node_id,
+        terminal_id: typeof extra.terminal_id === 'string' ? extra.terminal_id : req.terminal_id,
+        device_net_id: typeof n.deviceNetId === 'string' ? n.deviceNetId : '',
+        kind: typeof extra.kind === 'string' ? extra.kind : 'desktop',
+        display_name: typeof n.displayName === 'string' ? n.displayName : undefined,
+        hostname: typeof extra.hostname === 'string' ? extra.hostname : undefined,
+        online: n.presence === 'online',
+        presence: (typeof n.presence === 'string' ? n.presence : 'offline') as DeviceEntry['presence'],
+        allow_remote_access: extra.allow_remote_access !== false,
+        endpoints: Array.isArray(n.endpoints) ? (n.endpoints as string[]) : undefined,
+      }
+    },
+    updateTerminalRemoteAccess: async (req) => {
+      const id = encodeURIComponent(req.node_id || req.terminal_id)
+      await request('PATCH', `/v1/nodes/${id}`, {
+        extra: { allow_remote_access: req.allow_remote_access },
+      })
+    },
+    updateTerminalDisplayName: async (req) => {
+      const id = encodeURIComponent(req.node_id || req.terminal_id)
+      await request('PATCH', `/v1/nodes/${id}`, {
+        displayName: req.display_name,
+      })
+    },
   }
 }

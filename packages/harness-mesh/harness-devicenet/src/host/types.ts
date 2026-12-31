@@ -88,6 +88,7 @@ export interface HarnessDeviceNetConfig {
   readonly pathPrefix?: ControlPlanePathPrefix
   readonly stateDir?: string
   readonly terminalId?: string
+  readonly instanceId?: string
   readonly kind?: 'desktop' | 'byo_server' | 'cloud_sandbox' | 'agent_sandbox'
   readonly displayName?: string
   readonly hostname?: string

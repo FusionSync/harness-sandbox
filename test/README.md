@@ -1,15 +1,15 @@
-# test — 跨包测试布局（交给测试模型）
+# test — Cross-Package Contract & Security Test Suites
 
-> 状态：目录预留，尚无任何测试。包内单元测试与 golden 文件放在各包自身目录（`*_test.go`、`testdata/`）；本目录只放跨进程 / 跨包测试。
+Unit tests live alongside their respective packages (`*_test.go`). This directory hosts cross-component contract, packaging, OpenAPI alignment, and security attack tests:
 
-| 计划路径 | 内容 | 批次 |
-|---|---|---|
-| `test/contract/` | `pkg/sdk/*` 客户端 ↔ `internal/*/api` 服务端 httptest 往返契约测试 | 2B / 3A |
-| `test/fixtures/mesh/` | `meshv1` 影子流量录制样本（脱敏），compat 逐字节比对 | 3A |
-| `test/attack/` | 2B 攻防用例：邻居 UDS 扫描、读邻居路径、kill 邻居、fork 炸弹、内存炸弹、撤权 < 2s、`kill -9` supervisor 后无孤儿、读 `/proc/1/environ` 无 token、读 `.credentials.yaml` 失败 | 2A / 2B |
-| `test/e2e/` | docker compose（2C）与 kind（3B/4B）端到端：唤醒 1.5s、漂移零脑裂、水位扩缩容 | 2C / 3C / 4B |
+| Path | Scope |
+|---|---|
+| `test/contract/supervisor_contract_test.go` | `pkg/sdk/supervisorv1` HTTP client <-> `internal/supervisor/api` round-trip contract |
+| `test/contract/control_supervisor_contract_test.go` | `harness-control` v2 (Gin + GORM + goose + `gorilla/websocket`) <-> multi-`harness-supervisor` bin-packing, CAS epoch fencing, Click-to-Wake, and node archival |
+| `test/contract/stage3b_packaging_contract_test.go` | Live Gin-to-OpenAPI 3.1 bijective route & DTO alignment, Dockerfile/Compose validation, Helm AST checks, and full-repo open-source sanitization gate |
+| `test/attack/stage2_attack_test.go` | Supervisor isolation & security attack tests (mount traversal, secret redaction, forced revocation) |
 
-规则：
+## Rules
 
-- 测试只依赖标准库（`testing`、`net/http/httptest`）；需要 root / 特权容器的用例必须加构建标签 `//go:build attack` 或 `e2e`，默认 `go test ./...` 不运行。
-- 夹具中不得出现真实 token、真实用户标识或任何私有平台名。
+- No real credentials, tokens, personal emails, or proprietary terms may appear in any test fixture.
+- All suites must pass under `go test -race -count=1 ./...`.

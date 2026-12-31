@@ -13,54 +13,34 @@ import (
 // EnvConfigFile is the environment variable pointing to an optional JSON config file.
 const EnvConfigFile = "HARNESS_CONTROL_CONFIG"
 
-// Sentinel errors returned by Validate.
-var (
-	ErrInvalidConfig = errors.New("config: invalid configuration")
-)
+// ErrInvalidConfig is returned when configuration validation fails.
+var ErrInvalidConfig = errors.New("config: invalid configuration")
 
 // Defaults returns a Config populated with safe, production-neutral defaults.
 func Defaults() Config {
 	return Config{
 		ListenAddr:    ":8080",
 		PublicBaseURL: "http://127.0.0.1:8080",
+		DB: DBConfig{
+			Driver: "sqlite",
+			DSN:    ":memory:",
+		},
 		Auth: AuthConfig{
-			Kind:        "builtin",
-			CacheTTL:    60 * time.Second,
-			TenantClaim: "tenant_id",
-			UserClaim:   "user_id",
+			TokenTTL: 24 * time.Hour,
 		},
-		Persist: PersistConfig{
-			Kind: "memory",
-		},
-		Signal: SignalConfig{
-			Backend: "embedded-ws",
-		},
-		ICE: ICEConfig{
+		Relays: RelaySeedConfig{
 			CredentialTTL: 12 * time.Hour,
 		},
-		Scheduler: SchedulerConfig{
-			SupervisorAuth: "bearer",
-			LeaseTTL:       30 * time.Second,
-		},
-		Autoscale: AutoscaleConfig{
-			MinWarmSlots:           2,
-			TargetUtilization:      0.75,
-			ScaleDownStabilization: 5 * time.Minute,
-			WriteDeletionCost:      false,
-			Namespace:              "default",
+		Supervisor: SupervisorConfig{
+			LeaseTTL: 30 * time.Second,
 		},
 		CompatPrefixes: []string{"/client"},
-		Policy: PolicyConfig{
-			WebhookTimeout:   1500 * time.Millisecond,
-			WebhookSWRWindow: 60 * time.Second,
-		},
 		WakeHoldTTL:    30 * time.Second,
 		WakeRetryAfter: 1500 * time.Millisecond,
 	}
 }
 
-// Load reads configuration from defaults, optional JSON file (HARNESS_CONTROL_CONFIG),
-// and environment variable overrides, then validates the resulting Config.
+// Load reads configuration from defaults, optional JSON file, and environment overrides.
 func Load() (Config, error) {
 	return LoadFrom(os.LookupEnv)
 }
@@ -79,107 +59,99 @@ func LoadFrom(lookup func(string) (string, bool)) (Config, error) {
 		}
 	}
 
-	if v, ok := lookup("HARNESS_CONTROL_LISTEN_ADDR"); ok && v != "" {
-		cfg.ListenAddr = v
+	if v, ok := lookup("HARNESS_CONTROL_LISTEN_ADDR"); ok && strings.TrimSpace(v) != "" {
+		cfg.ListenAddr = strings.TrimSpace(v)
 	}
-	if v, ok := lookup("HARNESS_CONTROL_PUBLIC_BASE_URL"); ok && v != "" {
-		cfg.PublicBaseURL = strings.TrimRight(v, "/")
+	if v, ok := lookup("HARNESS_CONTROL_PUBLIC_BASE_URL"); ok && strings.TrimSpace(v) != "" {
+		cfg.PublicBaseURL = strings.TrimRight(strings.TrimSpace(v), "/")
 	}
-	if v, ok := lookup("HARNESS_CONTROL_AUTH_KIND"); ok && v != "" {
-		cfg.Auth.Kind = v
+
+	// Database configuration (PostgreSQL 16 primary; SQLite for dev/tests).
+	if v, ok := lookup("HARNESS_CONTROL_DB_DRIVER"); ok && strings.TrimSpace(v) != "" {
+		cfg.DB.Driver = strings.ToLower(strings.TrimSpace(v))
 	}
-	if v, ok := lookup("HARNESS_CONTROL_AUTH_JWKS_URL"); ok && v != "" {
-		cfg.Auth.JWKSURL = v
+	if v, ok := lookup("HARNESS_CONTROL_DB_DSN"); ok && strings.TrimSpace(v) != "" {
+		cfg.DB.DSN = strings.TrimSpace(v)
+	} else if v, ok := lookup("DATABASE_URL"); ok && strings.TrimSpace(v) != "" {
+		cfg.DB.DSN = strings.TrimSpace(v)
+	} else if v, ok := lookup("HARNESS_CONTROL_POSTGRES_DSN"); ok && strings.TrimSpace(v) != "" {
+		cfg.DB.Driver = "postgres"
+		cfg.DB.DSN = strings.TrimSpace(v)
 	}
-	if v, ok := lookup("HARNESS_CONTROL_AUTH_OIDC_ISSUER"); ok && v != "" {
-		cfg.Auth.OIDCIssuer = v
+	if strings.HasPrefix(cfg.DB.DSN, "postgres://") || strings.HasPrefix(cfg.DB.DSN, "postgresql://") || strings.Contains(cfg.DB.DSN, "host=") {
+		cfg.DB.Driver = "postgres"
 	}
-	if v, ok := lookup("HARNESS_CONTROL_AUTH_INTROSPECT_URL"); ok && v != "" {
-		cfg.Auth.IntrospectURL = v
-	}
-	if v, ok := lookup("HARNESS_CONTROL_AUTH_API_KEYS_FILE"); ok && v != "" {
-		cfg.Auth.APIKeysFile = v
-	}
-	if v, ok := lookup("HARNESS_CONTROL_AUTH_DEFAULT_TENANT"); ok && strings.TrimSpace(v) != "" {
-		cfg.Auth.DefaultTenant = strings.TrimSpace(v)
-	}
-	if v, ok := lookup("HARNESS_CONTROL_POLICY_WEBHOOK_URL"); ok && strings.TrimSpace(v) != "" {
-		cfg.Policy.WebhookURL = strings.TrimSpace(v)
-	}
-	if v, ok := lookup("HARNESS_CONTROL_POLICY_WEBHOOK_SECRET_FILE"); ok && strings.TrimSpace(v) != "" {
-		cfg.Policy.WebhookSecretFile = strings.TrimSpace(v)
-	}
-	if v, ok := lookup("HARNESS_CONTROL_POLICY_WEBHOOK_ALLOW_PRIVATE"); ok && strings.TrimSpace(v) != "" {
-		if b, err := strconv.ParseBool(strings.TrimSpace(v)); err == nil {
-			cfg.Policy.WebhookAllowPrivate = b
-		}
-	}
-	if v, ok := lookup("HARNESS_CONTROL_POLICY_WEBHOOK_ALLOWED_CIDRS"); ok && strings.TrimSpace(v) != "" {
-		cfg.Policy.WebhookAllowedCIDRs = splitCSV(v)
-	}
-	if v, ok := lookup("HARNESS_CONTROL_POLICY_ALLOW_IMPLICIT_SERVICE"); ok && strings.TrimSpace(v) != "" {
-		if b, err := strconv.ParseBool(strings.TrimSpace(v)); err == nil {
-			cfg.Policy.AllowImplicitServiceAccess = b
-		}
-	}
-	if v, ok := lookup("HARNESS_CONTROL_AUTH_CACHE_TTL"); ok && v != "" {
-		d, err := time.ParseDuration(v)
-		if err != nil {
-			return Config{}, fmt.Errorf("%w: HARNESS_CONTROL_AUTH_CACHE_TTL: %v", ErrInvalidConfig, err)
-		}
-		cfg.Auth.CacheTTL = d
-	}
-	if v, ok := lookup("HARNESS_CONTROL_PERSIST_KIND"); ok && v != "" {
-		cfg.Persist.Kind = v
-	}
+
+	// Redis configuration (go-redis/v9).
 	if v, ok := lookup("HARNESS_CONTROL_REDIS_URL"); ok && strings.TrimSpace(v) != "" {
-		cfg.Persist.RedisURL = strings.TrimSpace(v)
+		cfg.Redis.URL = strings.TrimSpace(v)
+	} else if v, ok := lookup("REDIS_URL"); ok && strings.TrimSpace(v) != "" {
+		cfg.Redis.URL = strings.TrimSpace(v)
+	} else if v, ok := lookup("REDIS_ADDR"); ok && strings.TrimSpace(v) != "" {
+		cfg.Redis.URL = strings.TrimSpace(v)
 	}
-	if v, ok := lookup("REDIS_ADDR"); ok && strings.TrimSpace(v) != "" && cfg.Persist.RedisURL == "" {
-		cfg.Persist.RedisURL = strings.TrimSpace(v)
+	if v, ok := lookup("REDIS_PASSWORD"); ok && strings.TrimSpace(v) != "" {
+		cfg.Redis.Password = strings.TrimSpace(v)
 	}
-	if v, ok := lookup("HARNESS_CONTROL_SIGNAL_BACKEND"); ok && v != "" {
-		cfg.Signal.Backend = v
+	if v, ok := lookup("REDIS_DB"); ok && strings.TrimSpace(v) != "" {
+		n, err := strconv.Atoi(strings.TrimSpace(v))
+		if err != nil || n < 0 {
+			return Config{}, fmt.Errorf("%w: REDIS_DB must be >= 0", ErrInvalidConfig)
+		}
+		cfg.Redis.DB = n
 	}
-	if v, ok := lookup("HARNESS_CONTROL_CENTRIFUGO_URL"); ok && v != "" {
-		cfg.Signal.CentrifugoURL = v
+	if v, ok := lookup("HARNESS_CONTROL_REDIS_PREFIX"); ok && strings.TrimSpace(v) != "" {
+		cfg.Redis.KeyPrefix = strings.TrimSpace(v)
 	}
-	if v, ok := lookup("HARNESS_CONTROL_TURN_URLS"); ok && v != "" {
-		cfg.ICE.TURNURLs = splitCSV(v)
+
+	// Auth & Secrets.
+	if v, ok := lookup("HARNESS_CONTROL_JWT_SECRET_FILE"); ok && strings.TrimSpace(v) != "" {
+		cfg.Auth.JWTSecretFile = strings.TrimSpace(v)
 	}
-	if v, ok := lookup("HARNESS_CONTROL_TURN_SECRET_FILE"); ok && v != "" {
-		cfg.ICE.TURNSecretFile = v
+	if v, ok := lookup("HARNESS_CONTROL_JWT_SECRET"); ok && strings.TrimSpace(v) != "" {
+		cfg.Auth.JWTSecret = strings.TrimSpace(v)
 	}
-	if v, ok := lookup("HARNESS_CONTROL_RELAY_MULTIADDRS"); ok && v != "" {
-		cfg.ICE.RelayMultiaddrs = splitCSV(v)
+	if v, ok := lookup("HARNESS_CONTROL_JWT_TTL"); ok && strings.TrimSpace(v) != "" {
+		d, err := time.ParseDuration(strings.TrimSpace(v))
+		if err != nil {
+			return Config{}, fmt.Errorf("%w: HARNESS_CONTROL_JWT_TTL: %v", ErrInvalidConfig, err)
+		}
+		cfg.Auth.TokenTTL = d
 	}
-	if v, ok := lookup("HARNESS_CONTROL_SUPERVISOR_SERVICE"); ok && v != "" {
-		cfg.Scheduler.SupervisorService = v
+	if v, ok := lookup("HARNESS_CONTROL_RELAY_KEY_FILE"); ok && strings.TrimSpace(v) != "" {
+		cfg.Auth.RelayCipherKeyFile = strings.TrimSpace(v)
 	}
-	if v, ok := lookup("HARNESS_CONTROL_SUPERVISOR_AUTH"); ok && v != "" {
-		cfg.Scheduler.SupervisorAuth = v
+	if v, ok := lookup("HARNESS_CONTROL_RELAY_KEY"); ok && strings.TrimSpace(v) != "" {
+		cfg.Auth.RelayCipherKey = strings.TrimSpace(v)
 	}
-	if v, ok := lookup("HARNESS_CONTROL_LEASE_TTL"); ok && v != "" {
-		d, err := time.ParseDuration(v)
+	if v, ok := lookup("HARNESS_CONTROL_AUTH_API_KEYS_FILE"); ok && strings.TrimSpace(v) != "" {
+		cfg.Auth.APIKeysFile = strings.TrimSpace(v)
+	}
+
+	// Relay seeds & ICE.
+	if v, ok := lookup("HARNESS_CONTROL_TURN_URLS"); ok && strings.TrimSpace(v) != "" {
+		cfg.Relays.TURNURLs = splitCSV(v)
+	}
+	if v, ok := lookup("HARNESS_CONTROL_TURN_SECRET_FILE"); ok && strings.TrimSpace(v) != "" {
+		cfg.Relays.TURNSecretFile = strings.TrimSpace(v)
+	}
+	if v, ok := lookup("HARNESS_CONTROL_RELAY_MULTIADDRS"); ok && strings.TrimSpace(v) != "" {
+		cfg.Relays.RelayMultiaddrs = splitCSV(v)
+	}
+
+	// Supervisor & leases.
+	if v, ok := lookup("HARNESS_CONTROL_SUPERVISOR_TOKEN_FILE"); ok && strings.TrimSpace(v) != "" {
+		cfg.Supervisor.BearerTokenFile = strings.TrimSpace(v)
+	}
+	if v, ok := lookup("HARNESS_CONTROL_LEASE_TTL"); ok && strings.TrimSpace(v) != "" {
+		d, err := time.ParseDuration(strings.TrimSpace(v))
 		if err != nil {
 			return Config{}, fmt.Errorf("%w: HARNESS_CONTROL_LEASE_TTL: %v", ErrInvalidConfig, err)
 		}
-		cfg.Scheduler.LeaseTTL = d
+		cfg.Supervisor.LeaseTTL = d
 	}
-	if v, ok := lookup("HARNESS_CONTROL_MIN_WARM_SLOTS"); ok && v != "" {
-		n, err := strconv.Atoi(v)
-		if err != nil {
-			return Config{}, fmt.Errorf("%w: HARNESS_CONTROL_MIN_WARM_SLOTS: %v", ErrInvalidConfig, err)
-		}
-		cfg.Autoscale.MinWarmSlots = n
-	}
-	if v, ok := lookup("HARNESS_CONTROL_TARGET_UTILIZATION"); ok && v != "" {
-		f, err := strconv.ParseFloat(v, 64)
-		if err != nil {
-			return Config{}, fmt.Errorf("%w: HARNESS_CONTROL_TARGET_UTILIZATION: %v", ErrInvalidConfig, err)
-		}
-		cfg.Autoscale.TargetUtilization = f
-	}
+
+	// Compat & Wake.
 	if v, ok := lookup("HARNESS_CONTROL_COMPAT_PREFIXES"); ok {
 		if strings.TrimSpace(v) == "" {
 			cfg.CompatPrefixes = nil
@@ -187,15 +159,15 @@ func LoadFrom(lookup func(string) (string, bool)) (Config, error) {
 			cfg.CompatPrefixes = splitCSV(v)
 		}
 	}
-	if v, ok := lookup("HARNESS_CONTROL_WAKE_HOLD_TTL"); ok && v != "" {
-		d, err := time.ParseDuration(v)
+	if v, ok := lookup("HARNESS_CONTROL_WAKE_HOLD_TTL"); ok && strings.TrimSpace(v) != "" {
+		d, err := time.ParseDuration(strings.TrimSpace(v))
 		if err != nil {
 			return Config{}, fmt.Errorf("%w: HARNESS_CONTROL_WAKE_HOLD_TTL: %v", ErrInvalidConfig, err)
 		}
 		cfg.WakeHoldTTL = d
 	}
-	if v, ok := lookup("HARNESS_CONTROL_WAKE_RETRY_AFTER"); ok && v != "" {
-		d, err := time.ParseDuration(v)
+	if v, ok := lookup("HARNESS_CONTROL_WAKE_RETRY_AFTER"); ok && strings.TrimSpace(v) != "" {
+		d, err := time.ParseDuration(strings.TrimSpace(v))
 		if err != nil {
 			return Config{}, fmt.Errorf("%w: HARNESS_CONTROL_WAKE_RETRY_AFTER: %v", ErrInvalidConfig, err)
 		}
@@ -208,52 +180,27 @@ func LoadFrom(lookup func(string) (string, bool)) (Config, error) {
 	return cfg, nil
 }
 
-// Validate checks invariants on Config.
+// Validate checks configuration invariants.
 func Validate(cfg Config) error {
 	if strings.TrimSpace(cfg.ListenAddr) == "" {
 		return fmt.Errorf("%w: listenAddr must not be empty", ErrInvalidConfig)
 	}
-	switch cfg.Auth.Kind {
-	case "builtin", "oidc", "jwt-jwks", "introspect":
+	switch cfg.DB.Driver {
+	case "postgres", "sqlite":
 	default:
-		return fmt.Errorf("%w: unsupported auth.kind %q", ErrInvalidConfig, cfg.Auth.Kind)
+		return fmt.Errorf("%w: unsupported db.driver %q", ErrInvalidConfig, cfg.DB.Driver)
 	}
-	if cfg.Auth.Kind == "jwt-jwks" && cfg.Auth.JWKSURL == "" {
-		return fmt.Errorf("%w: auth.jwksURL is required for jwt-jwks", ErrInvalidConfig)
+	if cfg.DB.Driver == "postgres" && strings.TrimSpace(cfg.DB.DSN) == "" {
+		return fmt.Errorf("%w: postgres DSN is required", ErrInvalidConfig)
 	}
-	if cfg.Auth.Kind == "oidc" && cfg.Auth.OIDCIssuer == "" {
-		return fmt.Errorf("%w: auth.oidcIssuer is required for oidc", ErrInvalidConfig)
+	if cfg.Auth.TokenTTL <= 0 {
+		return fmt.Errorf("%w: auth.tokenTTL must be positive", ErrInvalidConfig)
 	}
-	if cfg.Auth.Kind == "introspect" && cfg.Auth.IntrospectURL == "" {
-		return fmt.Errorf("%w: auth.introspectURL is required for introspect", ErrInvalidConfig)
+	if cfg.Relays.CredentialTTL <= 0 {
+		return fmt.Errorf("%w: relays.credentialTTL must be positive", ErrInvalidConfig)
 	}
-	if cfg.Auth.CacheTTL <= 0 {
-		return fmt.Errorf("%w: auth.cacheTTL must be positive", ErrInvalidConfig)
-	}
-	switch cfg.Persist.Kind {
-	case "memory", "postgres+redis":
-	default:
-		return fmt.Errorf("%w: unsupported persist.kind %q", ErrInvalidConfig, cfg.Persist.Kind)
-	}
-	switch cfg.Signal.Backend {
-	case "embedded-ws", "centrifugo":
-	default:
-		return fmt.Errorf("%w: unsupported signal.backend %q", ErrInvalidConfig, cfg.Signal.Backend)
-	}
-	if cfg.Signal.Backend == "centrifugo" && cfg.Signal.CentrifugoURL == "" {
-		return fmt.Errorf("%w: signal.centrifugoURL is required for centrifugo backend", ErrInvalidConfig)
-	}
-	if cfg.ICE.CredentialTTL <= 0 {
-		return fmt.Errorf("%w: ice.credentialTTL must be positive", ErrInvalidConfig)
-	}
-	if cfg.Scheduler.LeaseTTL <= 0 {
-		return fmt.Errorf("%w: scheduler.leaseTTL must be positive", ErrInvalidConfig)
-	}
-	if cfg.Autoscale.MinWarmSlots < 0 {
-		return fmt.Errorf("%w: autoscale.minWarmSlots must be >= 0", ErrInvalidConfig)
-	}
-	if cfg.Autoscale.TargetUtilization <= 0 || cfg.Autoscale.TargetUtilization > 1 {
-		return fmt.Errorf("%w: autoscale.targetUtilization must be in (0, 1]", ErrInvalidConfig)
+	if cfg.Supervisor.LeaseTTL <= 0 {
+		return fmt.Errorf("%w: supervisor.leaseTTL must be positive", ErrInvalidConfig)
 	}
 	if cfg.WakeHoldTTL <= 0 {
 		return fmt.Errorf("%w: wakeHoldTTL must be positive", ErrInvalidConfig)

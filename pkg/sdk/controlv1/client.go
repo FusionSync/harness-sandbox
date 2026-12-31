@@ -2,28 +2,24 @@ package controlv1
 
 import "context"
 
-// ListOptions paginates list calls.
-type ListOptions struct {
-	Cursor string
-	Limit  int
-}
-
-// Client is the northbound client contract of harness-control.
-// The net/http implementation (client_http.go) is delivered in Stage 3B.
+// Client is the northbound v2 client contract of harness-control.
 type Client interface {
-	UpsertIntent(ctx context.Context, intent SandboxIntent) (SandboxView, error)
-	GetSandbox(ctx context.Context, sandboxID string) (SandboxView, error)
-	ListSandboxes(ctx context.Context, opts ListOptions) ([]SandboxView, string, error)
-	Ensure(ctx context.Context, sandboxID string) (SandboxView, error)
-	Suspend(ctx context.Context, sandboxID string) error
-	Stop(ctx context.Context, sandboxID string) error
-	Revoke(ctx context.Context, sandboxID string) error
-	ListNodes(ctx context.Context, opts ListOptions) ([]NodeView, string, error)
+	Setup(ctx context.Context, username, password, displayName string) (AuthTokenResponse, error)
+	Login(ctx context.Context, username, password string) (AuthTokenResponse, error)
+	CreateInstance(ctx context.Context, req CreateInstanceRequest) (InstanceView, error)
+	GetInstance(ctx context.Context, instanceID string) (InstanceView, error)
+	ListInstances(ctx context.Context) ([]InstanceView, error)
+	StartInstance(ctx context.Context, instanceID string) (InstanceView, error)
+	SuspendInstance(ctx context.Context, instanceID string) (InstanceView, error)
+	StopInstance(ctx context.Context, instanceID string) (InstanceView, error)
+	DeleteInstance(ctx context.Context, instanceID string) error
+	ListNodes(ctx context.Context) ([]NodeView, error)
 	GetNode(ctx context.Context, nodeID string) (NodeView, error)
-	TunnelBase(sandboxID string) string
+	ArchiveNode(ctx context.Context, nodeID string) (NodeView, error)
+	TunnelBase(instanceID string) string
 }
 
-// WebhookVerifier verifies inbound webhook deliveries on the receiver side.
+// WebhookVerifier verifies inbound signed webhook deliveries.
 type WebhookVerifier interface {
 	Verify(id, timestamp, signature string, body []byte) (WebhookEvent, error)
 }

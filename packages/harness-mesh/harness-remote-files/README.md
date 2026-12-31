@@ -1,25 +1,19 @@
 # harness-remote-files
 
-> L1 开源 DSH 插件（host）· 状态：**契约预留，Stage 4A 实施** · 总览见 [../README.md](../README.md)
+> L1 open-source DSH plugin (host) · Overview: [../README.md](../README.md)
 
-## 单一职责
+## Responsibility
 
-跨设备远程文件浏览、上传、下载、Zip。
+Cross-device remote filesystem browsing, uploads, downloads, and archive streaming over `harness-devicenet` and `harness-gatekeeper`.
 
-## 输入 / 输出契约
+## Contracts
 
-同上。
+Uses `ConnectionRpcProtocol` locally and `harness-gatekeeper` v2 channels across peers.
 
-## 允许依赖
+## Allowed Dependencies
 
-`harness-devicenet`、`harness-shared`。
+`harness-devicenet`, `harness-shared`.
 
-## 禁止
+## Constraints
 
-- 依赖任何企业私有包；出现私有平台名、私有服务名或私有事件名。
-- 反向依赖下游 harness-* 包（依赖方向见总览图）。
-- 在云端无头模式下携带 UI 产物到 host 入口。
-
-## 验收清单（开发 / 测试模型）
-
-- [ ] 大文件分块与断线续传用例
+- Zero proprietary dependencies or platform-specific identifiers.

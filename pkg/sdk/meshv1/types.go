@@ -5,29 +5,27 @@ import (
 	"time"
 )
 
-// Path prefixes. See package doc.
+// Path prefixes for DeviceNet wire protocol.
 const (
 	PrefixV1     = "/v1/mesh"
 	PrefixCompat = "/client"
 )
 
-// Sub-paths appended to a prefix (all POST).
+// The 10 canonical DeviceNet wire protocol sub-paths appended to PrefixV1 or PrefixCompat.
 const (
-	PathChallenge      = "/devicenet/challenge"
-	PathRegister       = "/devicenet/register"
-	PathEndpoints      = "/devicenet/endpoints"
-	PathReady          = "/devicenet/ready"
-	PathToken          = "/devicenet/token"
-	PathICEServers     = "/devicenet/ice_servers"
-	PathDevices        = "/devicenet/devices"
-	PathSignal         = "/devicenet/signal"
-	PathClose          = "/devicenet/close"
-	PathAuditReport    = "/devicenet/audit/report"
-	PathTerminalDetail = "/terminal/detail"
-	PathTerminalUpdate = "/terminal/update"
+	PathChallenge   = "/devicenet/challenge"
+	PathRegister    = "/devicenet/register"
+	PathEndpoints   = "/devicenet/endpoints"
+	PathReady       = "/devicenet/ready"
+	PathToken       = "/devicenet/token"
+	PathICEServers  = "/devicenet/ice_servers"
+	PathSignal      = "/devicenet/signal"
+	PathClose       = "/devicenet/close"
+	PathDevices     = "/devicenet/devices"
+	PathAuditReport = "/devicenet/audit/report"
 )
 
-// ChallengeRequest asks for a nonce to prove possession of the device key.
+// ChallengeRequest asks for a nonce to prove possession of the Ed25519 device key.
 type ChallengeRequest struct {
 	TerminalID  string `json:"terminal_id"`
 	DeviceNetID string `json:"device_net_id"`
@@ -42,30 +40,28 @@ type ChallengeResponse struct {
 
 // RegisterRequest registers (or re-registers) a node with a signed nonce.
 type RegisterRequest struct {
-	TerminalID   string            `json:"terminal_id"`
-	ExternalID   string            `json:"external_id,omitempty"`
-	DeviceNetID  string            `json:"device_net_id"`
-	PublicKey    string            `json:"public_key"`
-	Nonce        string            `json:"nonce"`
-	Signature    string            `json:"signature"`
-	BootID       string            `json:"boot_id"`
-	Kind         string            `json:"kind,omitempty"` // desktop | byo_server | cloud_sandbox | agent_sandbox
-	DisplayName  string            `json:"display_name,omitempty"`
-	Hostname     string            `json:"hostname,omitempty"`
-	Capabilities []string          `json:"capabilities,omitempty"`
-	Labels       map[string]string `json:"labels,omitempty"`
-	Endpoints    []string          `json:"endpoints,omitempty"`
+	TerminalID   string   `json:"terminal_id"`
+	InstanceID   string   `json:"instance_id,omitempty"`
+	DeviceNetID  string   `json:"device_net_id"`
+	PublicKey    string   `json:"public_key"`
+	Nonce        string   `json:"nonce"`
+	Signature    string   `json:"signature"`
+	BootID       string   `json:"boot_id"`
+	Kind         string   `json:"kind,omitempty"`
+	DisplayName  string   `json:"display_name,omitempty"`
+	Hostname     string   `json:"hostname,omitempty"`
+	Capabilities []string `json:"capabilities,omitempty"`
+	Endpoints    []string `json:"endpoints,omitempty"`
 }
 
-// ControlPlane is the realtime signaling channel credential.
+// ControlPlane is the realtime WebSocket signaling credential.
 type ControlPlane struct {
 	WebsocketURL string    `json:"websocket_url"`
 	Token        string    `json:"token"`
 	ExpiresAt    time.Time `json:"expires_at"`
 }
 
-// ICEServer is a STUN/TURN server entry (TURN REST credentials:
-// username = "<unixExpiry>:<terminal_id>", credential = base64(HMAC-SHA1(secret, username))).
+// ICEServer is a STUN/TURN server entry (coturn HMAC-SHA1 TURN REST credentials).
 type ICEServer struct {
 	URLs       []string `json:"urls"`
 	Username   string   `json:"username,omitempty"`
@@ -78,8 +74,9 @@ type RelayService struct {
 	Multiaddrs []string `json:"multiaddrs"`
 }
 
-// RegisterResponse is returned by register.
+// RegisterResponse is returned by /devicenet/register.
 type RegisterResponse struct {
+	NodeID        string         `json:"node_id,omitempty"`
 	ControlPlane  ControlPlane   `json:"control_plane"`
 	ICEServers    []ICEServer    `json:"ice_servers"`
 	RelayURLs     []string       `json:"relay_urls"`
@@ -105,26 +102,24 @@ type TokenResponse struct {
 	ControlPlane ControlPlane `json:"control_plane"`
 }
 
-// ICEServersResponse returns fresh ICE servers.
+// ICEServersResponse returns fresh ICE servers dynamically loaded from relay_endpoints.
 type ICEServersResponse struct {
 	ICEServers []ICEServer `json:"ice_servers"`
 }
 
-// Device is one entry of the device list.
+// Device is one entry of the visible device directory.
 type Device struct {
-	TerminalID        string            `json:"terminal_id"`
-	ExternalID        string            `json:"external_id,omitempty"`
-	DeviceNetID       string            `json:"device_net_id"`
-	Kind              string            `json:"kind"`
-	DisplayName       string            `json:"display_name,omitempty"`
-	Hostname          string            `json:"hostname,omitempty"`
-	Capabilities      []string          `json:"capabilities,omitempty"`
-	Labels            map[string]string `json:"labels,omitempty"`
-	Online            bool              `json:"online"`
-	Presence          string            `json:"presence"` // online | offline | suspended | waking
-	AllowRemoteAccess bool              `json:"allow_remote_access"`
-	Banned            bool              `json:"banned,omitempty"`
-	Endpoints         []string          `json:"endpoints,omitempty"`
+	NodeID            string   `json:"node_id,omitempty"`
+	TerminalID        string   `json:"terminal_id"`
+	DeviceNetID       string   `json:"device_net_id"`
+	Kind              string   `json:"kind"`
+	DisplayName       string   `json:"display_name,omitempty"`
+	Hostname          string   `json:"hostname,omitempty"`
+	Capabilities      []string `json:"capabilities,omitempty"`
+	Online            bool     `json:"online"`
+	Presence          string   `json:"presence"` // online | offline | suspended | waking
+	AllowRemoteAccess bool     `json:"allow_remote_access"`
+	Endpoints         []string `json:"endpoints,omitempty"`
 }
 
 // DevicesResponse lists devices visible to the caller.
@@ -137,13 +132,12 @@ type SignalRequest struct {
 	FromTerminalID string          `json:"from_terminal_id"`
 	ToTerminalID   string          `json:"to_terminal_id"`
 	ToBootID       string          `json:"to_boot_id,omitempty"`
-	Kind           string          `json:"kind"` // offer | answer | candidate | upgrade | ...
+	Kind           string          `json:"kind"`
 	Payload        json.RawMessage `json:"payload"`
 	Signature      string          `json:"signature,omitempty"`
 }
 
-// SignalResponse: Waking/RetryAfterMs are set when the target is suspended
-// and Click-to-Wake was triggered (HTTP 202 on PrefixV1; plain ok on PrefixCompat).
+// SignalResponse reports signal delivery or Click-to-Wake hold (HTTP 202).
 type SignalResponse struct {
 	OK           bool  `json:"ok"`
 	Waking       bool  `json:"waking,omitempty"`
@@ -157,22 +151,10 @@ type CloseRequest struct {
 	Reason     string `json:"reason,omitempty"`
 }
 
-// AuditReport reports a connection audit event.
+// AuditReport reports a real connection audit event stored into connection_records.
 type AuditReport struct {
 	TerminalID string          `json:"terminal_id"`
 	Event      string          `json:"event"`
 	At         time.Time       `json:"at"`
 	Detail     json.RawMessage `json:"detail,omitempty"`
-}
-
-// TerminalDetailRequest queries one terminal.
-type TerminalDetailRequest struct {
-	TerminalID string `json:"terminal_id"`
-}
-
-// TerminalUpdateRequest updates remote-access flag or display name.
-type TerminalUpdateRequest struct {
-	TerminalID        string  `json:"terminal_id"`
-	AllowRemoteAccess *bool   `json:"allow_remote_access,omitempty"`
-	DisplayName       *string `json:"display_name,omitempty"`
 }

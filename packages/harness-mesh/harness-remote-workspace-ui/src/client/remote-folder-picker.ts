@@ -81,38 +81,7 @@ export interface RemoteFolderPickerText {
   genericError: string
 }
 
-export function resolveRemoteFolderPickerText(lang?: string): RemoteFolderPickerText {
-  const normalized = (lang ?? '').trim().toLowerCase()
-  if (normalized.startsWith('zh')) {
-    return {
-      title: '添加远程工作区',
-      close: '关闭',
-      deviceLabel: '目标远程设备',
-      deviceConnected: '已连接',
-      noDevicesTitle: '暂无已连接的远程设备',
-      noDevicesHint: '请先在「设备互联」面板中连接一台在线且允许远程访问的设备。',
-      up: '上一级',
-      home: '主目录',
-      pathPlaceholder: '输入远端绝对路径后回车跳转',
-      go: '跳转',
-      newFolder: '新建文件夹',
-      newFolderPlaceholder: '输入新文件夹名称',
-      create: '创建',
-      cancel: '取消',
-      showHidden: '显示隐藏目录',
-      loading: '正在读取远端目录…',
-      emptyDir: '此目录下暂无子文件夹，可直接选择当前目录作为远程工作区。',
-      retry: '重试',
-      selectedFolder: '将添加的远端目录',
-      startSessionAfterAdd: '添加后立即新建远程会话',
-      selectThisFolder: '选择此文件夹',
-      adding: '正在添加…',
-      creatingFolder: '创建中…',
-      oldPeerUnsupported: '对端客户端版本较旧，暂不支持远程浏览目录，请升级对端。',
-      invalidFolderName: '文件夹名称不能为空，且不能包含 /、\\ 或 ..',
-      genericError: '操作失败，请检查远端连接后重试。',
-    }
-  }
+export function resolveRemoteFolderPickerText(_lang?: string): RemoteFolderPickerText {
   return {
     title: 'Add Remote Workspace',
     close: 'Close',

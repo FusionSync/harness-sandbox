@@ -66,12 +66,13 @@ export interface RelayService { id: string; multiaddrs: string[] }
 export interface ChallengeRequest { terminal_id: string; device_net_id: string; public_key: string }
 export interface ChallengeResponse { nonce: string; expires_at: string }
 export interface RegisterRequest {
-  terminal_id: string; device_net_id: string; public_key: string
+  terminal_id: string; instance_id?: string; device_net_id: string; public_key: string
   nonce: string; signature: string; boot_id: string
   kind?: 'desktop' | 'byo_server' | 'cloud_sandbox' | 'agent_sandbox'
   display_name?: string; hostname?: string; capabilities?: string[]; endpoints?: string[]
 }
 export interface RegisterResponse {
+  node_id?: string
   control_plane: ControlPlaneCredential
   ice_servers: IceServer[]
   relay_urls: string[]
@@ -79,6 +80,7 @@ export interface RegisterResponse {
   config_version: number
 }
 export interface DeviceEntry {
+  node_id?: string
   terminal_id: string; device_net_id: string; kind: string
   display_name?: string; hostname?: string
   online: boolean; presence: 'online' | 'offline' | 'suspended' | 'waking'
@@ -102,9 +104,9 @@ export interface DeviceNetPlatformApi {
   signal(req: SignalRequest): Promise<SignalResponse>
   close(req: { terminal_id: string; peer_id?: string; reason?: string }): Promise<void>
   auditReport(req: { terminal_id: string; event: string; at: string; detail?: unknown }): Promise<void>
-  terminalDetail(req: { terminal_id: string }): Promise<DeviceEntry>
-  updateTerminalRemoteAccess(req: { terminal_id: string; allow_remote_access: boolean }): Promise<void>
-  updateTerminalDisplayName(req: { terminal_id: string; display_name: string }): Promise<void>
+  terminalDetail(req: { terminal_id: string; node_id?: string }): Promise<DeviceEntry>
+  updateTerminalRemoteAccess(req: { terminal_id: string; node_id?: string; allow_remote_access: boolean }): Promise<void>
+  updateTerminalDisplayName(req: { terminal_id: string; node_id?: string; display_name: string }): Promise<void>
 }
 
 /** Service `ctx.meshControlPlane` = 13 DeviceNet control-plane methods. */

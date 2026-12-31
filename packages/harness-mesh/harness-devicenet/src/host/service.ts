@@ -45,6 +45,8 @@ export class HarnessDeviceNetService {
   private readonly logger: MeshLogger
 
   private terminalId: string
+  private readonly instanceId?: string
+  private nodeId = ''
   private deviceNetId: string
   private bootId = ''
   private displayName: string
@@ -90,6 +92,7 @@ export class HarnessDeviceNetService {
     const identity = loadOrCreateTerminalId({ stateDir: this.stateDir })
     const keyPair = loadOrCreateNodeKeyPair({ stateDir: this.stateDir })
     this.terminalId = config.terminalId?.trim() || identity.terminalId
+    this.instanceId = config.instanceId?.trim() || undefined
     this.deviceNetId = keyPair.deviceNetId
     this.hostname = config.hostname?.trim() || os.hostname()
     this.displayName = config.displayName?.trim() || this.hostname
@@ -98,6 +101,10 @@ export class HarnessDeviceNetService {
 
   get localTerminalId(): string {
     return this.terminalId
+  }
+
+  get localNodeId(): string {
+    return this.nodeId
   }
 
   get localDeviceNetId(): string {
@@ -197,6 +204,7 @@ export class HarnessDeviceNetService {
 
     const registered: RegisterResponse = await this.controlPlane.register({
       terminal_id: this.terminalId,
+      ...(this.instanceId ? { instance_id: this.instanceId } : {}),
       device_net_id: this.deviceNetId,
       public_key: keyPair.publicKeyBase64,
       nonce: challenge.nonce,
@@ -208,6 +216,10 @@ export class HarnessDeviceNetService {
       capabilities: [...this.capabilities],
       endpoints: [...this.advertisedEndpoints],
     })
+
+    if (registered.node_id) {
+      this.nodeId = registered.node_id
+    }
 
     this.iceServers = Array.isArray(registered.ice_servers) ? registered.ice_servers : []
     this.relayServices = Array.isArray(registered.relay_services) ? registered.relay_services : []
@@ -428,6 +440,7 @@ export class HarnessDeviceNetService {
     await this.whenReady()
     await this.controlPlane.updateTerminalRemoteAccess({
       terminal_id: this.terminalId,
+      ...(this.nodeId ? { node_id: this.nodeId } : {}),
       allow_remote_access: enabled,
     })
     this.allowRemoteAccess = enabled
@@ -452,8 +465,11 @@ export class HarnessDeviceNetService {
     await this.whenReady()
     const trimmed = displayName.trim()
     if (!trimmed) throw new Error('Display name cannot be empty')
+    const dev = this.devices.get(terminalId)
+    const targetNodeId = dev?.node_id || (terminalId === this.terminalId ? this.nodeId : undefined)
     await this.controlPlane.updateTerminalDisplayName({
       terminal_id: terminalId,
+      ...(targetNodeId ? { node_id: targetNodeId } : {}),
       display_name: trimmed,
     })
     if (terminalId === this.terminalId) {

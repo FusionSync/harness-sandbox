@@ -1,32 +1,29 @@
 #!/usr/bin/env node
 /**
- * Three-Layer Fullstack Cross-Language E2E Verification (Stage 4B).
+ * Three-Layer Fullstack Cross-Language E2E Verification (v2 Clean 6-Table Architecture).
  *
  * Connects all three real components in one automated end-to-end run:
  *   TypeScript `packages/harness-mesh/*` (harness-account + harness-devicenet + harness-gatekeeper + harness-headless-control)
- *     <-> Go `harness-control` (unified control center: pairing, Ed25519 mesh, embedded WS signaling, wake interceptor, scheduler, proxy)
- *     <-> Go `harness-supervisor` (multi-slot supervisor: .harness-lock.json fencing, fd3 secret delivery, UDS health/control, HTTP/WS proxy)
+ *     <-> Go `harness-control` v2 (Gin + GORM + goose/v3 + gorilla/websocket + Policy Engine + WakeHook)
+ *     <-> Go `harness-supervisor` (multi-slot supervisor: .harness-lock.json fencing, fd3 secret delivery, 0600 UDS, HTTP/WS proxy)
  *
  * Scenarios verified:
- *   1. Real `harness-supervisor` registers capacity with real `harness-control`.
- *   2. Registers a `suspended` `cloud_sandbox` intent while a desktop node running `harness-mesh`
- *      (`harness-account` + `harness-devicenet` ControlPlaneAdapter) completes pairing,
- *      Ed25519 challenge-signature registration, and WS signaling subscription.
- *   3. Click-to-Wake (< 1.5s SLA): desktop sends signaling `offer` to the `suspended` cloud_sandbox ->
- *      `harness-control` intercepts & invokes `harness-supervisor` -> slot boots via real
- *      `runtime/serve/bootstrap.mjs` (fd3 read & close) + `harness-gatekeeper` (0600 UDS) +
- *      `harness-headless-control` + `harness-devicenet` -> slot registers fresh bootId + Ready ->
- *      held signal is rebound & flushed -> slot replies `answer` to desktop over WS.
- *   4. Data-plane `/v1/sandboxes/{id}/proxy/*` HTTP (with Set-Cookie stripping) + RFC 6455 WebSocket
- *      bidirectional echo across control -> supervisor -> 0600 UDS -> gatekeeper -> slot DSH.
- *   5. Force revoke (< 2s) severs live WS with close code 1008 and reclaims slot capacity.
+ *   1. Standalone admin initialization (`POST /v1/auth/setup`, second setup locked 409) & supervisor host registration (`POST /v1/hosts/register`).
+ *   2. Create `sandbox_slot` instance (`POST /v1/instances`), start once so in-slot `harness-devicenet` registers with `instance_id`
+ *      (verifying automatic zero-FK `instances.node_id` backfill), then suspend (`POST /v1/instances/:id/suspend`).
+ *   3. Pair a TS desktop node (`/v1/pair/start` -> `/v1/pair/exchange`), register via Ed25519 challenge-proof, and trigger
+ *      Click-to-Wake (< 1.5s SLA): desktop signals suspended instance node -> WakeHook holds offer & boots slot ->
+ *      slot boots via `runtime/serve/bootstrap.mjs` (fd3 read & close) + `harness-gatekeeper` (0600 UDS) + `harness-devicenet` ->
+ *      slot sends `/ready` -> held offer rebound & flushed -> slot replies `answer` over gorilla/websocket!
+ *   4. Data-plane `/v1/instances/:id/proxy/*` HTTP (with Set-Cookie stripping) + RFC 6455 WebSocket bidirectional echo.
+ *   5. `DELETE /v1/instances/:id` (< 2s) severs live WS with close code 1008, reclaims slot capacity,
+ *      AND archives the associated node (`status === "archived"`, NEVER hard-deleted)!
  */
 
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import fs from 'node:fs'
-import http from 'node:http'
 import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
@@ -80,8 +77,8 @@ async function waitForHealth(url, label, getLogs, timeoutMs = 10_000) {
 async function waitUntil(cond, label, timeoutMs = 5_000) {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
-    if (cond()) return
-    await new Promise((r) => setTimeout(r, 20))
+    if (await cond()) return
+    await new Promise((r) => setTimeout(r, 25))
   }
   throw new Error(`Timed out waiting for ${label}`)
 }
@@ -95,12 +92,12 @@ function buildGoBinaries(outDir) {
     execFileSync(goBin, ['build', '-o', controlBin, './cmd/harness-control'], {
       cwd: REPO_ROOT,
       stdio: 'inherit',
-      env: { ...process.env, CGO_ENABLED: '0' },
+      env: { ...process.env, CGO_ENABLED: '0', GOTOOLCHAIN: 'local' },
     })
     execFileSync(goBin, ['build', '-o', supervisorBin, './cmd/harness-supervisor'], {
       cwd: REPO_ROOT,
       stdio: 'inherit',
-      env: { ...process.env, CGO_ENABLED: '0' },
+      env: { ...process.env, CGO_ENABLED: '0', GOTOOLCHAIN: 'local' },
     })
   } else {
     execFileSync(
@@ -122,11 +119,6 @@ function buildGoBinaries(outDir) {
   return { controlBin, supervisorBin }
 }
 
-/**
- * Writes a tiny launcher script used via HARNESS_BWRAP_BIN so real Go `harness-supervisor`
- * can spawn real Node.js slots with fd3 intact even on hosts/CI runners where unprivileged
- * user namespaces are restricted by AppArmor or bwrap is absent.
- */
 function writeSlotLauncherShim(shimPath) {
   const content = `#!${process.execPath}
 import { spawn } from 'node:child_process'
@@ -138,15 +130,9 @@ if (args.includes('--version')) {
 }
 
 const sep = args.indexOf('--')
-if (sep < 0 || sep + 1 >= args.length) {
-  process.exit(0)
-}
+if (sep < 0 || sep + 1 >= args.length) process.exit(0)
 const cmd = args.slice(sep + 1)
-if (cmd[0] === '/bin/true' || cmd[0] === 'true') {
-  process.exit(0)
-}
-// Nested probe check: if inner command is this same shim running /bin/true, succeed immediately.
-if (cmd[cmd.length - 1] === '/bin/true') {
+if (cmd[0] === '/bin/true' || cmd[0] === 'true' || cmd[cmd.length - 1] === '/bin/true') {
   process.exit(0)
 }
 
@@ -155,9 +141,7 @@ for (let i = 0; i < sep; i++) {
   if (args[i] === '--bind' && i + 2 < sep) {
     const src = args[i + 1]
     const dst = args[i + 2]
-    if (dst === '/run/harness/slot') {
-      childEnv.HARNESS_E2E_HOST_SLOT_RUN_DIR = src
-    }
+    if (dst === '/run/harness/slot') childEnv.HARNESS_E2E_HOST_SLOT_RUN_DIR = src
     if (dst === '/home/sandbox/.dsh') {
       childEnv.HARNESS_E2E_DSH_HOME = src
       const m = src.match(/\\/sandboxes\\/([^/]+)\\/dsh-home$/)
@@ -175,9 +159,7 @@ const child = spawn(cmd[0], cmd.slice(1), {
   stdio: ['ignore', 'inherit', 'inherit', 3],
 })
 
-const forward = (sig) => {
-  try { child.kill(sig) } catch {}
-}
+const forward = (sig) => { try { child.kill(sig) } catch {} }
 process.on('SIGTERM', () => forward('SIGTERM'))
 process.on('SIGINT', () => forward('SIGINT'))
 
@@ -189,16 +171,6 @@ child.on('exit', (code, signal) => {
   fs.writeFileSync(shimPath, content, { mode: 0o755 })
 }
 
-/**
- * Writes the real in-slot DSH host script executed by `harness-supervisor` as:
- *   node --max-old-space-size=... --import runtime/serve/bootstrap.mjs slot-dsh-host.mjs web ...
- *
- * Inside the slot it loads the REAL compiled TypeScript `harness-mesh` packages:
- *   - `harness-shared` (reads fd3 secrets frozen by `runtime/serve/bootstrap.mjs`)
- *   - `harness-headless-control` (serves `/internal/control/{runtime-state,drain,auth,sessions/:id/bootstrap}`)
- *   - `harness-gatekeeper` (`GatekeeperCore` + `DirectHttpAdapter` on `0600` UDS `gatekeeper.sock`)
- *   - `harness-account` + `harness-devicenet` (completes Ed25519 challenge-register, WS signaling, Ready!)
- */
 function writeSlotDshHost(hostScriptPath, meshBuildDir, slotConfigPath) {
   const sharedUrl = pathToFileURL(path.join(meshBuildDir, 'harness-shared/index.js')).href
   const accountUrl = pathToFileURL(path.join(meshBuildDir, 'harness-account/index.js')).href
@@ -216,7 +188,6 @@ const devicenetMod = await import(${JSON.stringify(devicenetUrl)})
 const gatekeeperMod = await import(${JSON.stringify(gatekeeperUrl)})
 const headlessMod = await import(${JSON.stringify(headlessUrl)})
 
-// 1. Verify runtime/serve/bootstrap.mjs read & closed fd 3 and froze HARNESS_SECRETS_SYMBOL.
 const secrets = globalThis[shared.HARNESS_SECRETS_SYMBOL]
 if (!secrets || secrets.v !== 1 || !secrets.gatekeeperToken || !secrets.supervisorToken || !secrets.internalToken) {
   console.error('slot-dsh-host: missing fd3 secrets from bootstrap.mjs')
@@ -226,18 +197,16 @@ if (!secrets || secrets.v !== 1 || !secrets.gatekeeperToken || !secrets.supervis
 let fd3Closed = false
 try {
   const st = fs.fstatSync(3)
-  // After bootstrap.mjs closes the fd 3 secret pipe, Node's ESM loader may reuse fd 3 for a regular file/socket.
   fd3Closed = !st.isFIFO()
 } catch (err) {
   if (err && err.code === 'EBADF') fd3Closed = true
 }
 
-const sandboxId = process.env.HARNESS_E2E_SANDBOX_ID || 'unknown-sandbox'
+const instanceId = process.env.HARNESS_E2E_SANDBOX_ID || 'unknown-instance'
 const hostRunDir = process.env.HARNESS_E2E_HOST_SLOT_RUN_DIR
 const sockPath = hostRunDir ? path.join(hostRunDir, 'gatekeeper.sock') : secrets.socket
 const slotCfg = JSON.parse(fs.readFileSync(${JSON.stringify(slotConfigPath)}, 'utf8'))
 
-// 2. Start local DSH loopback HTTP + RFC 6455 WS server with real harness-headless-control routes.
 const registeredRoutes = []
 const activeWs = new Set()
 const localServer = http.createServer((req, res) => {
@@ -257,23 +226,15 @@ const localServer = http.createServer((req, res) => {
     })
     res.end(JSON.stringify({
       ok: true,
-      sandboxId,
+      instanceId,
       fd3Closed,
       sessions: [{ id: 'sess-e2e-1', cwd: '/home/sandbox/workspace' }],
     }))
     return
   }
 
-  if (pathname === '/api/stream') {
-    res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' })
-    res.write('data: slot-chunk-1\\n\\n')
-    res.write('data: slot-chunk-2\\n\\n')
-    res.end('data: slot-chunk-3\\n\\n')
-    return
-  }
-
   res.writeHead(200, { 'content-type': 'application/json' })
-  res.end(JSON.stringify({ ok: true, sandboxId, path: pathname }))
+  res.end(JSON.stringify({ ok: true, instanceId, path: pathname }))
 })
 
 localServer.on('upgrade', (req, socket, head) => {
@@ -290,7 +251,6 @@ await new Promise((r) => localServer.listen(0, '127.0.0.1', r))
 const localPort = localServer.address().port
 const localOrigin = 'http://127.0.0.1:' + localPort
 
-// Minimal Cordis context wiring real harness-account + harness-headless-control.
 const services = new Map([
   ['webServer', {
     host: '127.0.0.1',
@@ -339,7 +299,6 @@ const disposeHeadless = headlessMod.apply(ctx, {
   internalToken: secrets.internalToken,
 })
 
-// 3. Start real harness-gatekeeper UDS DirectHttpAdapter (0600 permissions) using fd3 tokens.
 const gkCore = new gatekeeperMod.GatekeeperCore({
   localDshBaseUrl: localOrigin,
   localDshCookie: 'dsh-auth-local=ok',
@@ -348,26 +307,25 @@ const gkCore = new gatekeeperMod.GatekeeperCore({
 const udsAdapter = new gatekeeperMod.DirectHttpAdapter(gkCore, { socketPath: sockPath })
 await udsAdapter.start()
 
-// 4. Start real harness-devicenet node inside the woken slot:
-//    Ed25519 challenge-register -> WS signaling -> Ready -> reply to flushed wake offers!
 const stateDir = path.join(process.env.HARNESS_E2E_DSH_HOME || path.dirname(sockPath), 'mesh-state')
 fs.mkdirSync(stateDir, { recursive: true })
 const slotMesh = new devicenetMod.HarnessDeviceNetService({
   account: ctx.meshAccount,
   pathPrefix: '/v1/mesh',
   stateDir,
-  terminalId: sandboxId,
+  terminalId: instanceId,
+  instanceId,
   kind: 'cloud_sandbox',
-  hostname: sandboxId + '.sandbox.local',
-  displayName: 'Cloud Sandbox ' + sandboxId,
+  hostname: instanceId + '.sandbox.local',
+  displayName: 'Cloud Instance ' + instanceId,
 })
 
 slotMesh.onSignal((env) => {
   const fromNode = typeof env.from === 'string' ? env.from : (env.from?.nodeId ?? env.from_terminal_id)
   if (env.kind === 'offer' && fromNode) {
     void slotMesh.sendSignal(fromNode, 'answer', {
-      sdp: 'v=0 woken-sandbox-answer',
-      sandboxId,
+      sdp: 'v=0 woken-instance-answer',
+      instanceId,
       receivedOfferSdp: env.payload?.sdp ?? null,
       targetBootId: env.targetBootId ?? null,
       fd3Closed,
@@ -395,10 +353,6 @@ process.on('SIGINT', () => { void shutdown() })
   fs.writeFileSync(hostScriptPath, content, { mode: 0o755 })
 }
 
-/**
- * Minimal RFC 6455 WebSocket client over raw TCP so we can verify both bidirectional
- * data-plane echo AND exact close frame code 1008 on force revoke!
- */
 function openRawWebSocket(urlStr, headers = {}) {
   return new Promise((resolve, reject) => {
     const u = new URL(urlStr)
@@ -414,12 +368,8 @@ function openRawWebSocket(urlStr, headers = {}) {
     const waiters = []
 
     const pushFrame = (frame) => {
-      if (waiters.length > 0) {
-        const w = waiters.shift()
-        w.resolve(frame)
-      } else {
-        frames.push(frame)
-      }
+      if (waiters.length > 0) waiters.shift().resolve(frame)
+      else frames.push(frame)
     }
 
     const parseFrames = () => {
@@ -504,9 +454,7 @@ function openRawWebSocket(urlStr, headers = {}) {
               waiters.push(entry)
             })
           },
-          close() {
-            try { sock.destroy() } catch {}
-          },
+          close() { try { sock.destroy() } catch {} },
         })
       }
       parseFrames()
@@ -523,7 +471,6 @@ function openRawWebSocket(urlStr, headers = {}) {
 }
 
 async function main() {
-  // Keep tmpDir short so Unix domain socket paths stay well below Linux's 108-byte sun_path limit.
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hse2e-'))
   const binDir = path.join(tmpDir, 'bin')
   const meshBuildDir = path.join(tmpDir, 'mesh-dist')
@@ -540,7 +487,7 @@ async function main() {
   const cleanups = []
 
   try {
-    console.log('=== [E2E Step 0] Building Go harness-control, Go harness-supervisor & TS harness-mesh ===')
+    console.log('=== [E2E Step 0] Building Go harness-control v2, Go harness-supervisor & TS harness-mesh ===')
     const { controlBin, supervisorBin } = buildGoBinaries(binDir)
     execFileSync(
       process.execPath,
@@ -556,44 +503,29 @@ async function main() {
     const controlUrl = `http://127.0.0.1:${controlPort}`
     const supervisorUrl = `http://127.0.0.1:${supervisorPort}`
 
-    const svcApiKey = `hk_svc_${randomBytes(16).toString('hex')}`
-    const aliceApiKey = `hk_alice_${randomBytes(16).toString('hex')}`
     const supApiKey = `hs_sup_${randomBytes(16).toString('hex')}`
-
-    const apiKeysFile = path.join(tmpDir, 'control-api-keys.txt')
     const supKeyFile = path.join(tmpDir, 'supervisor-api-key.txt')
     const turnSecretFile = path.join(tmpDir, 'turn-secret.txt')
-    fs.writeFileSync(
-      apiKeysFile,
-      `${svcApiKey}=tenant-e2e:svc-admin:service,admin\n${aliceApiKey}=tenant-e2e:user-alice:user,node\n`,
-      { mode: 0o600 },
-    )
     fs.writeFileSync(supKeyFile, `${supApiKey}\n`, { mode: 0o600 })
     fs.writeFileSync(turnSecretFile, 'e2e-coturn-secret\n', { mode: 0o600 })
 
-    // Prepare slot runtime shim + real harness-mesh slot host script.
     const slotLauncherPath = path.join(tmpDir, 'e2e-slot-launcher.mjs')
     const slotHostPath = path.join(tmpDir, 'slot-dsh-host.mjs')
     const slotConfigPath = path.join(tmpDir, 'slot-config.json')
     writeSlotLauncherShim(slotLauncherPath)
     writeSlotDshHost(slotHostPath, meshBuildDir, slotConfigPath)
-    fs.writeFileSync(slotConfigPath, JSON.stringify({
-      controlPlaneUrl: controlUrl,
-      accessToken: aliceApiKey,
-      principal: { tenantId: 'tenant-e2e', userId: 'user-alice', displayName: 'Alice Cloud Sandbox' },
-    }), { mode: 0o600 })
 
     // ───────────────────────────────────────────────────────────────────────────
-    // Step 1: Start real Go harness-control & Go harness-supervisor, register capacity
+    // Step 1: Start Go harness-control v2 & Go harness-supervisor, setup admin & register host
     // ───────────────────────────────────────────────────────────────────────────
-    console.log('\n=== [E2E Step 1] Starting Go harness-control & Go harness-supervisor and registering capacity ===')
+    console.log('\n=== [E2E Step 1] Starting Go harness-control v2 & Go harness-supervisor ===')
     controlProc = spawn(controlBin, [], {
       env: {
         ...process.env,
         HARNESS_CONTROL_LISTEN_ADDR: `127.0.0.1:${controlPort}`,
         HARNESS_CONTROL_PUBLIC_BASE_URL: controlUrl,
-        HARNESS_CONTROL_AUTH_KIND: 'builtin',
-        HARNESS_CONTROL_AUTH_API_KEYS_FILE: apiKeysFile,
+        HARNESS_CONTROL_DB_DRIVER: 'sqlite',
+        HARNESS_CONTROL_DB_DSN: path.join(tmpDir, 'control.db'),
         HARNESS_CONTROL_SUPERVISOR_TOKEN_FILE: supKeyFile,
         HARNESS_CONTROL_TURN_URLS: 'turn:turn.example.com:3478?transport=udp',
         HARNESS_CONTROL_TURN_SECRET_FILE: turnSecretFile,
@@ -628,205 +560,203 @@ async function main() {
     supervisorProc.stderr.on('data', (d) => { supervisorLogs += d.toString('utf8') })
 
     await waitForHealth(`${controlUrl}/healthz`, 'harness-control', () => controlLogs)
+    await waitForHealth(`${controlUrl}/readyz`, 'harness-control /readyz', () => controlLogs)
     await waitForHealth(`${supervisorUrl}/healthz`, 'harness-supervisor', () => supervisorLogs)
-    await waitForHealth(`${supervisorUrl}/readyz`, 'harness-supervisor /readyz', () => supervisorLogs)
 
-    // Register supervisor pod with control plane.
-    const regSupRes = await fetch(`${controlUrl}/v1/supervisors/register`, {
+    // Standalone setup (initial admin) + verify 409 lock on second setup attempt.
+    const setupRes = await fetch(`${controlUrl}/v1/auth/setup`, {
       method: 'POST',
-      headers: {
-        authorization: `Bearer ${svcApiKey}`,
-        'content-type': 'application/json',
-      },
-      body: JSON.stringify({
-        pod: 'sup-e2e-1',
-        baseUrl: supervisorUrl,
-        backend: 'shared',
-      }),
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ username: 'admin', password: 'admin-password-123', displayName: 'E2E Admin' }),
     })
-    assert.equal(regSupRes.status, 200, `register supervisor failed: ${await regSupRes.text()}`)
+    const setupText = await setupRes.text()
+    assert.equal(setupRes.status, 201, `setup failed: ${setupText}`)
+    const setupData = JSON.parse(setupText)
+    const adminToken = setupData.token
+    const adminUserId = setupData.user.id
+    assert.ok(adminToken && adminUserId)
 
-    const scalerRes = await fetch(`${controlUrl}/v1/scaler/metrics`)
-    assert.equal(scalerRes.status, 200)
-    const scalerMetrics = await scalerRes.json()
-    assert.equal(scalerMetrics.slotsTotal, 4, `expected 4 total slots, got ${JSON.stringify(scalerMetrics)}`)
-    assert.equal(scalerMetrics.slotsWarm, 4)
-    console.log('[E2E Step 1] PASS: harness-supervisor registered on harness-control (4 warm slots ready)')
-
-    // ───────────────────────────────────────────────────────────────────────────
-    // Step 2: Register suspended cloud_sandbox intent + pair & start TS harness-mesh desktop
-    // ───────────────────────────────────────────────────────────────────────────
-    console.log('\n=== [E2E Step 2] Creating suspended cloud_sandbox intent & starting TS harness-mesh desktop node ===')
-    const sandboxId = 'sb-e2e-cloud-1'
-    const intentRes = await fetch(`${controlUrl}/v1/intents`, {
+    const secondSetup = await fetch(`${controlUrl}/v1/auth/setup`, {
       method: 'POST',
-      headers: {
-        authorization: `Bearer ${aliceApiKey}`,
-        'content-type': 'application/json',
-      },
-      body: JSON.stringify({
-        sandboxId,
-        owner: { tenantId: 'tenant-e2e', userId: 'user-alice' },
-        mode: 'cloud_host',
-        desired: 'Active',
-        pool: 'shared',
-      }),
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ username: 'admin2', password: 'admin-password-123' }),
     })
-    assert.equal(intentRes.status, 200, `upsert intent failed: ${await intentRes.text()}`)
+    assert.equal(secondSetup.status, 409, 'second setup must be locked with 409 Conflict')
 
-    // Pair desktop node via real harness-account device pairing (/v1/pair/start -> /v1/pair/exchange)!
-    const aliceSeedAccount = new accountMod.HarnessAccountService(undefined, {
+    // Write slot credentials so in-slot DSH authenticates to harness-control.
+    fs.writeFileSync(slotConfigPath, JSON.stringify({
       controlPlaneUrl: controlUrl,
-      accessToken: aliceApiKey,
-      principal: { tenantId: 'tenant-e2e', userId: 'user-alice', displayName: 'Alice Seed' },
-    })
-    const pairCode = await aliceSeedAccount.startPairing(300)
-    assert.ok(pairCode.code && pairCode.code.includes('-'), 'expected valid pairing code')
+      accessToken: adminToken,
+      principal: { tenantId: 'default', userId: adminUserId, displayName: 'Cloud Instance' },
+    }), { mode: 0o600 })
 
+    // Register fixed-container supervisor host via POST /v1/hosts/register.
+    const regHostRes = await fetch(`${controlUrl}/v1/hosts/register`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${adminToken}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ hostId: 'sup-e2e-1', baseUrl: supervisorUrl, provider: 'sandbox_slot' }),
+    })
+    assert.equal(regHostRes.status, 200, `register host failed: ${await regHostRes.text()}`)
+    console.log('[E2E Step 1] PASS: harness-control v2 setup locked & harness-supervisor registered at /v1/hosts')
+
+    // ───────────────────────────────────────────────────────────────────────────
+    // Step 2: Create instance, boot once to backfill instances.node_id, then suspend
+    // ───────────────────────────────────────────────────────────────────────────
+    console.log('\n=== [E2E Step 2] Creating sandbox_slot instance, backfilling node_id & suspending ===')
+    const createInstRes = await fetch(`${controlUrl}/v1/instances`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${adminToken}`, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        provider: 'sandbox_slot',
+        desiredState: 'running',
+        startNow: true,
+        spec: { limits: { cpu_milli: 1000, memory_mib: 512, pids: 128 }, idle_suspend_seconds: 600 },
+      }),
+    })
+    const createInstText = await createInstRes.text()
+    assert.equal(createInstRes.status, 201, `create instance failed: ${createInstText}`)
+    const createdInst = JSON.parse(createInstText)
+    const instanceId = createdInst.id
+    assert.equal(createdInst.phase, 'running')
+
+    // Wait for the in-slot harness-devicenet to register and auto-backfill instances.node_id (zero DB FK!).
+    let linkedNodeId = ''
+    await waitUntil(async () => {
+      const r = await fetch(`${controlUrl}/v1/instances/${instanceId}`, {
+        headers: { authorization: `Bearer ${adminToken}` },
+      })
+      const j = await r.json()
+      if (j.nodeId) {
+        linkedNodeId = j.nodeId
+        return true
+      }
+      return false
+    }, 'instances.node_id automatic backfill', 5_000)
+
+    // Suspend the instance (phase=suspended, desiredState=running) so Click-to-Wake will wake it!
+    const suspRes = await fetch(`${controlUrl}/v1/instances/${instanceId}/suspend`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${adminToken}` },
+    })
+    assert.equal(suspRes.status, 200, `suspend failed: ${await suspRes.text()}`)
+
+    // Pair desktop node via /v1/pair/start -> /v1/pair/exchange & start TS HarnessDeviceNetService.
+    const adminAccount = new accountMod.HarnessAccountService(undefined, {
+      controlPlaneUrl: controlUrl,
+      accessToken: adminToken,
+      principal: { tenantId: 'default', userId: adminUserId, displayName: 'E2E Admin' },
+    })
+    const pairCode = await adminAccount.startPairing(300)
     const desktopAccount = new accountMod.HarnessAccountService()
     const pairedSnap = await desktopAccount.pairWithCode({
       controlPlaneUrl: controlUrl,
       code: pairCode.code,
-      nodeId: 'desktop-alice-e2e',
+      nodeId: 'desktop-e2e',
     })
     assert.equal(pairedSnap.signedIn, true)
-    assert.equal(pairedSnap.principal?.userId, 'user-alice')
     const desktopBearer = await desktopAccount.getAccessToken()
-    assert.ok(desktopBearer)
 
-    // Start real HarnessDeviceNetService desktop node (Ed25519 challenge-register + WS signaling).
     const desktopNode = new devicenetMod.HarnessDeviceNetService({
       account: desktopAccount,
       pathPrefix: '/v1/mesh',
       stateDir: path.join(tmpDir, 'desktop-state'),
-      terminalId: 'desktop-alice-e2e',
+      terminalId: 'desktop-e2e',
       kind: 'desktop',
-      hostname: 'alice-workstation.local',
-      displayName: 'Alice Workstation',
+      hostname: 'workstation.local',
+      displayName: 'E2E Workstation',
     })
     cleanups.push(() => desktopNode.stop())
-
     const receivedOnDesktop = []
     desktopNode.onSignal((env) => receivedOnDesktop.push(env))
     await desktopNode.start()
 
-    // Verify desktop sees the suspended cloud_sandbox in device directory.
     const dirBefore = await desktopNode.refreshDirectory()
-    const sbBefore = dirBefore.devices.find((d) => d.terminalId === sandboxId)
-    assert.ok(sbBefore, `cloud_sandbox ${sandboxId} must appear in desktop device directory`)
-    assert.equal(sbBefore.kind, 'cloud_sandbox')
-    assert.equal(sbBefore.presence, 'suspended')
-    assert.equal(sbBefore.online, false)
-    console.log('[E2E Step 2] PASS: suspended cloud_sandbox registered & TS desktop paired/registered/subscribed')
+    const instBefore = dirBefore.devices.find((d) => d.terminalId === instanceId)
+    assert.ok(instBefore && instBefore.presence === 'suspended', `expected suspended instance node in directory: ${JSON.stringify(dirBefore.devices)}`)
+    console.log(`[E2E Step 2] PASS: instance ${instanceId} auto-linked node ${linkedNodeId}, suspended, visible to paired desktop`)
 
     // ───────────────────────────────────────────────────────────────────────────
-    // Step 3: Click-to-Wake (< 1.5s) signaling interception -> slot boot -> flush -> answer
+    // Step 3: Click-to-Wake (< 1.5s) via WakeHook
     // ───────────────────────────────────────────────────────────────────────────
-    console.log('\n=== [E2E Step 3] Triggering Click-to-Wake signaling (< 1.5s SLA) from TS desktop to suspended sandbox ===')
+    console.log('\n=== [E2E Step 3] Triggering Click-to-Wake (< 1.5s SLA) ===')
     const wakeStartMs = performance.now()
-    const sigRes = await desktopNode.sendSignal(sandboxId, 'offer', {
-      sdp: 'v=0 fullstack-click-to-wake-offer',
+    const sigRes = await desktopNode.sendSignal(instanceId, 'offer', {
+      sdp: 'v=0 v2-click-to-wake-offer',
     })
-    assert.equal(sigRes.ok, true, `sendSignal failed: ${JSON.stringify(sigRes)}`)
-    assert.equal(sigRes.waking, true, 'first signal to suspended sandbox must be intercepted with waking=true')
+    assert.equal(sigRes.ok, true)
+    assert.equal(sigRes.waking, true, 'first signal to suspended instance node must trigger WakeHook (waking=true)')
 
     const senderOf = (e) => (typeof e.from === 'string' ? e.from : (e.from?.nodeId ?? e.from_terminal_id))
     await waitUntil(
-      () => receivedOnDesktop.some((e) => e.kind === 'answer' && senderOf(e) === sandboxId),
-      'woken sandbox answer signal over WS',
+      () => receivedOnDesktop.some((e) => e.kind === 'answer' && senderOf(e) === instanceId),
+      'woken instance answer signal over gorilla/websocket',
       4_000,
     )
     const wakeElapsedMs = Math.round(performance.now() - wakeStartMs)
-    const answerEnv = receivedOnDesktop.find((e) => e.kind === 'answer' && senderOf(e) === sandboxId)
-    assert.equal(answerEnv.payload.sdp, 'v=0 woken-sandbox-answer')
-    assert.equal(answerEnv.payload.receivedOfferSdp, 'v=0 fullstack-click-to-wake-offer')
-    assert.ok(answerEnv.payload.targetBootId, 'flushed offer must carry rebound targetBootId')
-    assert.equal(answerEnv.payload.fd3Closed, true, 'bootstrap.mjs must have closed fd 3 inside slot')
-    assert.ok(
-      wakeElapsedMs < 1500,
-      `Click-to-Wake end-to-end latency ${wakeElapsedMs}ms exceeded 1500ms SLA`,
-    )
-
-    // Verify sandbox is now Ready on supervisor with fencing leaseEpoch=1 and online in mesh directory.
-    const supCapRes = await fetch(`${supervisorUrl}/v1/capacity`, {
-      headers: { authorization: `Bearer ${supApiKey}` },
-    })
-    assert.equal(supCapRes.status, 200)
-    const supCap = await supCapRes.json()
-    assert.equal(supCap.slotsUsed, 1, `expected slotsUsed=1, got ${JSON.stringify(supCap)}`)
-    assert.equal(supCap.slotsWarm, 3)
-
-    const sbStatusRes = await fetch(`${supervisorUrl}/v1/sandboxes/${sandboxId}`, {
-      headers: { authorization: `Bearer ${supApiKey}` },
-    })
-    assert.equal(sbStatusRes.status, 200)
-    const sbStatus = await sbStatusRes.json()
-    assert.equal(sbStatus.state, 'Ready')
-    assert.equal(sbStatus.leaseEpoch, 1)
-
-    const dirAfter = await desktopNode.refreshDirectory()
-    const sbAfter = dirAfter.devices.find((d) => d.terminalId === sandboxId)
-    assert.equal(sbAfter?.presence, 'online', 'woken cloud_sandbox must transition to online')
-    console.log(`[E2E Step 3] PASS: Click-to-Wake + slot boot + signal flush + WS answer completed in ${wakeElapsedMs}ms (< 1500ms)!`)
+    const answerEnv = receivedOnDesktop.find((e) => e.kind === 'answer' && senderOf(e) === instanceId)
+    assert.equal(answerEnv.payload.sdp, 'v=0 woken-instance-answer')
+    assert.equal(answerEnv.payload.receivedOfferSdp, 'v=0 v2-click-to-wake-offer')
+    assert.equal(answerEnv.payload.fd3Closed, true)
+    assert.ok(wakeElapsedMs < 1500, `Click-to-Wake latency ${wakeElapsedMs}ms exceeded 1500ms SLA`)
+    console.log(`[E2E Step 3] PASS: Click-to-Wake completed in ${wakeElapsedMs}ms (< 1500ms)!`)
 
     // ───────────────────────────────────────────────────────────────────────────
-    // Step 4: Data-plane /v1/sandboxes/{id}/proxy/* HTTP + SSE + RFC 6455 WS echo
+    // Step 4: Data-plane /v1/instances/:id/proxy/* HTTP + RFC 6455 WS echo
     // ───────────────────────────────────────────────────────────────────────────
-    console.log('\n=== [E2E Step 4] Verifying full-chain data-plane proxy (HTTP + SSE + WebSocket) ===')
-    const proxyHttpRes = await fetch(`${controlUrl}/v1/sandboxes/${sandboxId}/proxy/api/session/list`, {
+    console.log('\n=== [E2E Step 4] Verifying /v1/instances/:id/proxy/* HTTP + WebSocket ===')
+    const proxyHttpRes = await fetch(`${controlUrl}/v1/instances/${instanceId}/proxy/api/session/list`, {
       method: 'POST',
-      headers: {
-        authorization: `Bearer ${desktopBearer}`,
-        'content-type': 'application/json',
-      },
+      headers: { authorization: `Bearer ${desktopBearer}`, 'content-type': 'application/json' },
       body: JSON.stringify({}),
     })
-    assert.equal(proxyHttpRes.status, 200, `proxy HTTP failed: ${proxyHttpRes.status}`)
-    assert.equal(proxyHttpRes.headers.get('set-cookie'), null, 'Gatekeeper must strip Set-Cookie across proxy chain')
-    const proxyHttpJson = await proxyHttpRes.json()
-    assert.equal(proxyHttpJson.ok, true)
-    assert.equal(proxyHttpJson.sandboxId, sandboxId)
-    assert.equal(proxyHttpJson.fd3Closed, true)
+    assert.equal(proxyHttpRes.status, 200)
+    assert.equal(proxyHttpRes.headers.get('set-cookie'), null, 'Gatekeeper must strip Set-Cookie')
+    const proxyJson = await proxyHttpRes.json()
+    assert.equal(proxyJson.ok, true)
+    assert.equal(proxyJson.instanceId, instanceId)
 
-    // Data-plane WebSocket Upgrade + bidirectional echo through control -> supervisor -> UDS -> gatekeeper -> DSH.
     const proxyWs = await openRawWebSocket(
-      `ws://127.0.0.1:${controlPort}/v1/sandboxes/${sandboxId}/proxy/api/remote.mux`,
+      `ws://127.0.0.1:${controlPort}/v1/instances/${instanceId}/proxy/api/remote.mux`,
       { Authorization: `Bearer ${desktopBearer}` },
     )
     cleanups.push(() => proxyWs.close())
-
-    const wsPayload = 'FULLSTACK_E2E_WS_ROUNDTRIP_OK'
-    proxyWs.sendText(wsPayload)
-    const echoedFrame = await proxyWs.nextFrame(3_000)
-    assert.equal(echoedFrame.opcode, 0x01, 'expected text WS frame')
-    assert.equal(echoedFrame.payload.toString('utf8'), wsPayload)
-    console.log('[E2E Step 4] PASS: data-plane HTTP + Set-Cookie stripping + WebSocket echo verified across all 3 layers!')
+    proxyWs.sendText('V2_FULLSTACK_WS_OK')
+    const echoed = await proxyWs.nextFrame(3_000)
+    assert.equal(echoed.opcode, 0x01)
+    assert.equal(echoed.payload.toString('utf8'), 'V2_FULLSTACK_WS_OK')
+    console.log('[E2E Step 4] PASS: data-plane HTTP + Set-Cookie strip + WS echo verified!')
 
     // ───────────────────────────────────────────────────────────────────────────
-    // Step 5: Force Revoke (< 2s) severs live WS with close code 1008 & frees slot
+    // Step 5: DELETE /v1/instances/:id severs WS (1008), reclaims slot, & archives node!
     // ───────────────────────────────────────────────────────────────────────────
-    console.log('\n=== [E2E Step 5] Verifying < 2s force Revoke severs live proxy WS (1008) & frees slot ===')
-    const revStart = performance.now()
-    const revRes = await fetch(`${controlUrl}/v1/sandboxes/${sandboxId}/revoke`, {
-      method: 'POST',
-      headers: { authorization: `Bearer ${desktopBearer}` },
+    console.log('\n=== [E2E Step 5] Verifying DELETE /v1/instances/:id severs WS (1008) & archives node ===')
+    const delStart = performance.now()
+    const delRes = await fetch(`${controlUrl}/v1/instances/${instanceId}`, {
+      method: 'DELETE',
+      headers: { authorization: `Bearer ${adminToken}` },
     })
-    assert.equal(revRes.status, 200, `revoke failed: ${await revRes.text()}`)
-    const revElapsedMs = Math.round(performance.now() - revStart)
-    assert.ok(revElapsedMs < 2000, `Revoke took ${revElapsedMs}ms (>= 2000ms)`)
+    assert.equal(delRes.status, 200, `delete instance failed: ${await delRes.text()}`)
+    const delElapsedMs = Math.round(performance.now() - delStart)
+    assert.ok(delElapsedMs < 2000, `Delete took ${delElapsedMs}ms`)
 
     const closeFrame = await proxyWs.nextFrame(2_000)
-    assert.equal(closeFrame.opcode, 0x08, 'expected WS Close frame on revoke')
-    assert.equal(closeFrame.payload.readUInt16BE(0), 1008, 'expected WS close status 1008 (Policy Violation)')
+    assert.equal(closeFrame.opcode, 0x08)
+    assert.equal(closeFrame.payload.readUInt16BE(0), 1008)
 
-    const capAfterRevoke = await (await fetch(`${supervisorUrl}/v1/capacity`, {
+    // Verify associated node is ARCHIVED, NEVER hard-deleted!
+    const nodeRes = await fetch(`${controlUrl}/v1/nodes/${linkedNodeId}`, {
+      headers: { authorization: `Bearer ${adminToken}` },
+    })
+    assert.equal(nodeRes.status, 200, 'archived node must still exist in nodes table!')
+    const nodeJson = await nodeRes.json()
+    assert.equal(nodeJson.status, 'archived', 'node status must be archived after instance deletion')
+
+    const capAfter = await (await fetch(`${supervisorUrl}/v1/capacity`, {
       headers: { authorization: `Bearer ${supApiKey}` },
     })).json()
-    assert.equal(capAfterRevoke.slotsUsed, 0, 'slot capacity must be reclaimed after revoke')
-    assert.equal(capAfterRevoke.slotsWarm, 4)
-    console.log(`[E2E Step 5] PASS: force Revoke completed in ${revElapsedMs}ms, WS received 1008, slot reclaimed!`)
-
-    console.log('\nALL THREE-LAYER FULLSTACK E2E VERIFICATION GATES PASSED 100%!')
+    assert.equal(capAfter.slotsUsed, 0)
+    console.log(`[E2E Step 5] PASS: instance deleted in ${delElapsedMs}ms, WS closed 1008, slot freed, node ${linkedNodeId} archived!`)
+    console.log('\nALL V2 THREE-LAYER FULLSTACK E2E VERIFICATION GATES PASSED 100%!')
   } catch (err) {
     if (controlLogs) console.error('\n--- harness-control logs ---\n' + controlLogs)
     if (supervisorLogs) console.error('\n--- harness-supervisor logs ---\n' + supervisorLogs)

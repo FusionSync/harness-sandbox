@@ -1,33 +1,33 @@
-# runtime/ — 容器内运行时资产契约
+# runtime/ — In-Container Runtime Asset Contracts
 
-本目录描述镜像内 `/opt/harness/` 的布局与各层资产的**规范与样例**（docs/architecture/08 §3.3）。具体 Dockerfile、`bootstrap.mjs` 实现与打包脚本由开发模型在 Stage 2A 产出。
+This directory defines the `/opt/harness/` container layout, Dockerfiles, `bootstrap.mjs`, and overlay protocol.
 
-| 子目录 | 映射到镜像 | 归属 | 内容 |
+| Subdirectory | Container Path | Ownership | Contents |
 |---|---|---|---|
-| [`base/`](base/README.md) | `/opt/harness/{node,dsh,bin,empty,base}` | 开源底座 | 底座镜像分层说明、`cordis.base.yml` 中立补丁规范 |
-| [`serve/`](serve/README.md) | `/opt/harness/serve/` | 开源底座 | `bootstrap.mjs` 的 fd3 密钥交付契约 |
-| [`overlay/`](overlay/README.md) | `/opt/harness/overlay/`（只读挂载） | 叠加包（任意第三方） | `overlay-manifest.schema.json` 与示例 |
+| [`base/`](base/README.md) | `/opt/harness/{node,dsh,bin,empty,base}` | Open-source base | Base & control Dockerfiles, neutral `cordis.base.yml` |
+| [`serve/`](serve/README.md) | `/opt/harness/serve/` | Open-source base | `bootstrap.mjs` `fd3` memory-only secret handoff |
+| [`overlay/`](overlay/README.md) | `/opt/harness/overlay/` (read-only mount) | Third-party / L1 mesh | `overlay-manifest.schema.json` and neutral examples |
 
 ```text
 /opt/harness/
-├── node/                  # 固定 Node 22.x
-├── dsh/                   # 官方纯净 @deepseek-ai/dsh web composition（含原生件）
-├── bin/                   # harness-supervisor、harness-inner-bwrap、pasta（可选）
-├── empty                  # 0 字节普通文件（内层遮蔽 ro-bind 源）
-├── base/cordis.base.yml   # 中立默认补丁
-├── mesh/                  # 预装 L1 harness-mesh 插件包
+├── node/                  # Pinned Node 22.x runtime
+├── dsh/                   # Vanilla @deepseek-ai/dsh web composition
+├── bin/                   # harness-supervisor, harness-inner-bwrap, harness-control, optional pasta
+├── empty                  # 0-byte sentinel file used for inner bwrap read-only secret masking
+├── base/cordis.base.yml   # Neutral default Cordis patch
+├── mesh/                  # Pre-installed L1 harness-mesh bundle
 ├── serve/bootstrap.mjs
-└── overlay/               # 只读；按 overlay-manifest.json 叠加
+└── overlay/               # Read-only mount validated against overlay-manifest.json
 ```
 
-## 补丁叠加顺序（Supervisor 生成 `--patch` 列表）
+## Patch Application Order (`--patch`)
 
 1. `/opt/harness/base/cordis.base.yml`
-2. `/opt/harness/overlay/<manifest.patches[]>`（按数组顺序）
-3. `/opt/harness/overlay/<manifest.modes[mode]>`（若存在）
+2. `/opt/harness/overlay/<manifest.patches[]>` (in order)
+3. `/opt/harness/overlay/<manifest.modes[mode]>` (if present)
 
-## 红线
+## Invariants
 
-- 底座只含开源组件；任何业务插件只能出现在 overlay。
-- overlay 只读挂载，校验失败（schema / sha256 / engines）→ Supervisor 拒绝启动槽位并在 `/readyz` 说明原因。
-- 零 SQLite 进共享存储；`session-query-sqlite` 必须 `:memory:`。
+- The base image contains only open-source components; business plugins live strictly in external overlays.
+- Overlays are mounted read-only; manifest/checksum failures prevent slot startup and report `503` on `/readyz`.
+- Never store SQLite databases on shared network storage; `session-query-sqlite` uses `:memory:`.

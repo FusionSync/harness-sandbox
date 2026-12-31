@@ -1,5 +1,5 @@
 /**
- * Pure native DOM "Devices / 设备互联" management panel for harness-mesh.
+ * Pure native DOM "Devices" management panel for harness-mesh.
  * Zero external UI frameworks (0 Vue / 0 Element / 0 React); styled via DSH CSS variables.
  *
  * Features:
@@ -94,43 +94,7 @@ export interface DevicesPanelText {
   pairedToast: string
 }
 
-export function resolveDevicesPanelText(lang?: string): DevicesPanelText {
-  const normalized = (lang ?? '').trim().toLowerCase()
-  if (normalized.startsWith('zh')) {
-    return {
-      panelTitle: '设备互联',
-      subtitle: '管理本机接入、自建控制面配对、在线节点与待机云沙箱。',
-      refresh: '刷新',
-      localNode: '本机节点',
-      allowRemoteAccess: '允许其他设备远程接入本机',
-      allowRemoteAccessHint: '开启后，同账号设备可通过加密通道访问本机工作区与会话。',
-      controlPlaneTitle: '控制面连接与设备配对',
-      controlPlaneUrlPlaceholder: '控制面地址，例如 https://control.example.com',
-      pairingCodePlaceholder: '输入一次性配对码（如 AB3D-9K2M）',
-      pairButton: '配对入网',
-      generateCodeButton: '生成配对码',
-      devicesHeading: '网格设备列表',
-      noPeers: '暂无其他设备，可使用配对码接入自备服务器或拉起云沙箱。',
-      connect: '连接',
-      wakeAndConnect: '唤醒并连接',
-      disconnect: '断开',
-      addWorkspace: '添加远程工作区',
-      rename: '重命名',
-      save: '保存',
-      cancel: '取消',
-      statusOnline: '在线',
-      statusOffline: '离线',
-      statusSuspended: '待机休眠',
-      statusWaking: '唤醒中…',
-      connectedBadge: '已连接',
-      kindDesktop: '桌面端',
-      kindByoServer: '自备服务器',
-      kindCloudSandbox: '云沙箱',
-      kindAgentSandbox: '托管智能体',
-      wakingToast: '云沙箱正在唤醒，请稍候…',
-      pairedToast: '配对成功，正在同步设备列表…',
-    }
-  }
+export function resolveDevicesPanelText(_lang?: string): DevicesPanelText {
   return {
     panelTitle: 'Devices',
     subtitle: 'Manage local remote access, harness-control pairing, online peers, and standby cloud sandboxes.',

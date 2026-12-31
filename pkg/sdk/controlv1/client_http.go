@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -45,14 +44,14 @@ func WithBearerToken(token string) ClientOption {
 	}
 }
 
-// HTTPClient is the standard-library net/http implementation of Client.
+// HTTPClient implements Client over net/http.
 type HTTPClient struct {
 	baseURL     string
 	bearerToken string
 	httpClient  *http.Client
 }
 
-// NewHTTPClient creates a Client targeting baseURL (e.g. "http://127.0.0.1:8080").
+// NewHTTPClient creates an HTTPClient targeting baseURL.
 func NewHTTPClient(baseURL string, opts ...ClientOption) *HTTPClient {
 	hc := &HTTPClient{
 		baseURL: strings.TrimRight(baseURL, "/"),
@@ -66,162 +65,99 @@ func NewHTTPClient(baseURL string, opts ...ClientOption) *HTTPClient {
 	return hc
 }
 
-// UpsertIntent calls POST /v1/intents.
-func (c *HTTPClient) UpsertIntent(ctx context.Context, intent SandboxIntent) (SandboxView, error) {
-	var out SandboxView
-	if err := c.doJSON(ctx, http.MethodPost, RouteIntents, intent, &out); err != nil {
-		return SandboxView{}, err
-	}
-	return out, nil
+func (c *HTTPClient) Setup(ctx context.Context, username, password, displayName string) (AuthTokenResponse, error) {
+	var out AuthTokenResponse
+	err := c.doJSON(ctx, http.MethodPost, RouteAuthSetup, map[string]string{
+		"username":    username,
+		"password":    password,
+		"displayName": displayName,
+	}, &out)
+	return out, err
 }
 
-// GetSandbox calls GET /v1/sandboxes/{id}.
-func (c *HTTPClient) GetSandbox(ctx context.Context, sandboxID string) (SandboxView, error) {
-	var out SandboxView
-	path := fmt.Sprintf("/v1/sandboxes/%s", url.PathEscape(sandboxID))
-	if err := c.doJSON(ctx, http.MethodGet, path, nil, &out); err != nil {
-		return SandboxView{}, err
-	}
-	return out, nil
+func (c *HTTPClient) Login(ctx context.Context, username, password string) (AuthTokenResponse, error) {
+	var out AuthTokenResponse
+	err := c.doJSON(ctx, http.MethodPost, RouteAuthLogin, map[string]string{
+		"username": username,
+		"password": password,
+	}, &out)
+	return out, err
 }
 
-// ListSandboxes calls GET /v1/sandboxes.
-func (c *HTTPClient) ListSandboxes(ctx context.Context, opts ListOptions) ([]SandboxView, string, error) {
-	path := RouteSandboxes + buildListQuery(opts)
+func (c *HTTPClient) CreateInstance(ctx context.Context, req CreateInstanceRequest) (InstanceView, error) {
+	var out InstanceView
+	err := c.doJSON(ctx, http.MethodPost, RouteInstances, req, &out)
+	return out, err
+}
+
+func (c *HTTPClient) GetInstance(ctx context.Context, instanceID string) (InstanceView, error) {
+	var out InstanceView
+	err := c.doJSON(ctx, http.MethodGet, "/v1/instances/"+url.PathEscape(instanceID), nil, &out)
+	return out, err
+}
+
+func (c *HTTPClient) ListInstances(ctx context.Context) ([]InstanceView, error) {
 	var resp struct {
-		Sandboxes  []SandboxView `json:"sandboxes"`
-		NextCursor string        `json:"nextCursor"`
+		Instances []InstanceView `json:"instances"`
 	}
-	if err := c.doJSON(ctx, http.MethodGet, path, nil, &resp); err != nil {
-		return nil, "", err
-	}
-	return resp.Sandboxes, resp.NextCursor, nil
+	err := c.doJSON(ctx, http.MethodGet, RouteInstances, nil, &resp)
+	return resp.Instances, err
 }
 
-// Ensure calls POST /v1/sandboxes/{id}/ensure.
-func (c *HTTPClient) Ensure(ctx context.Context, sandboxID string) (SandboxView, error) {
-	var out SandboxView
-	path := fmt.Sprintf("/v1/sandboxes/%s/ensure", url.PathEscape(sandboxID))
-	if err := c.doJSON(ctx, http.MethodPost, path, nil, &out); err != nil {
-		return SandboxView{}, err
-	}
-	return out, nil
+func (c *HTTPClient) StartInstance(ctx context.Context, instanceID string) (InstanceView, error) {
+	var out InstanceView
+	err := c.doJSON(ctx, http.MethodPost, "/v1/instances/"+url.PathEscape(instanceID)+"/start", nil, &out)
+	return out, err
 }
 
-// Suspend calls POST /v1/sandboxes/{id}/suspend.
-func (c *HTTPClient) Suspend(ctx context.Context, sandboxID string) error {
-	path := fmt.Sprintf("/v1/sandboxes/%s/suspend", url.PathEscape(sandboxID))
-	return c.doJSON(ctx, http.MethodPost, path, nil, nil)
+func (c *HTTPClient) SuspendInstance(ctx context.Context, instanceID string) (InstanceView, error) {
+	var out InstanceView
+	err := c.doJSON(ctx, http.MethodPost, "/v1/instances/"+url.PathEscape(instanceID)+"/suspend", nil, &out)
+	return out, err
 }
 
-// Stop calls POST /v1/sandboxes/{id}/stop.
-func (c *HTTPClient) Stop(ctx context.Context, sandboxID string) error {
-	path := fmt.Sprintf("/v1/sandboxes/%s/stop", url.PathEscape(sandboxID))
-	return c.doJSON(ctx, http.MethodPost, path, nil, nil)
+func (c *HTTPClient) StopInstance(ctx context.Context, instanceID string) (InstanceView, error) {
+	var out InstanceView
+	err := c.doJSON(ctx, http.MethodPost, "/v1/instances/"+url.PathEscape(instanceID)+"/stop", nil, &out)
+	return out, err
 }
 
-// Revoke calls POST /v1/sandboxes/{id}/revoke.
-func (c *HTTPClient) Revoke(ctx context.Context, sandboxID string) error {
-	path := fmt.Sprintf("/v1/sandboxes/%s/revoke", url.PathEscape(sandboxID))
-	return c.doJSON(ctx, http.MethodPost, path, nil, nil)
+func (c *HTTPClient) DeleteInstance(ctx context.Context, instanceID string) error {
+	return c.doJSON(ctx, http.MethodDelete, "/v1/instances/"+url.PathEscape(instanceID), nil, nil)
 }
 
-// ListNodes calls GET /v1/nodes.
-func (c *HTTPClient) ListNodes(ctx context.Context, opts ListOptions) ([]NodeView, string, error) {
-	path := RouteNodes + buildListQuery(opts)
+func (c *HTTPClient) ListNodes(ctx context.Context) ([]NodeView, error) {
 	var resp struct {
-		Nodes      []NodeView `json:"nodes"`
-		NextCursor string     `json:"nextCursor"`
+		Nodes []NodeView `json:"nodes"`
 	}
-	if err := c.doJSON(ctx, http.MethodGet, path, nil, &resp); err != nil {
-		return nil, "", err
-	}
-	return resp.Nodes, resp.NextCursor, nil
+	err := c.doJSON(ctx, http.MethodGet, RouteNodes, nil, &resp)
+	return resp.Nodes, err
 }
 
-// GetNode calls GET /v1/nodes/{nodeId}.
 func (c *HTTPClient) GetNode(ctx context.Context, nodeID string) (NodeView, error) {
 	var out NodeView
-	path := fmt.Sprintf("/v1/nodes/%s", url.PathEscape(nodeID))
-	if err := c.doJSON(ctx, http.MethodGet, path, nil, &out); err != nil {
-		return NodeView{}, err
-	}
-	return out, nil
+	err := c.doJSON(ctx, http.MethodGet, "/v1/nodes/"+url.PathEscape(nodeID), nil, &out)
+	return out, err
 }
 
-// GetNodeByExternalID calls GET /v1/nodes/by-external/{externalId}.
-func (c *HTTPClient) GetNodeByExternalID(ctx context.Context, externalID string) (NodeView, error) {
+func (c *HTTPClient) ArchiveNode(ctx context.Context, nodeID string) (NodeView, error) {
 	var out NodeView
-	path := fmt.Sprintf("/v1/nodes/by-external/%s", url.PathEscape(externalID))
-	if err := c.doJSON(ctx, http.MethodGet, path, nil, &out); err != nil {
-		return NodeView{}, err
-	}
-	return out, nil
+	err := c.doJSON(ctx, http.MethodPost, "/v1/nodes/"+url.PathEscape(nodeID)+"/archive", nil, &out)
+	return out, err
 }
 
-// BatchNodeStatus calls POST /v1/nodes/batch-status.
-func (c *HTTPClient) BatchNodeStatus(ctx context.Context, req BatchNodeStatusRequest) (BatchNodeStatusResponse, error) {
-	var out BatchNodeStatusResponse
-	if err := c.doJSON(ctx, http.MethodPost, RouteNodesBatchStatus, req, &out); err != nil {
-		return BatchNodeStatusResponse{}, err
-	}
-	return out, nil
+func (c *HTTPClient) RegisterHost(ctx context.Context, hostID, baseURL, provider string) (HostView, error) {
+	var out HostView
+	err := c.doJSON(ctx, http.MethodPost, RouteHostsRegister, map[string]string{
+		"hostId":   hostID,
+		"baseUrl":  baseURL,
+		"provider": provider,
+	}, &out)
+	return out, err
 }
 
-// DeleteNode calls DELETE /v1/nodes/{nodeId}.
-func (c *HTTPClient) DeleteNode(ctx context.Context, nodeID string) error {
-	path := fmt.Sprintf("/v1/nodes/%s", url.PathEscape(nodeID))
-	return c.doJSON(ctx, http.MethodDelete, path, nil, nil)
-}
-
-// DeleteNodeByExternalID calls DELETE /v1/nodes/by-external/{externalId}.
-func (c *HTTPClient) DeleteNodeByExternalID(ctx context.Context, externalID string) error {
-	path := fmt.Sprintf("/v1/nodes/by-external/%s", url.PathEscape(externalID))
-	return c.doJSON(ctx, http.MethodDelete, path, nil, nil)
-}
-
-// BanNode calls POST /v1/nodes/{nodeId}/ban.
-func (c *HTTPClient) BanNode(ctx context.Context, nodeID string) (NodeView, error) {
-	var out NodeView
-	path := fmt.Sprintf("/v1/nodes/%s/ban", url.PathEscape(nodeID))
-	if err := c.doJSON(ctx, http.MethodPost, path, nil, &out); err != nil {
-		return NodeView{}, err
-	}
-	return out, nil
-}
-
-// UnbanNode calls POST /v1/nodes/{nodeId}/unban.
-func (c *HTTPClient) UnbanNode(ctx context.Context, nodeID string) (NodeView, error) {
-	var out NodeView
-	path := fmt.Sprintf("/v1/nodes/%s/unban", url.PathEscape(nodeID))
-	if err := c.doJSON(ctx, http.MethodPost, path, nil, &out); err != nil {
-		return NodeView{}, err
-	}
-	return out, nil
-}
-
-// RevokePrincipal calls POST /v1/principals/{userId}/revoke.
-func (c *HTTPClient) RevokePrincipal(ctx context.Context, userID string, req PrincipalRevokeRequest) (PrincipalRevokeResponse, error) {
-	var out PrincipalRevokeResponse
-	path := fmt.Sprintf("/v1/principals/%s/revoke", url.PathEscape(userID))
-	if err := c.doJSON(ctx, http.MethodPost, path, req, &out); err != nil {
-		return PrincipalRevokeResponse{}, err
-	}
-	return out, nil
-}
-
-// ScalerMetrics calls GET /v1/scaler/metrics.
-func (c *HTTPClient) ScalerMetrics(ctx context.Context) (ScalerMetrics, error) {
-	var out ScalerMetrics
-	if err := c.doJSON(ctx, http.MethodGet, RouteScalerMetrics, nil, &out); err != nil {
-		return ScalerMetrics{}, err
-	}
-	return out, nil
-}
-
-// TunnelBase returns the absolute data-plane proxy base URL for sandboxID.
-func (c *HTTPClient) TunnelBase(sandboxID string) string {
-	return fmt.Sprintf("%s/v1/sandboxes/%s/proxy", c.baseURL, url.PathEscape(sandboxID))
+func (c *HTTPClient) TunnelBase(instanceID string) string {
+	return fmt.Sprintf("%s/v1/instances/%s/proxy", c.baseURL, url.PathEscape(instanceID))
 }
 
 func (c *HTTPClient) doJSON(ctx context.Context, method, path string, in, out any) error {
@@ -255,7 +191,11 @@ func (c *HTTPClient) doJSON(ctx context.Context, method, path string, in, out an
 		return err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return parseAPIError(resp.StatusCode, raw)
+		var apiErr Error
+		if err := json.Unmarshal(raw, &apiErr); err != nil || apiErr.Code == "" {
+			apiErr = Error{Code: "internal", Message: strings.TrimSpace(string(raw))}
+		}
+		return &APIError{StatusCode: resp.StatusCode, Err: apiErr}
 	}
 	if out != nil && len(bytes.TrimSpace(raw)) > 0 {
 		if err := json.Unmarshal(raw, out); err != nil {
@@ -263,26 +203,4 @@ func (c *HTTPClient) doJSON(ctx context.Context, method, path string, in, out an
 		}
 	}
 	return nil
-}
-
-func parseAPIError(status int, raw []byte) error {
-	var apiErr Error
-	if err := json.Unmarshal(raw, &apiErr); err != nil || apiErr.Code == "" {
-		apiErr = Error{Code: "internal", Message: strings.TrimSpace(string(raw))}
-	}
-	return &APIError{StatusCode: status, Err: apiErr}
-}
-
-func buildListQuery(opts ListOptions) string {
-	q := url.Values{}
-	if opts.Cursor != "" {
-		q.Set("cursor", opts.Cursor)
-	}
-	if opts.Limit > 0 {
-		q.Set("limit", strconv.Itoa(opts.Limit))
-	}
-	if len(q) == 0 {
-		return ""
-	}
-	return "?" + q.Encode()
 }

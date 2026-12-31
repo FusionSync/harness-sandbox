@@ -2,87 +2,54 @@ package config
 
 import "time"
 
-// Config is the immutable harness-control configuration.
+// Config is the immutable harness-control v2 configuration.
 type Config struct {
 	ListenAddr     string
 	PublicBaseURL  string
+	DB             DBConfig
+	Redis          RedisConfig
 	Auth           AuthConfig
-	Policy         PolicyConfig
-	Persist        PersistConfig
-	Signal         SignalConfig
-	ICE            ICEConfig
-	Scheduler      SchedulerConfig
-	Autoscale      AutoscaleConfig
-	Webhooks       []WebhookTarget
+	Relays         RelaySeedConfig
+	Supervisor     SupervisorConfig
 	CompatPrefixes []string      // e.g. ["/client"]; empty disables compat
 	WakeHoldTTL    time.Duration // default 30s
 	WakeRetryAfter time.Duration // default 1500ms
 }
 
-// AuthConfig selects the AuthProvider.
+// DBConfig configures PostgreSQL 16 (production) or pure-Go SQLite (dev/tests).
+type DBConfig struct {
+	Driver string // "postgres" | "sqlite"
+	DSN    string // Postgres DSN or SQLite file path / ":memory:"
+}
+
+// RedisConfig configures go-redis/v9 for distributed locks, leases, and node presence.
+type RedisConfig struct {
+	URL       string // redis://... or host:port
+	Password  string
+	DB        int
+	KeyPrefix string
+}
+
+// AuthConfig configures standalone JWT signing, optional static API keys, and relay encryption.
 type AuthConfig struct {
-	Kind          string // builtin | oidc | jwt-jwks | introspect
-	JWKSURL       string
-	OIDCIssuer    string
-	IntrospectURL string
-	CacheTTL      time.Duration // introspect cache, default 60s
-	TenantClaim   string
-	UserClaim     string
-	DefaultTenant string // optional explicit fallback when upstream token omits tenant claim
-	APIKeysFile   string
+	JWTSecretFile      string
+	JWTSecret          string
+	TokenTTL           time.Duration // default 24h
+	RelayCipherKeyFile string
+	RelayCipherKey     string
+	APIKeysFile        string
 }
 
-// PolicyConfig configures the 4-tier progressive permission engine and optional L3 webhook.
-type PolicyConfig struct {
-	WebhookURL                 string
-	WebhookSecretFile          string
-	WebhookTimeout             time.Duration // default & max 1.5s
-	WebhookSWRWindow           time.Duration // default 60s (self-to-own-device grace only)
-	WebhookAllowPrivate        bool          // default false (SSRF protection ON)
-	WebhookAllowedCIDRs        []string
-	AllowImplicitServiceAccess bool // default false (Fail-Closed for ungranted admin/service)
-}
-
-// PersistConfig selects storage adapters.
-type PersistConfig struct {
-	Kind        string // memory | postgres+redis
-	PostgresDSN string // file reference preferred; never logged
-	RedisURL    string
-}
-
-// SignalConfig selects the signaling backend.
-type SignalConfig struct {
-	Backend       string // embedded-ws | centrifugo
-	CentrifugoURL string
-}
-
-// ICEConfig configures TURN REST credentials and relays.
-type ICEConfig struct {
+// RelaySeedConfig optionally seeds relay_endpoints on startup from env vars.
+type RelaySeedConfig struct {
 	TURNURLs        []string
 	TURNSecretFile  string
-	CredentialTTL   time.Duration
 	RelayMultiaddrs []string
+	CredentialTTL   time.Duration
 }
 
-// SchedulerConfig configures runtime backends.
-type SchedulerConfig struct {
-	SupervisorService string // headless Service DNS of supervisor Pods
-	SupervisorAuth    string // mtls | bearer
-	LeaseTTL          time.Duration
-}
-
-// AutoscaleConfig configures watermark scaling.
-type AutoscaleConfig struct {
-	MinWarmSlots           int
-	TargetUtilization      float64 // slotsUsed/slotsTotal
-	ScaleDownStabilization time.Duration
-	WriteDeletionCost      bool
-	Namespace              string
-}
-
-// WebhookTarget is one outbound webhook subscriber.
-type WebhookTarget struct {
-	URL        string
-	SecretFile string
-	Events     []string
+// SupervisorConfig configures fixed-container harness-supervisor connectivity.
+type SupervisorConfig struct {
+	BearerTokenFile string
+	LeaseTTL        time.Duration
 }

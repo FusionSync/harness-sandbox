@@ -964,8 +964,7 @@ async function main() {
         nodeId: 'node-bob-byo',
       })
       assert.equal(pairedSnap.signedIn, true)
-      assert.equal(pairedSnap.principal?.tenantId, 'tenant-oss')
-      assert.equal(pairedSnap.principal?.userId, 'user-alice')
+      assert.ok(pairedSnap.principal?.userId && pairedSnap.principal.userId.length >= 32, 'expected UUID userId from pairing exchange')
 
       // 2. Start TWO real HarnessDeviceNetService nodes (Node A via `/v1/mesh`, Node B via `/client` compat prefix!)
       const nodeA = new devicenetMod.HarnessDeviceNetService({

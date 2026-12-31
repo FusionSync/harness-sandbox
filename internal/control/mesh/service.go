@@ -1,1050 +1,1000 @@
 package mesh
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
+	"github.com/gorilla/websocket"
+	"gorm.io/datatypes"
+	"gorm.io/gorm"
+
 	"github.com/harness-sandbox/harness-sandbox/internal/control/auth"
 	"github.com/harness-sandbox/harness-sandbox/internal/control/lease"
+	"github.com/harness-sandbox/harness-sandbox/internal/control/policy"
+	"github.com/harness-sandbox/harness-sandbox/internal/control/signal"
+	"github.com/harness-sandbox/harness-sandbox/internal/control/store"
 	"github.com/harness-sandbox/harness-sandbox/internal/pkg/clock"
-	"github.com/harness-sandbox/harness-sandbox/internal/pkg/ids"
+	"github.com/harness-sandbox/harness-sandbox/pkg/sdk/meshv1"
 )
 
-// Default timing parameters for MeshNode presence and challenges.
-const (
-	DefaultChallengeTTL      = 2 * time.Minute
-	DefaultHeartbeatInterval = 60 * time.Second
-	DefaultPresenceTTL       = 3 * DefaultHeartbeatInterval
+// Sentinel errors for Mesh / Node / Connection services.
+var (
+	ErrNodeNotFound = errors.New("mesh: node not found")
+	ErrNodeArchived = errors.New("mesh: node is archived")
+	ErrStaleBoot    = errors.New("mesh: stale boot_id")
+	ErrForbidden    = errors.New("mesh: forbidden")
+	ErrInvalidInput = errors.New("mesh: invalid input")
 )
 
-// SharedNodeLister allows List(IncludeShared: true) to include nodes granted to
-// the caller without importing internal/control/grant (preserves R4 layering).
-type SharedNodeLister interface {
-	SharedNodesFor(ctx context.Context, grantee ids.Owner) ([]ids.NodeKey, error)
+// ReadyEvent is emitted whenever a node completes /devicenet/ready.
+type ReadyEvent struct {
+	NodeID   uuid.UUID
+	OwnerID  uuid.UUID
+	BootID   string
+	Terminal string
 }
 
-// PrincipalSharedNodeLister extends SharedNodeLister with full Principal
-// awareness (groups, roles, tenant, label selectors, and L1 JWT embedded grants)
-// without importing internal/control/grant (preserves R4 layering).
-type PrincipalSharedNodeLister interface {
-	SharedNodesForPrincipal(ctx context.Context, p auth.Principal, candidates []Node) ([]ids.NodeKey, error)
+// WakeResult is returned by a WakeHook when intercepting a signal to an offline/suspended node.
+type WakeResult struct {
+	Handled    bool
+	Waking     bool
+	RetryAfter time.Duration
+	Rejected   bool
+	Reason     string
 }
 
-// StateHook is invoked on node online/offline transitions.
-type StateHook func(ctx context.Context, node Node, prevPresence Presence)
+// WakeHook is installed by the instance subsystem so dialing an offline node linked via
+// instances.node_id triggers sub-second Click-to-Wake without any DB FK.
+type WakeHook func(ctx context.Context, target store.Node, env signal.Envelope) (WakeResult, error)
 
-// DeleteHook is invoked when a MeshNode is deleted (e.g. cascade WS kick + grant cleanup).
-type DeleteHook func(ctx context.Context, node Node)
-
-// BanHook is invoked when a MeshNode's banned flag changes (e.g. disconnect WS on ban).
-type BanHook func(ctx context.Context, node Node)
-
-// ServiceOption customizes DefaultRegistry.
-type ServiceOption func(*DefaultRegistry)
-
-// WithClock injects a clock.Clock.
-func WithClock(clk clock.Clock) ServiceOption {
-	return func(r *DefaultRegistry) {
-		if clk != nil {
-			r.clk = clk
-		}
-	}
+// NodeView combines persistent `nodes` columns with live Redis/memory presence metadata.
+type NodeView struct {
+	ID           uuid.UUID      `json:"id"`
+	DeviceNetID  string         `json:"deviceNetId"`
+	PublicKey    string         `json:"publicKey"`
+	OwnerID      uuid.UUID      `json:"ownerId"`
+	DisplayName  string         `json:"displayName"`
+	Capabilities []string       `json:"capabilities"`
+	Status       string         `json:"status"`
+	Presence     string         `json:"presence"`
+	BootID       string         `json:"bootId,omitempty"`
+	Endpoints    []string       `json:"endpoints,omitempty"`
+	LastSeenAt   *time.Time     `json:"lastSeenAt,omitempty"`
+	Extra        map[string]any `json:"extra,omitempty"`
+	CreatedAt    time.Time      `json:"createdAt"`
+	UpdatedAt    time.Time      `json:"updatedAt"`
 }
 
-// WithVerifier injects a custom ProofVerifier.
-func WithVerifier(v ProofVerifier) ServiceOption {
-	return func(r *DefaultRegistry) {
-		if v != nil {
-			r.verifier = v
-		}
-	}
+// RegisterInput is the decoded input for POST /v1/mesh/devicenet/register.
+type RegisterInput struct {
+	TerminalID   string
+	InstanceID   string // optional: auto-backfills instances.node_id = node.id (zero DB FK)
+	DeviceNetID  string
+	PublicKey    []byte
+	Nonce        []byte
+	Signature    []byte
+	BootID       string
+	Kind         string
+	DisplayName  string
+	Hostname     string
+	Capabilities []string
+	Endpoints    []string
 }
 
-// WithHeartbeatInterval sets the server-instructed heartbeat interval and presence TTL.
-func WithHeartbeatInterval(interval, presenceTTL time.Duration) ServiceOption {
-	return func(r *DefaultRegistry) {
-		if interval > 0 {
-			r.heartbeatInterval = interval
-		}
-		if presenceTTL > 0 {
-			r.presenceTTL = presenceTTL
-		}
-	}
+// ListNodesFilter filters GET /v1/nodes.
+type ListNodesFilter struct {
+	Status  string // "active" | "archived" | "" (all)
+	IDs     []uuid.UUID
+	OwnerID *uuid.UUID
 }
 
-// WithSharedNodeLister attaches a cross-user share resolver.
-func WithSharedNodeLister(l SharedNodeLister) ServiceOption {
-	return func(r *DefaultRegistry) {
-		r.sharedLister = l
-	}
+// ConnectionFilter filters GET /v1/connections.
+type ConnectionFilter struct {
+	Status   string
+	NodeID   *uuid.UUID
+	PathKind string
+	From     *time.Time
+	To       *time.Time
+	Limit    int
+	Offset   int
 }
 
-// WithPrincipalSharedNodeLister attaches a group/label/JWT-aware shared node resolver.
-func WithPrincipalSharedNodeLister(l PrincipalSharedNodeLister) ServiceOption {
-	return func(r *DefaultRegistry) {
-		r.principalSharedLister = l
-	}
+// ConnectionReportInput inserts or updates a connection_records fact row.
+type ConnectionReportInput struct {
+	ConnectionID  string
+	SrcNodeID     uuid.UUID
+	SrcOwnerID    uuid.UUID
+	DstNodeID     uuid.UUID
+	DstOwnerID    uuid.UUID
+	Capability    string
+	PathKind      string
+	RelayEndpoint string
+	RTTMs         *int
+	Status        string
+	CloseReason   string
+	StartedAt     *time.Time
+	EndedAt       *time.Time
 }
 
-// WithStateHook registers a callback for presence transitions (e.g. webhook emission).
-func WithStateHook(fn StateHook) ServiceOption {
-	return func(r *DefaultRegistry) {
-		r.onStateChange = fn
-	}
-}
-
-// WithDeleteHook registers a callback invoked on Delete for cascading cleanup.
-func WithDeleteHook(fn DeleteHook) ServiceOption {
-	return func(r *DefaultRegistry) {
-		r.onDelete = fn
-	}
-}
-
-// WithBanHook registers a callback invoked on SetBanned for immediate disconnect.
-func WithBanHook(fn BanHook) ServiceOption {
-	return func(r *DefaultRegistry) {
-		r.onBan = fn
-	}
-}
-
-type pendingChallenge struct {
+type challengeEntry struct {
 	nonce     []byte
+	ownerID   uuid.UUID
 	expiresAt time.Time
 }
 
-// DefaultRegistry implements Registry for all four MeshNode kinds
-// (desktop | byo_server | cloud_sandbox | agent_sandbox).
-type DefaultRegistry struct {
-	repo                  Repository
-	presence              PresenceStore
-	locker                lease.Locker
-	verifier              ProofVerifier
-	clk                   clock.Clock
-	challengeTTL          time.Duration
-	heartbeatInterval     time.Duration
-	presenceTTL           time.Duration
-	sharedLister          SharedNodeLister
-	principalSharedLister PrincipalSharedNodeLister
-	onStateChange         StateHook
-	onDelete              DeleteHook
-	onBan                 BanHook
+// Service manages `nodes` (never hard-deleted), DeviceNet wire protocol,
+// live presence (Redis/memory), signal routing + WakeHook, and `connection_records` audit.
+type Service struct {
+	db       *gorm.DB
+	presence lease.PresenceStore
+	policy   *policy.Engine
+	hub      *signal.Hub
+	clk      clock.Clock
 
-	mu         sync.Mutex
-	challenges map[ids.NodeKey][]pendingChallenge
-	readyCh    chan ReadyEvent
+	mu           sync.Mutex
+	challenges   map[string]challengeEntry // base64(nonce) -> entry
+	wakeHook     WakeHook
+	onArchive    func(ctx context.Context, node store.Node)
+	onReadyHooks []func(ctx context.Context, ev ReadyEvent)
 }
 
-// NewRegistry creates a DefaultRegistry backed by repo, presence store, and locker.
-func NewRegistry(repo Repository, presence PresenceStore, locker lease.Locker, opts ...ServiceOption) *DefaultRegistry {
-	r := &DefaultRegistry{
-		repo:              repo,
-		presence:          presence,
-		locker:            locker,
-		verifier:          NewProofVerifier(),
-		clk:               clock.Real(),
-		challengeTTL:      DefaultChallengeTTL,
-		heartbeatInterval: DefaultHeartbeatInterval,
-		presenceTTL:       DefaultPresenceTTL,
-		challenges:        make(map[ids.NodeKey][]pendingChallenge),
-		readyCh:           make(chan ReadyEvent, 128),
+// NewService constructs a mesh.Service.
+func NewService(db *gorm.DB, presence lease.PresenceStore, pol *policy.Engine, hub *signal.Hub, clk clock.Clock) *Service {
+	if clk == nil {
+		clk = clock.Real()
 	}
-	for _, opt := range opts {
-		opt(r)
+	if presence == nil {
+		presence = lease.NewMemoryPresence(clk)
 	}
-	return r
-}
-
-// SetDeleteHook sets or replaces the DeleteHook after construction.
-func (r *DefaultRegistry) SetDeleteHook(fn DeleteHook) {
-	r.mu.Lock()
-	r.onDelete = fn
-	r.mu.Unlock()
-}
-
-// SetBanHook sets or replaces the BanHook after construction.
-func (r *DefaultRegistry) SetBanHook(fn BanHook) {
-	r.mu.Lock()
-	r.onBan = fn
-	r.mu.Unlock()
-}
-
-// SetPrincipalSharedNodeLister sets or replaces the principal-aware shared node lister.
-func (r *DefaultRegistry) SetPrincipalSharedNodeLister(l PrincipalSharedNodeLister) {
-	r.mu.Lock()
-	r.principalSharedLister = l
-	r.mu.Unlock()
-}
-
-// ReadyEvents returns the channel emitting ReadyEvent after Ready calls.
-func (r *DefaultRegistry) ReadyEvents() <-chan ReadyEvent {
-	return r.readyCh
-}
-
-// HeartbeatInterval returns the configured heartbeat interval.
-func (r *DefaultRegistry) HeartbeatInterval() time.Duration {
-	return r.heartbeatInterval
-}
-
-// Challenge issues a cryptographically random one-time nonce for key-possession proof.
-func (r *DefaultRegistry) Challenge(ctx context.Context, p auth.Principal, node ids.NodeID) (Challenge, error) {
-	if err := ids.ValidateNodeID(node); err != nil {
-		return Challenge{}, err
+	return &Service{
+		db:         db,
+		presence:   presence,
+		policy:     pol,
+		hub:        hub,
+		clk:        clk,
+		challenges: make(map[string]challengeEntry),
 	}
-	key := ids.NodeKey{Owner: p.Owner(), NodeID: node}
-	if err := ids.ValidateNodeKey(key); err != nil {
-		return Challenge{}, ErrScopeViolation
-	}
-
-	// Reject banned nodes immediately at challenge time.
-	if existing, err := r.repo.Get(ctx, key); err == nil && existing.Banned {
-		return Challenge{}, ErrBanned
-	}
-
-	nonce := make([]byte, 32)
-	if _, err := rand.Read(nonce); err != nil {
-		return Challenge{}, fmt.Errorf("mesh: generate challenge nonce: %w", err)
-	}
-	now := r.clk.Now().UTC()
-	exp := now.Add(r.challengeTTL)
-
-	r.mu.Lock()
-	r.pruneChallengesLocked(key, now)
-	r.challenges[key] = append(r.challenges[key], pendingChallenge{nonce: nonce, expiresAt: exp})
-	r.mu.Unlock()
-
-	cp := make([]byte, len(nonce))
-	copy(cp, nonce)
-	return Challenge{Nonce: cp, ExpiresAt: exp}, nil
 }
 
-// Register verifies the signed challenge nonce, enforces cryptographic
-// DeviceNetID == derive(PublicKey) binding, and registers or re-registers a MeshNode.
-func (r *DefaultRegistry) Register(ctx context.Context, p auth.Principal, in RegisterInput) (Node, error) {
-	if err := ids.ValidateNodeID(in.NodeID); err != nil {
-		return Node{}, err
+// SetWakeHook installs the optional Click-to-Wake hook for offline nodes linked to instances.
+func (s *Service) SetWakeHook(fn WakeHook) {
+	s.mu.Lock()
+	s.wakeHook = fn
+	s.mu.Unlock()
+}
+
+// SetOnArchive installs a callback invoked when a node is archived.
+func (s *Service) SetOnArchive(fn func(ctx context.Context, node store.Node)) {
+	s.mu.Lock()
+	s.onArchive = fn
+	s.mu.Unlock()
+}
+
+// OnReady registers a callback invoked whenever a node completes /devicenet/ready.
+func (s *Service) OnReady(fn func(ctx context.Context, ev ReadyEvent)) {
+	s.mu.Lock()
+	s.onReadyHooks = append(s.onReadyHooks, fn)
+	s.mu.Unlock()
+}
+
+// Challenge issues a single-use 32-byte random nonce (valid 2 minutes).
+func (s *Service) Challenge(_ context.Context, p auth.Principal) (nonce []byte, expiresAt time.Time, err error) {
+	nonce = make([]byte, 32)
+	if _, err = rand.Read(nonce); err != nil {
+		return nil, time.Time{}, err
 	}
-	if in.ExternalID != "" {
-		if err := ids.ValidateExternalID(in.ExternalID); err != nil {
-			return Node{}, err
+	now := s.clk.Now().UTC()
+	expiresAt = now.Add(2 * time.Minute)
+	key := base64.StdEncoding.EncodeToString(nonce)
+
+	s.mu.Lock()
+	for k, v := range s.challenges {
+		if !now.Before(v.expiresAt) {
+			delete(s.challenges, k)
 		}
 	}
-	key := ids.NodeKey{Owner: p.Owner(), NodeID: in.NodeID}
-	if err := ids.ValidateNodeKey(key); err != nil {
-		return Node{}, ErrScopeViolation
+	s.challenges[key] = challengeEntry{
+		nonce:     nonce,
+		ownerID:   p.UserID,
+		expiresAt: expiresAt,
 	}
-	if in.BootID == "" {
-		return Node{}, fmt.Errorf("mesh: boot_id is required")
-	}
+	s.mu.Unlock()
+	return nonce, expiresAt, nil
+}
 
-	unlock, err := r.lockNode(ctx, key)
+func (s *Service) consumeChallenge(ownerID uuid.UUID, nonce []byte) error {
+	key := base64.StdEncoding.EncodeToString(nonce)
+	now := s.clk.Now().UTC()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	entry, ok := s.challenges[key]
+	if !ok {
+		return ErrBadProof
+	}
+	delete(s.challenges, key)
+	if !now.Before(entry.expiresAt) || entry.ownerID != ownerID {
+		return ErrBadProof
+	}
+	return nil
+}
+
+// Register verifies the Ed25519 signature over a fresh challenge nonce, enforces
+// device_net_id == derive(public_key), creates or updates the active `nodes` record,
+// caches boot_id/endpoints in PresenceStore, and auto-backfills `instances.node_id`
+// when registering with an instance_id (zero DB FK!).
+func (s *Service) Register(ctx context.Context, p auth.Principal, in RegisterInput) (store.Node, error) {
+	derivedID, rawPub, err := VerifyDeviceNetID(in.PublicKey, in.DeviceNetID)
 	if err != nil {
-		return Node{}, err
+		return store.Node{}, err
 	}
-	defer func() { _ = unlock(ctx) }()
-
-	// Consume challenge nonce and verify cryptographic proof of key possession.
-	if !r.consumeChallenge(key, in.Nonce) {
-		return Node{}, ErrBadProof
+	if err := s.consumeChallenge(p.UserID, in.Nonce); err != nil {
+		return store.Node{}, err
 	}
-	if err := r.verifier.Verify(in.PublicKey, in.Nonce, in.Signature); err != nil {
-		return Node{}, ErrBadProof
+	if err := VerifyEd25519Proof(rawPub, in.Nonce, in.Signature); err != nil {
+		return store.Node{}, err
 	}
 
-	// Enforce cryptographic anchor: DeviceNetID MUST equal derive(PublicKey).
-	derivedDNID, err := VerifyDeviceNetID(in.PublicKey, in.DeviceNetID)
-	if err != nil {
-		return Node{}, err
+	caps := in.Capabilities
+	if caps == nil {
+		caps = []string{}
+	}
+	capsJSON, _ := json.Marshal(caps)
+
+	extraMap := map[string]any{}
+	if in.TerminalID != "" {
+		extraMap["terminal_id"] = in.TerminalID
+	}
+	if in.Kind != "" {
+		extraMap["kind"] = in.Kind
+	}
+	if in.Hostname != "" {
+		extraMap["hostname"] = in.Hostname
+	}
+	if in.InstanceID != "" {
+		extraMap["instance_id"] = in.InstanceID
 	}
 
-	// Anti-hijacking: reject if another node already owns this DeviceNetID.
-	if holder, dnErr := r.repo.GetByDeviceNetID(ctx, derivedDNID); dnErr == nil && holder.Key != key {
-		return Node{}, fmt.Errorf("%w: device_net_id %s already bound to another node", ErrScopeViolation, derivedDNID)
-	}
-
-	now := r.clk.Now().UTC()
-	var prevPresence Presence
-	existing, err := r.repo.Get(ctx, key)
-	if err != nil && !errors.Is(err, ErrNotFound) {
-		return Node{}, err
-	}
-	if err == nil && existing.Banned {
-		return Node{}, ErrBanned
-	}
-
-	// Enforce tenant-scoped ExternalID uniqueness across different nodes.
-	if in.ExternalID != "" {
-		if other, extErr := r.repo.GetByExternalID(ctx, key.Owner.TenantID, in.ExternalID); extErr == nil && other.Key != key {
-			return Node{}, fmt.Errorf("%w: external_id %s already bound to node %s", ErrScopeViolation, in.ExternalID, other.Key.NodeID)
-		}
-	}
-
-	kind := in.Kind
-	if kind == "" {
-		if err == nil && existing.Kind != "" {
-			kind = existing.Kind
-		} else {
-			kind = KindDesktop
-		}
-	}
-	if !isValidKind(kind) {
-		return Node{}, fmt.Errorf("mesh: unsupported node kind %q", kind)
-	}
-
-	node := Node{
-		Key:               key,
-		ExternalID:        in.ExternalID,
-		DeviceNetID:       derivedDNID,
-		PublicKey:         append([]byte(nil), in.PublicKey...),
-		Kind:              kind,
-		DisplayName:       in.DisplayName,
-		Hostname:          in.Hostname,
-		Capabilities:      normalizeCapabilities(in.Capabilities),
-		Labels:            cloneLabels(in.Labels),
-		Endpoints:         append([]string(nil), in.Endpoints...),
-		AllowRemoteAccess: true,
-		Banned:            false,
-		Presence:          PresenceOnline,
-		BootID:            in.BootID,
-		ConfigVersion:     1,
-		LastSeenAt:        now,
-		LeaseExpiresAt:    now.Add(r.presenceTTL),
-	}
-
+	var node store.Node
+	err = s.db.WithContext(ctx).Where("device_net_id = ?", derivedID).First(&node).Error
 	if err == nil {
-		prevPresence = existing.Presence
-		node.ConfigVersion = existing.ConfigVersion + 1
-		node.AllowRemoteAccess = existing.AllowRemoteAccess
-		node.Banned = existing.Banned
-		if node.ExternalID == "" {
-			node.ExternalID = existing.ExternalID
+		if node.Status == store.NodeStatusArchived {
+			return store.Node{}, ErrNodeArchived
 		}
-		if node.DisplayName == "" {
-			node.DisplayName = existing.DisplayName
+		if node.OwnerID != p.UserID && !p.IsAdmin() {
+			return store.Node{}, ErrForbidden
 		}
-		if node.Hostname == "" {
-			node.Hostname = existing.Hostname
+		mergedExtra := node.ExtraMap()
+		for k, v := range extraMap {
+			mergedExtra[k] = v
 		}
-		if len(node.Capabilities) == 0 {
-			node.Capabilities = normalizeCapabilities(existing.Capabilities)
+		extraBytes, _ := json.Marshal(mergedExtra)
+		disp := node.DisplayName
+		if strings.TrimSpace(in.DisplayName) != "" {
+			disp = strings.TrimSpace(in.DisplayName)
 		}
-		if len(node.Labels) == 0 && len(existing.Labels) > 0 {
-			node.Labels = cloneLabels(existing.Labels)
+		updates := map[string]any{
+			"public_key":   rawPub,
+			"display_name": disp,
+			"capabilities": datatypes.JSON(capsJSON),
+			"extra":        datatypes.JSON(extraBytes),
+			"updated_by":   p.UserID,
+			"updated_at":   s.clk.Now().UTC(),
 		}
-		if existing.SandboxRef != nil {
-			cp := *existing.SandboxRef
-			node.SandboxRef = &cp
+		if uerr := s.db.WithContext(ctx).Model(&node).Updates(updates).Error; uerr != nil {
+			return store.Node{}, uerr
 		}
-	}
-
-	if err := r.repo.Put(ctx, node); err != nil {
-		return Node{}, err
-	}
-	if r.presence != nil {
-		if err := r.presence.Touch(ctx, key, node.BootID, r.presenceTTL); err != nil {
-			return Node{}, err
+		if ferr := s.db.WithContext(ctx).First(&node, "id = ?", node.ID).Error; ferr != nil {
+			return store.Node{}, ferr
 		}
-		_ = r.presence.Set(ctx, key, PresenceOnline)
-	}
-	r.notifyState(ctx, node, prevPresence)
-	return node, nil
-}
-
-// UpdateEndpoints updates observed network endpoints for a node, enforcing boot generation.
-func (r *DefaultRegistry) UpdateEndpoints(ctx context.Context, p auth.Principal, nodeID ids.NodeID, boot ids.BootID, endpoints []string) error {
-	key := ids.NodeKey{Owner: p.Owner(), NodeID: nodeID}
-	unlock, err := r.lockNode(ctx, key)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = unlock(ctx) }()
-
-	node, err := r.repo.Get(ctx, key)
-	if err != nil {
-		return err
-	}
-	if node.Banned {
-		return ErrBanned
-	}
-	if boot != "" && node.BootID != "" && node.BootID != boot {
-		return ErrStaleBoot
-	}
-	node.Endpoints = append([]string(nil), endpoints...)
-	node.LastSeenAt = r.clk.Now().UTC()
-	node.LeaseExpiresAt = node.LastSeenAt.Add(r.presenceTTL)
-	if err := r.repo.Put(ctx, node); err != nil {
-		return err
-	}
-	if r.presence != nil {
-		_ = r.presence.Touch(ctx, key, node.BootID, r.presenceTTL)
-	}
-	return nil
-}
-
-// Ready marks a node ready for inbound connections and emits a ReadyEvent for wake listeners.
-func (r *DefaultRegistry) Ready(ctx context.Context, p auth.Principal, nodeID ids.NodeID, boot ids.BootID) error {
-	key := ids.NodeKey{Owner: p.Owner(), NodeID: nodeID}
-	unlock, err := r.lockNode(ctx, key)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = unlock(ctx) }()
-
-	node, err := r.repo.Get(ctx, key)
-	if err != nil {
-		return err
-	}
-	if node.Banned {
-		return ErrBanned
-	}
-	if boot != "" && node.BootID != "" && node.BootID != boot {
-		return ErrStaleBoot
-	}
-	if boot != "" && node.BootID == "" {
-		node.BootID = boot
-	}
-	now := r.clk.Now().UTC()
-	prev := node.Presence
-	node.Presence = PresenceOnline
-	node.LastSeenAt = now
-	node.LeaseExpiresAt = now.Add(r.presenceTTL)
-	if err := r.repo.Put(ctx, node); err != nil {
-		return err
-	}
-	if r.presence != nil {
-		_ = r.presence.Touch(ctx, key, node.BootID, r.presenceTTL)
-		_ = r.presence.Set(ctx, key, PresenceOnline)
-	}
-	r.notifyState(ctx, node, prev)
-
-	ev := ReadyEvent{Key: key, BootID: node.BootID, At: now}
-	select {
-	case r.readyCh <- ev:
-	default:
-	}
-	return nil
-}
-
-// Heartbeat refreshes presence TTL and enforces boot-generation equality (ErrStaleBoot -> HTTP 409).
-func (r *DefaultRegistry) Heartbeat(ctx context.Context, p auth.Principal, nodeID ids.NodeID, boot ids.BootID) (time.Duration, error) {
-	key := ids.NodeKey{Owner: p.Owner(), NodeID: nodeID}
-	unlock, err := r.lockNode(ctx, key)
-	if err != nil {
-		return 0, err
-	}
-	defer func() { _ = unlock(ctx) }()
-
-	node, err := r.repo.Get(ctx, key)
-	if err != nil {
-		return 0, err
-	}
-	if node.Banned {
-		return 0, ErrBanned
-	}
-	if boot != "" && node.BootID != "" && node.BootID != boot {
-		return 0, ErrStaleBoot
-	}
-	now := r.clk.Now().UTC()
-	prev := node.Presence
-	node.Presence = PresenceOnline
-	node.LastSeenAt = now
-	node.LeaseExpiresAt = now.Add(r.presenceTTL)
-	if err := r.repo.Put(ctx, node); err != nil {
-		return 0, err
-	}
-	if r.presence != nil {
-		_ = r.presence.Touch(ctx, key, node.BootID, r.presenceTTL)
-		_ = r.presence.Set(ctx, key, PresenceOnline)
-	}
-	r.notifyState(ctx, node, prev)
-	return r.heartbeatInterval, nil
-}
-
-// Close marks a node offline (or suspended for Active cloud_sandbox nodes).
-func (r *DefaultRegistry) Close(ctx context.Context, p auth.Principal, nodeID ids.NodeID, boot ids.BootID) error {
-	key := ids.NodeKey{Owner: p.Owner(), NodeID: nodeID}
-	unlock, err := r.lockNode(ctx, key)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = unlock(ctx) }()
-
-	node, err := r.repo.Get(ctx, key)
-	if err != nil {
-		return err
-	}
-	if boot != "" && node.BootID != "" && node.BootID != boot {
-		return ErrStaleBoot
-	}
-	prev := node.Presence
-	targetPresence := PresenceOffline
-	if isSandboxKind(node.Kind) && node.SandboxRef != nil && node.SandboxRef.Intent == IntentActive {
-		targetPresence = PresenceSuspended
-	}
-	node.Presence = targetPresence
-	node.LeaseExpiresAt = r.clk.Now().UTC()
-	if err := r.repo.Put(ctx, node); err != nil {
-		return err
-	}
-	if r.presence != nil {
-		_ = r.presence.Set(ctx, key, targetPresence)
-	}
-	r.notifyState(ctx, node, prev)
-	return nil
-}
-
-// Get retrieves a MeshNode by its primary key, reconciling expired presence on read.
-func (r *DefaultRegistry) Get(ctx context.Context, key ids.NodeKey) (Node, error) {
-	node, err := r.repo.Get(ctx, key)
-	if err != nil {
-		return Node{}, err
-	}
-	return r.reconcileNodePresence(ctx, node), nil
-}
-
-// GetByExternalID resolves a MeshNode by customer business external_id within p's tenant.
-func (r *DefaultRegistry) GetByExternalID(ctx context.Context, p auth.Principal, extID ids.ExternalID) (Node, error) {
-	if err := ids.ValidateExternalID(extID); err != nil {
-		return Node{}, err
-	}
-	node, err := r.repo.GetByExternalID(ctx, p.TenantID, extID)
-	if err != nil {
-		return Node{}, err
-	}
-	node = r.reconcileNodePresence(ctx, node)
-	if node.Key.Owner == p.Owner() || p.HasRole(auth.RoleAdmin) || p.HasRole(auth.RoleService) {
-		return node, nil
-	}
-	// Check if node is shared with p.
-	sharedKeys := r.resolveSharedKeys(ctx, p, []Node{node})
-	for _, sk := range sharedKeys {
-		if sk == node.Key {
-			return node, nil
+	} else if errors.Is(err, gorm.ErrRecordNotFound) {
+		extraBytes, _ := json.Marshal(extraMap)
+		disp := strings.TrimSpace(in.DisplayName)
+		if disp == "" {
+			disp = strings.TrimSpace(in.Hostname)
 		}
-	}
-	return Node{}, ErrScopeViolation
-}
-
-// GetByDeviceNetID resolves a MeshNode by its cryptographic DeviceNetID.
-func (r *DefaultRegistry) GetByDeviceNetID(ctx context.Context, dnID ids.DeviceNetID) (Node, error) {
-	if strings.TrimSpace(string(dnID)) == "" {
-		return Node{}, ErrNotFound
-	}
-	node, err := r.repo.GetByDeviceNetID(ctx, dnID)
-	if err != nil {
-		return Node{}, err
-	}
-	return r.reconcileNodePresence(ctx, node), nil
-}
-
-// BatchGet resolves runtime status for multiple nodes by NodeIDs and/or ExternalIDs.
-// Admin/service principals may query across all users within a tenant; regular users
-// receive only their own and granted shared nodes.
-func (r *DefaultRegistry) BatchGet(ctx context.Context, p auth.Principal, q BatchQuery) ([]Node, error) {
-	tenant := q.TenantID
-	if tenant == "" || (!p.HasRole(auth.RoleAdmin) && !p.HasRole(auth.RoleService)) {
-		tenant = p.TenantID
-	}
-	isPrivileged := p.HasRole(auth.RoleAdmin) || p.HasRole(auth.RoleService)
-
-	var ownerFilter *ids.Owner
-	if !isPrivileged {
-		// Query all tenant matches first so shared nodes can be filtered accurately.
-		ownerFilter = nil
-	}
-	raw, err := r.repo.BatchGet(ctx, tenant, ownerFilter, q)
-	if err != nil {
-		return nil, err
-	}
-	if isPrivileged {
-		out := make([]Node, 0, len(raw))
-		for _, n := range raw {
-			out = append(out, r.reconcileNodePresence(ctx, n))
+		if disp == "" {
+			disp = derivedID
 		}
-		return out, nil
-	}
-
-	// Regular user: filter to owned + shared nodes.
-	var nonOwned []Node
-	for _, n := range raw {
-		if n.Key.Owner != p.Owner() {
-			nonOwned = append(nonOwned, n)
+		node = store.Node{
+			BaseModel: store.BaseModel{
+				CreatedBy: &p.UserID,
+				UpdatedBy: &p.UserID,
+				Extra:     datatypes.JSON(extraBytes),
+			},
+			DeviceNetID:  derivedID,
+			PublicKey:    rawPub,
+			OwnerID:      p.UserID,
+			DisplayName:  disp,
+			Capabilities: datatypes.JSON(capsJSON),
+			Status:       store.NodeStatusActive,
 		}
-	}
-	sharedSet := make(map[ids.NodeKey]struct{})
-	for _, sk := range r.resolveSharedKeys(ctx, p, nonOwned) {
-		sharedSet[sk] = struct{}{}
-	}
-	out := make([]Node, 0, len(raw))
-	for _, n := range raw {
-		if n.Key.Owner == p.Owner() {
-			out = append(out, r.reconcileNodePresence(ctx, n))
-			continue
+		if cerr := s.db.WithContext(ctx).Create(&node).Error; cerr != nil {
+			return store.Node{}, cerr
 		}
-		if _, ok := sharedSet[n.Key]; ok {
-			out = append(out, r.reconcileNodePresence(ctx, n))
-		}
-	}
-	return out, nil
-}
-
-// List returns nodes owned by p (and optionally shared via user/group/label/JWT grants).
-// Revoked sandbox nodes (IntentRevoked) are omitted by default unless f.IncludeRevoked is true.
-func (r *DefaultRegistry) List(ctx context.Context, p auth.Principal, f ListFilter) ([]Node, error) {
-	isPrivileged := p.HasRole(auth.RoleAdmin) || p.HasRole(auth.RoleService)
-	var base []Node
-	var err error
-	if f.AllUsers && isPrivileged {
-		base, err = r.repo.ListByTenant(ctx, p.TenantID)
 	} else {
-		base, err = r.repo.List(ctx, p.Owner(), f)
-	}
-	if err != nil {
-		return nil, err
+		return store.Node{}, err
 	}
 
-	seen := make(map[ids.NodeKey]struct{}, len(base))
-	out := make([]Node, 0, len(base))
-	for _, n := range base {
-		n = r.reconcileNodePresence(ctx, n)
-		if !matchesListFilter(n, f) {
-			continue
-		}
-		seen[n.Key] = struct{}{}
-		out = append(out, n)
+	// Update live presence cache with fresh boot_id and endpoints.
+	bootID := strings.TrimSpace(in.BootID)
+	if bootID == "" {
+		bootID = store.NewUUIDv7().String()
+	}
+	_ = s.presence.SetPresence(ctx, node.ID.String(), lease.PresenceState{
+		Presence:   "online",
+		BootID:     bootID,
+		Endpoints:  append([]string(nil), in.Endpoints...),
+		LastSeenAt: s.clk.Now().UTC(),
+	}, 5*time.Minute)
+
+	// Auto-backfill instances.node_id when instance_id (or terminal_id == instance UUID) is supplied.
+	instCandidate := strings.TrimSpace(in.InstanceID)
+	if instCandidate == "" {
+		instCandidate = strings.TrimSpace(in.TerminalID)
+	}
+	if instUUID, perr := uuid.Parse(instCandidate); perr == nil {
+		s.backfillInstanceNodeID(ctx, p, instUUID, node.ID)
 	}
 
-	if f.IncludeShared && !(f.AllUsers && isPrivileged) {
-		var candidates []Node
-		if tenantNodes, terr := r.repo.ListByTenant(ctx, p.TenantID); terr == nil {
-			for _, tn := range tenantNodes {
-				if _, exists := seen[tn.Key]; !exists && tn.Key.Owner != p.Owner() {
-					candidates = append(candidates, tn)
-				}
-			}
-		}
-		sharedKeys := r.resolveSharedKeys(ctx, p, candidates)
-		for _, sk := range sharedKeys {
-			if _, exists := seen[sk]; exists {
-				continue
-			}
-			n, err := r.repo.Get(ctx, sk)
-			if err != nil {
-				continue
-			}
-			n = r.reconcileNodePresence(ctx, n)
-			if !matchesListFilter(n, f) {
-				continue
-			}
-			seen[sk] = struct{}{}
-			out = append(out, n)
-		}
-	}
-	return out, nil
-}
-
-// Update modifies allowRemoteAccess and/or displayName for a node owned by p.
-func (r *DefaultRegistry) Update(ctx context.Context, p auth.Principal, nodeID ids.NodeID, allowRemote *bool, displayName *string) (Node, error) {
-	key := ids.NodeKey{Owner: p.Owner(), NodeID: nodeID}
-	unlock, err := r.lockNode(ctx, key)
-	if err != nil {
-		return Node{}, err
-	}
-	defer func() { _ = unlock(ctx) }()
-
-	node, err := r.repo.Get(ctx, key)
-	if err != nil {
-		return Node{}, err
-	}
-	if allowRemote != nil {
-		node.AllowRemoteAccess = *allowRemote
-	}
-	if displayName != nil {
-		node.DisplayName = *displayName
-	}
-	node.ConfigVersion++
-	if err := r.repo.Put(ctx, node); err != nil {
-		return Node{}, err
-	}
 	return node, nil
 }
 
-// Delete deletes a MeshNode (owner, admin, or service only) and fires the DeleteHook
-// for cascading disconnect and grant revocation.
-func (r *DefaultRegistry) Delete(ctx context.Context, p auth.Principal, key ids.NodeKey) error {
-	if key.Owner != p.Owner() && !p.HasRole(auth.RoleAdmin) && !p.HasRole(auth.RoleService) {
-		return ErrScopeViolation
-	}
-	unlock, err := r.lockNode(ctx, key)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = unlock(ctx) }()
-
-	node, err := r.repo.Get(ctx, key)
-	if err != nil {
-		return err
-	}
-	if err := r.repo.Delete(ctx, key); err != nil {
-		return err
-	}
-	if r.presence != nil {
-		_ = r.presence.Set(ctx, key, PresenceOffline)
-	}
-	r.mu.Lock()
-	delete(r.challenges, key)
-	delHook := r.onDelete
-	r.mu.Unlock()
-	if delHook != nil {
-		delHook(ctx, node)
-	}
-	return nil
-}
-
-// SetBanned toggles administrative ban state on a MeshNode (admin or service only).
-// Banning forces presence offline, clears pending challenges, and triggers BanHook.
-func (r *DefaultRegistry) SetBanned(ctx context.Context, p auth.Principal, key ids.NodeKey, banned bool) (Node, error) {
-	if !p.HasRole(auth.RoleAdmin) && !p.HasRole(auth.RoleService) {
-		return Node{}, auth.ErrForbidden
-	}
-	unlock, err := r.lockNode(ctx, key)
-	if err != nil {
-		return Node{}, err
-	}
-	defer func() { _ = unlock(ctx) }()
-
-	node, err := r.repo.Get(ctx, key)
-	if err != nil {
-		return Node{}, err
-	}
-	prev := node.Presence
-	node.Banned = banned
-	if banned {
-		node.Presence = PresenceOffline
-		node.LeaseExpiresAt = r.clk.Now().UTC()
-	}
-	node.ConfigVersion++
-	if err := r.repo.Put(ctx, node); err != nil {
-		return Node{}, err
-	}
-	if banned {
-		if r.presence != nil {
-			_ = r.presence.Set(ctx, key, PresenceOffline)
-		}
-		r.mu.Lock()
-		delete(r.challenges, key)
-		r.mu.Unlock()
-		r.notifyState(ctx, node, prev)
-	}
-	r.mu.Lock()
-	banHook := r.onBan
-	r.mu.Unlock()
-	if banHook != nil {
-		banHook(ctx, node)
-	}
-	return node, nil
-}
-
-// SetPresence updates a node's presence state directly (used by scheduler and wake).
-func (r *DefaultRegistry) SetPresence(ctx context.Context, key ids.NodeKey, presence Presence) error {
-	unlock, err := r.lockNode(ctx, key)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = unlock(ctx) }()
-
-	node, err := r.repo.Get(ctx, key)
-	if err != nil {
-		return err
-	}
-	prev := node.Presence
-	node.Presence = presence
-	if presence == PresenceOnline {
-		now := r.clk.Now().UTC()
-		node.LastSeenAt = now
-		node.LeaseExpiresAt = now.Add(r.presenceTTL)
-	}
-	if err := r.repo.Put(ctx, node); err != nil {
-		return err
-	}
-	if r.presence != nil {
-		_ = r.presence.Set(ctx, key, presence)
-	}
-	r.notifyState(ctx, node, prev)
-	return nil
-}
-
-// UpsertSandboxNode creates or updates a sandbox-kind MeshNode (cloud_sandbox | agent_sandbox)
-// when an intent is created or updated by scheduler.
-func (r *DefaultRegistry) UpsertSandboxNode(ctx context.Context, node Node) error {
-	if err := ids.ValidateNodeKey(node.Key); err != nil {
-		return err
-	}
-	unlock, err := r.lockNode(ctx, node.Key)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = unlock(ctx) }()
-
-	existing, err := r.repo.Get(ctx, node.Key)
-	if err == nil {
-		if node.ExternalID == "" {
-			node.ExternalID = existing.ExternalID
-		}
-		if node.DeviceNetID == "" {
-			node.DeviceNetID = existing.DeviceNetID
-		}
-		if len(node.PublicKey) == 0 {
-			node.PublicKey = existing.PublicKey
-		}
-		if node.DisplayName == "" {
-			node.DisplayName = existing.DisplayName
-		}
-		if node.Hostname == "" {
-			node.Hostname = existing.Hostname
-		}
-		if len(node.Capabilities) == 0 {
-			node.Capabilities = existing.Capabilities
-		}
-		if len(node.Labels) == 0 {
-			node.Labels = cloneLabels(existing.Labels)
-		}
-		if len(node.Endpoints) == 0 {
-			node.Endpoints = existing.Endpoints
-		}
-		if node.BootID == "" {
-			node.BootID = existing.BootID
-		}
-		if node.Presence == "" {
-			node.Presence = existing.Presence
-		}
-		node.AllowRemoteAccess = existing.AllowRemoteAccess
-		node.Banned = existing.Banned
-		node.ConfigVersion = existing.ConfigVersion + 1
-	} else if !errors.Is(err, ErrNotFound) {
-		return err
-	} else {
-		if node.ConfigVersion == 0 {
-			node.ConfigVersion = 1
-		}
-		node.AllowRemoteAccess = true
-	}
-	if err := r.repo.Put(ctx, node); err != nil {
-		return err
-	}
-	if r.presence != nil && node.Presence != "" {
-		_ = r.presence.Set(ctx, node.Key, node.Presence)
-	}
-	return nil
-}
-
-// FindBySandboxID locates the MeshNode explicitly linked to sandboxID via SandboxRef.
-func (r *DefaultRegistry) FindBySandboxID(ctx context.Context, owner ids.Owner, sandboxID ids.SandboxID) (Node, bool, error) {
-	nodes, err := r.repo.List(ctx, owner, ListFilter{IncludeRevoked: true})
-	if err != nil {
-		return Node{}, false, err
-	}
-	for _, n := range nodes {
-		if n.SandboxRef != nil && n.SandboxRef.SandboxID == sandboxID {
-			return r.reconcileNodePresence(ctx, n), true, nil
-		}
-	}
-	return Node{}, false, nil
-}
-
-// ExpirePresence sweeps all nodes for an owner and transitions expired online leases:
-// Active cloud_sandbox/agent_sandbox -> suspended (stays listed); desktop/byo_server -> offline.
-func (r *DefaultRegistry) ExpirePresence(ctx context.Context, owner ids.Owner) (int, error) {
-	nodes, err := r.repo.List(ctx, owner, ListFilter{})
-	if err != nil {
-		return 0, err
-	}
-	now := r.clk.Now().UTC()
-	expiredCount := 0
-	for _, n := range nodes {
-		if n.Presence == PresenceOnline && !n.LeaseExpiresAt.IsZero() && !now.Before(n.LeaseExpiresAt) {
-			next := PresenceOffline
-			if isSandboxKind(n.Kind) && n.SandboxRef != nil && n.SandboxRef.Intent == IntentActive {
-				next = PresenceSuspended
-			}
-			if err := r.SetPresence(ctx, n.Key, next); err == nil {
-				expiredCount++
-			}
-		}
-	}
-	return expiredCount, nil
-}
-
-func (r *DefaultRegistry) resolveSharedKeys(ctx context.Context, p auth.Principal, candidates []Node) []ids.NodeKey {
-	r.mu.Lock()
-	pl := r.principalSharedLister
-	sl := r.sharedLister
-	r.mu.Unlock()
-
-	if pl != nil {
-		if keys, err := pl.SharedNodesForPrincipal(ctx, p, candidates); err == nil {
-			return keys
-		}
-	}
-	if sl != nil {
-		if keys, err := sl.SharedNodesFor(ctx, p.Owner()); err == nil {
-			return keys
-		}
-	}
-	return nil
-}
-
-func (r *DefaultRegistry) reconcileNodePresence(ctx context.Context, node Node) Node {
-	now := r.clk.Now().UTC()
-	if node.Presence == PresenceOnline && !node.LeaseExpiresAt.IsZero() && !now.Before(node.LeaseExpiresAt) {
-		next := PresenceOffline
-		if isSandboxKind(node.Kind) && node.SandboxRef != nil && node.SandboxRef.Intent == IntentActive {
-			next = PresenceSuspended
-		}
-		prev := node.Presence
-		node.Presence = next
-		_ = r.repo.Put(ctx, node)
-		if r.presence != nil {
-			_ = r.presence.Set(ctx, node.Key, next)
-		}
-		r.notifyState(ctx, node, prev)
-	}
-	return node
-}
-
-func (r *DefaultRegistry) consumeChallenge(key ids.NodeKey, nonce []byte) bool {
-	if len(nonce) == 0 {
-		return false
-	}
-	now := r.clk.Now().UTC()
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.pruneChallengesLocked(key, now)
-	list := r.challenges[key]
-	for i, c := range list {
-		if bytes.Equal(c.nonce, nonce) {
-			r.challenges[key] = append(list[:i], list[i+1:]...)
-			return true
-		}
-	}
-	return false
-}
-
-func (r *DefaultRegistry) pruneChallengesLocked(key ids.NodeKey, now time.Time) {
-	list := r.challenges[key]
-	if len(list) == 0 {
+func (s *Service) backfillInstanceNodeID(ctx context.Context, p auth.Principal, instanceID, nodeID uuid.UUID) {
+	var inst store.Instance
+	if err := s.db.WithContext(ctx).First(&inst, "id = ?", instanceID).Error; err != nil {
 		return
 	}
-	kept := list[:0]
-	for _, c := range list {
-		if now.Before(c.expiresAt) {
-			kept = append(kept, c)
+	if inst.OwnerID != p.UserID && !p.IsAdmin() {
+		return
+	}
+	if inst.NodeID != nil && *inst.NodeID == nodeID {
+		return
+	}
+	// Clear any previous instance pointing to this node_id (partial unique safety), then set.
+	_ = s.db.WithContext(ctx).Model(&store.Instance{}).
+		Where("node_id = ? AND id <> ?", nodeID, instanceID).
+		Update("node_id", nil).Error
+	_ = s.db.WithContext(ctx).Model(&inst).Updates(map[string]any{
+		"node_id":    nodeID,
+		"updated_by": p.UserID,
+		"updated_at": s.clk.Now().UTC(),
+	}).Error
+}
+
+// ResolveNode locates an active node by UUID, device_net_id, extra.terminal_id, or linked instance UUID.
+func (s *Service) ResolveNode(ctx context.Context, identifier string) (store.Node, error) {
+	idStr := strings.TrimSpace(identifier)
+	if idStr == "" {
+		return store.Node{}, ErrNodeNotFound
+	}
+	var node store.Node
+	if uid, err := uuid.Parse(idStr); err == nil {
+		if err := s.db.WithContext(ctx).First(&node, "id = ?", uid).Error; err == nil {
+			return node, nil
+		}
+		// Fallback: check if identifier is an instance UUID linked to a node_id.
+		var inst store.Instance
+		if err := s.db.WithContext(ctx).First(&inst, "id = ?", uid).Error; err == nil && inst.NodeID != nil {
+			if err := s.db.WithContext(ctx).First(&node, "id = ?", *inst.NodeID).Error; err == nil {
+				return node, nil
+			}
 		}
 	}
-	if len(kept) == 0 {
-		delete(r.challenges, key)
-	} else {
-		r.challenges[key] = kept
+	if err := s.db.WithContext(ctx).Where("device_net_id = ?", idStr).First(&node).Error; err == nil {
+		return node, nil
 	}
-}
-
-func (r *DefaultRegistry) lockNode(ctx context.Context, key ids.NodeKey) (lease.Unlock, error) {
-	if r.locker == nil {
-		return func(context.Context) error { return nil }, nil
-	}
-	return r.locker.Lock(ctx, "mesh:node:"+key.String(), 5*time.Second)
-}
-
-func (r *DefaultRegistry) notifyState(ctx context.Context, node Node, prev Presence) {
-	if r.onStateChange != nil && prev != node.Presence {
-		r.onStateChange(ctx, node, prev)
-	}
-}
-
-func matchesListFilter(n Node, f ListFilter) bool {
-	if !f.IncludeRevoked && n.SandboxRef != nil && n.SandboxRef.Intent == IntentRevoked {
-		return false
-	}
-	if !matchesKinds(n.Kind, f.Kinds) {
-		return false
-	}
-	if f.ExternalID != "" && n.ExternalID != f.ExternalID {
-		return false
-	}
-	for k, v := range f.Labels {
-		if n.Labels == nil || n.Labels[k] != v {
-			return false
+	// Fallback: match extra.terminal_id across active nodes (for DeviceNet wire compat).
+	var candidates []store.Node
+	if err := s.db.WithContext(ctx).Where("status = ?", store.NodeStatusActive).Find(&candidates).Error; err == nil {
+		for _, c := range candidates {
+			em := c.ExtraMap()
+			if tid, _ := em["terminal_id"].(string); tid == idStr {
+				return c, nil
+			}
+			if iid, _ := em["instance_id"].(string); iid == idStr {
+				return c, nil
+			}
 		}
 	}
-	return true
+	return store.Node{}, ErrNodeNotFound
 }
 
-func normalizeCapabilities(caps []string) []string {
-	if len(caps) == 0 {
-		return nil
+// UpdateEndpoints updates cached multiaddr endpoints if boot_id matches.
+func (s *Service) UpdateEndpoints(ctx context.Context, p auth.Principal, identifier, bootID string, endpoints []string) error {
+	node, err := s.ResolveNode(ctx, identifier)
+	if err != nil {
+		return err
 	}
-	out := make([]string, 0, len(caps))
-	seen := make(map[string]struct{}, len(caps))
-	for _, c := range caps {
-		c = strings.TrimSpace(c)
-		if c == "" {
-			continue
+	if node.Status == store.NodeStatusArchived {
+		return ErrNodeArchived
+	}
+	if node.OwnerID != p.UserID && !p.IsAdmin() {
+		return ErrForbidden
+	}
+	st, ok, _ := s.presence.GetPresence(ctx, node.ID.String())
+	if ok && st.BootID != "" && bootID != "" && st.BootID != bootID {
+		return ErrStaleBoot
+	}
+	st.Endpoints = append([]string(nil), endpoints...)
+	if bootID != "" {
+		st.BootID = bootID
+	}
+	st.LastSeenAt = s.clk.Now().UTC()
+	return s.presence.SetPresence(ctx, node.ID.String(), st, 5*time.Minute)
+}
+
+// Ready marks a node online if boot_id matches current boot generation, refreshes presence TTL,
+// and notifies Ready hooks (flushing held Click-to-Wake signals).
+func (s *Service) Ready(ctx context.Context, p auth.Principal, identifier, bootID string) (store.Node, error) {
+	node, err := s.ResolveNode(ctx, identifier)
+	if err != nil {
+		return store.Node{}, err
+	}
+	if node.Status == store.NodeStatusArchived {
+		return store.Node{}, ErrNodeArchived
+	}
+	if node.OwnerID != p.UserID && !p.IsAdmin() {
+		return store.Node{}, ErrForbidden
+	}
+	st, ok, _ := s.presence.GetPresence(ctx, node.ID.String())
+	if ok && st.BootID != "" && bootID != "" && st.BootID != bootID {
+		return store.Node{}, ErrStaleBoot
+	}
+	if bootID != "" {
+		st.BootID = bootID
+	}
+	st.Presence = "online"
+	st.LastSeenAt = s.clk.Now().UTC()
+	if err := s.presence.SetPresence(ctx, node.ID.String(), st, 5*time.Minute); err != nil {
+		return store.Node{}, err
+	}
+
+	ev := ReadyEvent{
+		NodeID:   node.ID,
+		OwnerID:  node.OwnerID,
+		BootID:   st.BootID,
+		Terminal: terminalAlias(node),
+	}
+	s.mu.Lock()
+	hooks := append([]func(context.Context, ReadyEvent){}, s.onReadyHooks...)
+	s.mu.Unlock()
+	for _, fn := range hooks {
+		fn(ctx, ev)
+	}
+	return node, nil
+}
+
+// MarkOffline marks a node offline in the live presence store.
+func (s *Service) MarkOffline(ctx context.Context, p auth.Principal, identifier string) error {
+	node, err := s.ResolveNode(ctx, identifier)
+	if err != nil {
+		return err
+	}
+	if node.OwnerID != p.UserID && !p.IsAdmin() {
+		return ErrForbidden
+	}
+	return s.SetPresence(ctx, node.ID, "offline", "")
+}
+
+// SetPresence updates a node's live presence state (used by instance suspend/wake/stop).
+func (s *Service) SetPresence(ctx context.Context, nodeID uuid.UUID, presence, bootID string) error {
+	st, _, _ := s.presence.GetPresence(ctx, nodeID.String())
+	st.Presence = presence
+	if bootID != "" {
+		st.BootID = bootID
+	}
+	st.LastSeenAt = s.clk.Now().UTC()
+	ttl := 24 * time.Hour
+	if presence == "online" {
+		ttl = 5 * time.Minute
+	}
+	return s.presence.SetPresence(ctx, nodeID.String(), st, ttl)
+}
+
+// GetPresence retrieves a node's live presence state.
+func (s *Service) GetPresence(ctx context.Context, nodeID uuid.UUID) lease.PresenceState {
+	st, ok, _ := s.presence.GetPresence(ctx, nodeID.String())
+	if !ok {
+		return lease.PresenceState{Presence: "offline"}
+	}
+	return st
+}
+
+// GetNode fetches a node by UUID with authorization check.
+func (s *Service) GetNode(ctx context.Context, p auth.Principal, id uuid.UUID) (NodeView, error) {
+	var n store.Node
+	if err := s.db.WithContext(ctx).First(&n, "id = ?", id).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return NodeView{}, ErrNodeNotFound
 		}
-		if _, dup := seen[c]; dup {
-			continue
-		}
-		seen[c] = struct{}{}
-		out = append(out, c)
+		return NodeView{}, err
 	}
-	if len(out) == 0 {
-		return nil
-	}
-	return out
-}
-
-func cloneLabels(src map[string]string) map[string]string {
-	if len(src) == 0 {
-		return nil
-	}
-	dst := make(map[string]string, len(src))
-	for k, v := range src {
-		k = strings.TrimSpace(k)
-		if k != "" {
-			dst[k] = strings.TrimSpace(v)
+	if !p.IsAdmin() && n.OwnerID != p.UserID {
+		dec, err := s.policy.Evaluate(ctx, policy.EvalRequest{
+			SubjectID:    p.UserID,
+			Domain:       "mesh",
+			ResourceType: store.PolicyResourceNode,
+			ResourceID:   n.ID.String(),
+			OwnerID:      n.OwnerID,
+			Action:       "connect",
+		})
+		if err != nil || !dec.Allowed {
+			return NodeView{}, ErrForbidden
 		}
 	}
-	if len(dst) == 0 {
-		return nil
-	}
-	return dst
+	return s.ToNodeView(ctx, n), nil
 }
 
-func isValidKind(k Kind) bool {
-	switch k {
-	case KindDesktop, KindBYOServer, KindCloudSandbox, KindAgentSandbox:
-		return true
-	default:
-		return false
+// ListNodes returns nodes matching filter scoped to caller's visibility (own + policy-allowed, or all for admin).
+func (s *Service) ListNodes(ctx context.Context, p auth.Principal, f ListNodesFilter) ([]NodeView, error) {
+	tx := s.db.WithContext(ctx).Model(&store.Node{})
+	if f.Status != "" {
+		tx = tx.Where("status = ?", f.Status)
 	}
+	if len(f.IDs) > 0 {
+		tx = tx.Where("id IN ?", f.IDs)
+	}
+	if f.OwnerID != nil {
+		tx = tx.Where("owner_id = ?", *f.OwnerID)
+	}
+	var rows []store.Node
+	if err := tx.Order("created_at DESC").Find(&rows).Error; err != nil {
+		return nil, err
+	}
+
+	var out []NodeView
+	for _, n := range rows {
+		if !p.IsAdmin() && n.OwnerID != p.UserID {
+			if n.Status != store.NodeStatusActive {
+				continue
+			}
+			dec, err := s.policy.Evaluate(ctx, policy.EvalRequest{
+				SubjectID:    p.UserID,
+				Domain:       "mesh",
+				ResourceType: store.PolicyResourceNode,
+				ResourceID:   n.ID.String(),
+				OwnerID:      n.OwnerID,
+				Action:       "connect",
+			})
+			if err != nil || !dec.Allowed {
+				continue
+			}
+		}
+		out = append(out, s.ToNodeView(ctx, n))
+	}
+	if out == nil {
+		out = []NodeView{}
+	}
+	return out, nil
 }
 
-func isSandboxKind(k Kind) bool {
-	return k == KindCloudSandbox || k == KindAgentSandbox
+// UpdateNode patches display_name, capabilities, and/or extra on an active node.
+func (s *Service) UpdateNode(ctx context.Context, p auth.Principal, id uuid.UUID, displayName *string, capabilities []string, extra map[string]any) (NodeView, error) {
+	var n store.Node
+	if err := s.db.WithContext(ctx).First(&n, "id = ?", id).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return NodeView{}, ErrNodeNotFound
+		}
+		return NodeView{}, err
+	}
+	if n.OwnerID != p.UserID && !p.IsAdmin() {
+		return NodeView{}, ErrForbidden
+	}
+	updates := map[string]any{
+		"updated_by": p.UserID,
+		"updated_at": s.clk.Now().UTC(),
+	}
+	if displayName != nil {
+		updates["display_name"] = strings.TrimSpace(*displayName)
+	}
+	if capabilities != nil {
+		raw, _ := json.Marshal(capabilities)
+		updates["capabilities"] = datatypes.JSON(raw)
+	}
+	if extra != nil {
+		merged := n.ExtraMap()
+		for k, v := range extra {
+			merged[k] = v
+		}
+		raw, _ := json.Marshal(merged)
+		updates["extra"] = datatypes.JSON(raw)
+	}
+	if err := s.db.WithContext(ctx).Model(&n).Updates(updates).Error; err != nil {
+		return NodeView{}, err
+	}
+	if err := s.db.WithContext(ctx).First(&n, "id = ?", id).Error; err != nil {
+		return NodeView{}, err
+	}
+	return s.ToNodeView(ctx, n), nil
 }
 
-func matchesKinds(k Kind, allowed []Kind) bool {
-	if len(allowed) == 0 {
-		return true
+// ArchiveNode marks a node status='archived' — NEVER hard-deleting the row!
+// Immediately severs active signaling WebSocket connections (1008) and invokes onArchive hook.
+func (s *Service) ArchiveNode(ctx context.Context, actorID uuid.UUID, isAdmin bool, id uuid.UUID) (NodeView, error) {
+	var n store.Node
+	if err := s.db.WithContext(ctx).First(&n, "id = ?", id).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return NodeView{}, ErrNodeNotFound
+		}
+		return NodeView{}, err
 	}
-	for _, a := range allowed {
-		if a == k {
-			return true
+	if n.OwnerID != actorID && !isAdmin {
+		return NodeView{}, ErrForbidden
+	}
+	if err := s.db.WithContext(ctx).Model(&n).Updates(map[string]any{
+		"status":     store.NodeStatusArchived,
+		"updated_by": actorID,
+		"updated_at": s.clk.Now().UTC(),
+	}).Error; err != nil {
+		return NodeView{}, err
+	}
+	n.Status = store.NodeStatusArchived
+	_ = s.SetPresence(ctx, n.ID, "offline", "")
+	if s.hub != nil {
+		s.hub.Disconnect(n.ID, websocket.ClosePolicyViolation)
+	}
+	s.mu.Lock()
+	cb := s.onArchive
+	s.mu.Unlock()
+	if cb != nil {
+		cb(ctx, n)
+	}
+	return s.ToNodeView(ctx, n), nil
+}
+
+// SendSignal evaluates policy_rules (domain='mesh', action='connect'), checks WakeHook
+// for offline/suspended nodes linked via instances.node_id, and delivers over WebSocket Hub.
+func (s *Service) SendSignal(ctx context.Context, p auth.Principal, fromIdent, toIdent, toBootID, kind string, payload json.RawMessage) (WakeResult, error) {
+	target, err := s.ResolveNode(ctx, toIdent)
+	if err != nil {
+		return WakeResult{}, ErrNodeNotFound
+	}
+	if target.Status == store.NodeStatusArchived {
+		return WakeResult{}, ErrNodeArchived
+	}
+
+	// Enforce 4 Policy Iron Laws (Deny overrides even for owner; non-owner requires Allow).
+	dec, err := s.policy.Evaluate(ctx, policy.EvalRequest{
+		SubjectID:    p.UserID,
+		Domain:       "mesh",
+		ResourceType: store.PolicyResourceNode,
+		ResourceID:   target.ID.String(),
+		OwnerID:      target.OwnerID,
+		Action:       "connect",
+	})
+	if err != nil {
+		return WakeResult{}, err
+	}
+	if !dec.Allowed {
+		return WakeResult{Rejected: true, Reason: dec.Reason}, fmt.Errorf("%w: %s", ErrForbidden, dec.Reason)
+	}
+
+	env := signal.Envelope{
+		From:         fromIdent,
+		To:           toIdent,
+		TargetBootID: toBootID,
+		Kind:         kind,
+		Payload:      payload,
+		CreatedAt:    s.clk.Now().UTC(),
+	}
+
+	st := s.GetPresence(ctx, target.ID)
+	if st.Presence != "online" {
+		s.mu.Lock()
+		hook := s.wakeHook
+		s.mu.Unlock()
+		if hook != nil {
+			wr, werr := hook(ctx, target, env)
+			if werr != nil {
+				return wr, werr
+			}
+			if wr.Handled {
+				return wr, nil
+			}
 		}
 	}
-	return false
+
+	if s.hub != nil {
+		if err := s.hub.Publish(ctx, target.ID, env); err != nil {
+			return WakeResult{}, err
+		}
+	}
+	return WakeResult{}, nil
+}
+
+// ListMeshDevices returns active nodes visible to caller in DeviceNet wire format (`meshv1.Device`).
+func (s *Service) ListMeshDevices(ctx context.Context, p auth.Principal) ([]meshv1.Device, error) {
+	views, err := s.ListNodes(ctx, p, ListNodesFilter{Status: store.NodeStatusActive})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]meshv1.Device, 0, len(views))
+	for _, v := range views {
+		termID := v.ID.String()
+		kind := "desktop"
+		hostname := v.DisplayName
+		if v.Extra != nil {
+			if t, ok := v.Extra["terminal_id"].(string); ok && t != "" {
+				termID = t
+			}
+			if k, ok := v.Extra["kind"].(string); ok && k != "" {
+				kind = k
+			}
+			if h, ok := v.Extra["hostname"].(string); ok && h != "" {
+				hostname = h
+			}
+		}
+		out = append(out, meshv1.Device{
+			NodeID:            v.ID.String(),
+			TerminalID:        termID,
+			DeviceNetID:       v.DeviceNetID,
+			Kind:              kind,
+			DisplayName:       v.DisplayName,
+			Hostname:          hostname,
+			Capabilities:      v.Capabilities,
+			Online:            v.Presence == "online",
+			Presence:          v.Presence,
+			AllowRemoteAccess: true,
+			Endpoints:         v.Endpoints,
+		})
+	}
+	return out, nil
+}
+
+// ToNodeView enriches a persistent store.Node with live presence metadata.
+func (s *Service) ToNodeView(ctx context.Context, n store.Node) NodeView {
+	st := s.GetPresence(ctx, n.ID)
+	var lastSeen *time.Time
+	if !st.LastSeenAt.IsZero() {
+		t := st.LastSeenAt
+		lastSeen = &t
+	}
+	caps := n.CapabilityList()
+	if caps == nil {
+		caps = []string{}
+	}
+	return NodeView{
+		ID:           n.ID,
+		DeviceNetID:  n.DeviceNetID,
+		PublicKey:    base64.StdEncoding.EncodeToString(n.PublicKey),
+		OwnerID:      n.OwnerID,
+		DisplayName:  n.DisplayName,
+		Capabilities: caps,
+		Status:       n.Status,
+		Presence:     st.Presence,
+		BootID:       st.BootID,
+		Endpoints:    st.Endpoints,
+		LastSeenAt:   lastSeen,
+		Extra:        n.ExtraMap(),
+		CreatedAt:    n.CreatedAt,
+		UpdatedAt:    n.UpdatedAt,
+	}
+}
+
+// -----------------------------------------------------------------------------
+// Real Connection Audit (`connection_records` partitioned fact table)
+// -----------------------------------------------------------------------------
+
+// RecordConnection inserts a new connection_records row or updates an existing active
+// connection_id when closing it.
+func (s *Service) RecordConnection(ctx context.Context, in ConnectionReportInput) (store.ConnectionRecord, error) {
+	in.ConnectionID = strings.TrimSpace(in.ConnectionID)
+	if in.ConnectionID == "" {
+		in.ConnectionID = "conn_" + store.NewUUIDv7().String()
+	}
+	if in.PathKind == "" {
+		in.PathKind = store.PathKindP2P
+	}
+	if in.PathKind != store.PathKindP2P && in.PathKind != store.PathKindTURN && in.PathKind != store.PathKindRelay {
+		return store.ConnectionRecord{}, fmt.Errorf("%w: invalid path_kind %q", ErrInvalidInput, in.PathKind)
+	}
+	if in.Status == "" {
+		in.Status = store.ConnStatusActive
+	}
+	if in.Status != store.ConnStatusActive && in.Status != store.ConnStatusClosed && in.Status != store.ConnStatusRejected {
+		return store.ConnectionRecord{}, fmt.Errorf("%w: invalid status %q", ErrInvalidInput, in.Status)
+	}
+
+	now := s.clk.Now().UTC()
+
+	// If closing an existing active connection_id, update that row in place (preserving started_at partition key).
+	if in.Status == store.ConnStatusClosed {
+		var existing store.ConnectionRecord
+		err := s.db.WithContext(ctx).
+			Where("connection_id = ?", in.ConnectionID).
+			Order("started_at DESC").
+			First(&existing).Error
+		if err == nil {
+			ended := now
+			if in.EndedAt != nil {
+				ended = in.EndedAt.UTC()
+			}
+			updates := map[string]any{
+				"status":       store.ConnStatusClosed,
+				"close_reason": in.CloseReason,
+				"ended_at":     &ended,
+			}
+			if in.RTTMs != nil {
+				updates["rtt_ms"] = in.RTTMs
+			}
+			if in.RelayEndpoint != "" {
+				updates["relay_endpoint"] = in.RelayEndpoint
+			}
+			if uerr := s.db.WithContext(ctx).Model(&store.ConnectionRecord{}).
+				Where("id = ? AND started_at = ?", existing.ID, existing.StartedAt).
+				Updates(updates).Error; uerr != nil {
+				return store.ConnectionRecord{}, uerr
+			}
+			existing.Status = store.ConnStatusClosed
+			existing.CloseReason = in.CloseReason
+			existing.EndedAt = &ended
+			if in.RTTMs != nil {
+				existing.RTTMs = in.RTTMs
+			}
+			return existing, nil
+		}
+	}
+
+	startedAt := now
+	if in.StartedAt != nil && !in.StartedAt.IsZero() {
+		startedAt = in.StartedAt.UTC()
+	}
+	endedAt := in.EndedAt
+	if in.Status == store.ConnStatusClosed && endedAt == nil {
+		t := now
+		endedAt = &t
+	}
+	rec := store.ConnectionRecord{
+		ID:            store.NewUUIDv7(),
+		StartedAt:     startedAt,
+		ConnectionID:  in.ConnectionID,
+		SrcNodeID:     in.SrcNodeID,
+		SrcOwnerID:    in.SrcOwnerID,
+		DstNodeID:     in.DstNodeID,
+		DstOwnerID:    in.DstOwnerID,
+		Capability:    in.Capability,
+		PathKind:      in.PathKind,
+		RelayEndpoint: in.RelayEndpoint,
+		RTTMs:         in.RTTMs,
+		Status:        in.Status,
+		CloseReason:   in.CloseReason,
+		EndedAt:       endedAt,
+	}
+	if err := s.db.WithContext(ctx).Create(&rec).Error; err != nil {
+		return store.ConnectionRecord{}, err
+	}
+	return rec, nil
+}
+
+// ReportMeshAudit translates DeviceNet wire `meshv1.AuditReport` into a genuine `connection_records` write.
+func (s *Service) ReportMeshAudit(ctx context.Context, p auth.Principal, rep meshv1.AuditReport) (store.ConnectionRecord, error) {
+	var detail struct {
+		ConnectionID  string `json:"connection_id"`
+		PeerID        string `json:"peer_id"`
+		DstNodeID     string `json:"dst_node_id"`
+		Capability    string `json:"capability"`
+		PathKind      string `json:"path_kind"`
+		RelayEndpoint string `json:"relay_endpoint"`
+		RTTMs         *int   `json:"rtt_ms"`
+		CloseReason   string `json:"close_reason"`
+		Reason        string `json:"reason"`
+	}
+	if len(rep.Detail) > 0 {
+		_ = json.Unmarshal(rep.Detail, &detail)
+	}
+
+	srcNode, err := s.ResolveNode(ctx, rep.TerminalID)
+	srcID, srcOwner := uuid.Nil, p.UserID
+	if err == nil {
+		srcID = srcNode.ID
+		srcOwner = srcNode.OwnerID
+	}
+
+	dstIdent := detail.DstNodeID
+	if dstIdent == "" {
+		dstIdent = detail.PeerID
+	}
+	dstID, dstOwner := srcID, srcOwner
+	if dstIdent != "" {
+		if dstNode, derr := s.ResolveNode(ctx, dstIdent); derr == nil {
+			dstID = dstNode.ID
+			dstOwner = dstNode.OwnerID
+		} else if parsed, perr := uuid.Parse(dstIdent); perr == nil {
+			dstID = parsed
+		}
+	}
+
+	status := store.ConnStatusActive
+	evLower := strings.ToLower(strings.TrimSpace(rep.Event))
+	switch {
+	case strings.Contains(evLower, "close") || strings.Contains(evLower, "disconnect") || strings.Contains(evLower, "end"):
+		status = store.ConnStatusClosed
+	case strings.Contains(evLower, "reject") || strings.Contains(evLower, "deny") || strings.Contains(evLower, "fail"):
+		status = store.ConnStatusRejected
+	}
+
+	reason := detail.CloseReason
+	if reason == "" {
+		reason = detail.Reason
+	}
+	var startedAt *time.Time
+	if !rep.At.IsZero() {
+		t := rep.At.UTC()
+		startedAt = &t
+	}
+	return s.RecordConnection(ctx, ConnectionReportInput{
+		ConnectionID:  detail.ConnectionID,
+		SrcNodeID:     srcID,
+		SrcOwnerID:    srcOwner,
+		DstNodeID:     dstID,
+		DstOwnerID:    dstOwner,
+		Capability:    detail.Capability,
+		PathKind:      detail.PathKind,
+		RelayEndpoint: detail.RelayEndpoint,
+		RTTMs:         detail.RTTMs,
+		Status:        status,
+		CloseReason:   reason,
+		StartedAt:     startedAt,
+	})
+}
+
+// ListConnections queries real `connection_records` with pagination and filters.
+func (s *Service) ListConnections(ctx context.Context, p auth.Principal, f ConnectionFilter) ([]store.ConnectionRecord, int64, error) {
+	tx := s.db.WithContext(ctx).Model(&store.ConnectionRecord{})
+	if !p.IsAdmin() {
+		tx = tx.Where("src_owner_id = ? OR dst_owner_id = ?", p.UserID, p.UserID)
+	}
+	if f.Status != "" {
+		tx = tx.Where("status = ?", f.Status)
+	}
+	if f.NodeID != nil && *f.NodeID != uuid.Nil {
+		tx = tx.Where("src_node_id = ? OR dst_node_id = ?", *f.NodeID, *f.NodeID)
+	}
+	if f.PathKind != "" {
+		tx = tx.Where("path_kind = ?", f.PathKind)
+	}
+	if f.From != nil {
+		tx = tx.Where("started_at >= ?", f.From.UTC())
+	}
+	if f.To != nil {
+		tx = tx.Where("started_at <= ?", f.To.UTC())
+	}
+
+	var total int64
+	if err := tx.Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+
+	limit := f.Limit
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	offset := f.Offset
+	if offset < 0 {
+		offset = 0
+	}
+
+	var rows []store.ConnectionRecord
+	if err := tx.Order("started_at DESC").Limit(limit).Offset(offset).Find(&rows).Error; err != nil {
+		return nil, 0, err
+	}
+	if rows == nil {
+		rows = []store.ConnectionRecord{}
+	}
+	return rows, total, nil
+}
+
+func terminalAlias(n store.Node) string {
+	if t, ok := n.ExtraMap()["terminal_id"].(string); ok && t != "" {
+		return t
+	}
+	return n.ID.String()
 }

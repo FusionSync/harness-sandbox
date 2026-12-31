@@ -13,7 +13,9 @@
 FROM golang:1.23-bookworm AS go-builder
 
 WORKDIR /src
-COPY go.mod ./
+COPY go.mod go.sum ./
+RUN go mod download
+COPY migrations ./migrations
 COPY cmd ./cmd
 COPY pkg ./pkg
 COPY internal ./internal

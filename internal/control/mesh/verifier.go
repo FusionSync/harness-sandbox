@@ -1,114 +1,102 @@
 package mesh
 
 import (
-	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"strings"
-
-	"github.com/harness-sandbox/harness-sandbox/internal/pkg/ids"
 )
 
-// DefaultProofVerifier verifies Ed25519 (raw 32-byte or PKIX) and ECDSA P-256 (PKIX) signatures.
-type DefaultProofVerifier struct{}
+var (
+	ErrBadProof            = errors.New("mesh: invalid challenge signature proof")
+	ErrDeviceNetIDMismatch = errors.New("mesh: device_net_id does not match derive(public_key)")
+)
 
-// NewProofVerifier creates the default public-key ProofVerifier.
-func NewProofVerifier() ProofVerifier {
-	return DefaultProofVerifier{}
-}
-
-// Verify checks that signature is a valid signature by publicKey over nonce.
-func (DefaultProofVerifier) Verify(publicKey, nonce, signature []byte) error {
-	if len(publicKey) == 0 || len(nonce) == 0 || len(signature) == 0 {
-		return ErrBadProof
+// ExtractRawEd25519PublicKey extracts the canonical 32-byte raw Ed25519 public key
+// from raw bytes, PKIX DER, or PEM-encoded Ed25519 public key.
+func ExtractRawEd25519PublicKey(publicKey []byte) ([]byte, error) {
+	if len(publicKey) == 0 {
+		return nil, fmt.Errorf("%w: empty public key", ErrDeviceNetIDMismatch)
 	}
-
-	// Fast path: raw 32-byte Ed25519 public key.
 	if len(publicKey) == ed25519.PublicKeySize {
-		if ed25519.Verify(ed25519.PublicKey(publicKey), nonce, signature) {
-			return nil
-		}
-		return ErrBadProof
+		cp := make([]byte, ed25519.PublicKeySize)
+		copy(cp, publicKey)
+		return cp, nil
 	}
-
-	// Try PEM-wrapped or raw DER PKIX public key.
 	der := publicKey
 	if block, _ := pem.Decode(publicKey); block != nil {
 		der = block.Bytes
 	}
 	parsed, err := x509.ParsePKIXPublicKey(der)
 	if err != nil {
-		return fmt.Errorf("%w: unsupported public key format", ErrBadProof)
+		return nil, fmt.Errorf("%w: unsupported Ed25519 public key format", ErrDeviceNetIDMismatch)
 	}
-	switch k := parsed.(type) {
-	case ed25519.PublicKey:
-		if ed25519.Verify(k, nonce, signature) {
-			return nil
-		}
-		return ErrBadProof
-	case *ecdsa.PublicKey:
-		sum := sha256.Sum256(nonce)
-		if ecdsa.VerifyASN1(k, sum[:], signature) {
-			return nil
-		}
-		return ErrBadProof
-	default:
-		return fmt.Errorf("%w: unsupported key type %T", ErrBadProof, parsed)
+	k, ok := parsed.(ed25519.PublicKey)
+	if !ok || len(k) != ed25519.PublicKeySize {
+		return nil, fmt.Errorf("%w: only 32-byte Ed25519 public keys are supported", ErrDeviceNetIDMismatch)
 	}
+	cp := make([]byte, ed25519.PublicKeySize)
+	copy(cp, k)
+	return cp, nil
 }
 
-// DeriveDeviceNetID deterministically derives the canonical cryptographic DeviceNetID
-// (`dn_<sha256(rawPub)[:32]>`) from a device public key.
-//
-// For Ed25519 (raw 32-byte or PKIX DER/PEM), rawPub is the 32-byte Ed25519 key, matching
-// packages/harness-mesh/harness-shared/src/device-identity.ts byte-for-byte.
-// For ECDSA PKIX keys, rawPub is the canonical PKIX DER bytes.
-func DeriveDeviceNetID(publicKey []byte) (ids.DeviceNetID, error) {
-	if len(publicKey) == 0 {
-		return "", fmt.Errorf("%w: empty public key", ErrDeviceNetIDMismatch)
-	}
-	var canonical []byte
-	if len(publicKey) == ed25519.PublicKeySize {
-		canonical = publicKey
-	} else {
-		der := publicKey
-		if block, _ := pem.Decode(publicKey); block != nil {
-			der = block.Bytes
-		}
-		parsed, err := x509.ParsePKIXPublicKey(der)
-		if err != nil {
-			return "", fmt.Errorf("%w: unsupported public key format", ErrDeviceNetIDMismatch)
-		}
-		switch k := parsed.(type) {
-		case ed25519.PublicKey:
-			canonical = []byte(k)
-		case *ecdsa.PublicKey:
-			canonical = der
-		default:
-			return "", fmt.Errorf("%w: unsupported key type %T", ErrDeviceNetIDMismatch, parsed)
-		}
-	}
-	sum := sha256.Sum256(canonical)
-	return ids.DeviceNetID("dn_" + hex.EncodeToString(sum[:])[:32]), nil
-}
-
-// VerifyDeviceNetID verifies that claimed matches DeriveDeviceNetID(publicKey).
-// When claimed is empty, the derived DeviceNetID is returned.
-func VerifyDeviceNetID(publicKey []byte, claimed ids.DeviceNetID) (ids.DeviceNetID, error) {
-	derived, err := DeriveDeviceNetID(publicKey)
+// DeriveDeviceNetID deterministically derives `dn_<sha256(raw32BPub)[:32]>`
+// matching packages/harness-mesh/harness-shared/src/device-identity.ts byte-for-byte.
+func DeriveDeviceNetID(publicKey []byte) (string, []byte, error) {
+	raw, err := ExtractRawEd25519PublicKey(publicKey)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
-	trimmed := ids.DeviceNetID(strings.TrimSpace(string(claimed)))
-	if trimmed == "" {
-		return derived, nil
+	sum := sha256.Sum256(raw)
+	return "dn_" + hex.EncodeToString(sum[:])[:32], raw, nil
+}
+
+// VerifyDeviceNetID enforces that claimed (if non-empty) equals derive(public_key).
+func VerifyDeviceNetID(publicKey []byte, claimed string) (string, []byte, error) {
+	derived, raw, err := DeriveDeviceNetID(publicKey)
+	if err != nil {
+		return "", nil, err
 	}
-	if trimmed != derived {
-		return "", fmt.Errorf("%w: claimed %q != derived %q", ErrDeviceNetIDMismatch, trimmed, derived)
+	trimmed := strings.TrimSpace(claimed)
+	if trimmed != "" && trimmed != derived {
+		return "", nil, fmt.Errorf("%w: claimed %q != derived %q", ErrDeviceNetIDMismatch, trimmed, derived)
 	}
-	return derived, nil
+	return derived, raw, nil
+}
+
+// VerifyEd25519Proof verifies that signature is a valid Ed25519 signature by rawPub over nonce.
+func VerifyEd25519Proof(rawPub, nonce, signature []byte) error {
+	if len(rawPub) != ed25519.PublicKeySize || len(nonce) == 0 || len(signature) != ed25519.SignatureSize {
+		return ErrBadProof
+	}
+	if !ed25519.Verify(ed25519.PublicKey(rawPub), nonce, signature) {
+		return ErrBadProof
+	}
+	return nil
+}
+
+// DecodeFlexibleBytes decodes base64, rawurl base64, hex, or PEM strings into bytes.
+func DecodeFlexibleBytes(raw string) ([]byte, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	if strings.HasPrefix(raw, "-----BEGIN ") {
+		return []byte(raw), nil
+	}
+	if b, err := base64.StdEncoding.DecodeString(raw); err == nil {
+		return b, nil
+	}
+	if b, err := base64.RawURLEncoding.DecodeString(raw); err == nil {
+		return b, nil
+	}
+	if b, err := hex.DecodeString(raw); err == nil {
+		return b, nil
+	}
+	return []byte(raw), nil
 }
