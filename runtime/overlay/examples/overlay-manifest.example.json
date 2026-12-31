@@ -1,0 +1,25 @@
+{
+  "format": "harness-overlay",
+  "formatVersion": 1,
+  "name": "example-overlay",
+  "version": "1.0.0+0000000",
+  "order": 100,
+  "engines": { "dsh": ">=0.2.2-rc.5 <0.3.0", "node": ">=22.18", "harness": ">=0.2.0", "harness-mesh": ">=0.1.0" },
+  "platform": { "os": "linux", "arch": ["x64", "arm64"], "libc": "glibc" },
+  "patches": ["cordis.overlay.yml"],
+  "modes": {
+    "cloud_host": "cordis.mode.cloud_host.yml",
+    "autonomous_agent": "cordis.mode.autonomous_agent.yml",
+    "standalone_pair": "cordis.mode.standalone_pair.yml"
+  },
+  "plugins": [
+    { "name": "example-business-plugin", "version": "1.0.0", "kind": "host", "sha256": "0000000000000000000000000000000000000000000000000000000000000000", "enabledIn": ["*"] }
+  ],
+  "pluginPacks": [
+    { "file": "plugin-packs/dsh-better-sidebar-0.33.0.dsh-plugin.zip", "sha256": "0000000000000000000000000000000000000000000000000000000000000000", "enabledIn": ["*"] }
+  ],
+  "secrets": { "fd3": ["gatekeeperToken", "supervisorToken", "internalToken"] },
+  "requires": { "sandboxRunner": "bwrap", "uds": true, "netns": "any" },
+  "files": { "algorithm": "sha256", "index": "files.sha256" },
+  "sourceDateEpoch": 1798675200
+}

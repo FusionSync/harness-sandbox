@@ -1,0 +1,23 @@
+--ro-bind
+/
+/
+--dev
+/dev
+--unshare-pid
+--proc
+/proc
+--die-with-parent
+--tmpfs
+/tmp
+--bind
+/home/sandbox/workspace
+/home/sandbox/workspace
+--ro-bind
+/opt/harness/empty
+/home/sandbox/.dsh/.credentials.yaml
+--tmpfs
+/run/harness
+--
+/bin/sh
+-lc
+cat /home/sandbox/.dsh/.credentials.yaml

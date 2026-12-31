@@ -1,0 +1,43 @@
+# Build outputs
+bin/
+dist/
+build/
+out/
+*.test
+*.out
+coverage.*
+
+# Go workspace / vendoring (not used; standard library only)
+go.work
+go.work.sum
+vendor/
+
+# Node (packages/harness-mesh/*)
+node_modules/
+*.tsbuildinfo
+packages/harness-mesh/*/lib/
+
+# Helm
+deploy/helm/**/charts/*.tgz
+deploy/helm/**/Chart.lock
+
+# Overlay / runtime artifacts
+artifacts/cache/
+artifacts/downloads/
+*.tar.gz
+*.dsh-plugin.zip
+
+# Secrets and local env
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Editors / OS / temp
+.idea/
+.vscode/
+.DS_Store
+*.log
+*.tmp
+*.swp

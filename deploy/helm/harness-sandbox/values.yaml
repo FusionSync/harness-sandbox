@@ -1,0 +1,104 @@
+# Value contract for the harness-sandbox chart (frozen keys; templates land in Stage 3B/4B).
+# Secrets are always referenced via existingSecret; this file never contains secret values.
+
+global:
+  imageRegistry: ""
+  imagePullSecrets: []
+
+image:
+  repository: harness-sandbox/runtime
+  tag: ""            # defaults to .Chart.AppVersion
+  pullPolicy: IfNotPresent
+
+control:
+  enabled: true
+  replicas: 2
+  image:
+    repository: harness-sandbox/harness-control
+    tag: ""
+  service:
+    port: 8080
+  auth:
+    kind: builtin    # builtin | oidc | jwt-jwks | introspect
+    jwksUrl: ""
+    oidcIssuer: ""
+    introspectUrl: ""
+    tenantClaim: tenant_id
+    userClaim: sub
+    existingSecret: ""   # API keys / signing keys
+  persist:
+    kind: memory     # memory | postgres+redis
+    existingSecret: ""   # keys: postgres-dsn, redis-url
+  signal:
+    backend: embedded-ws # embedded-ws | centrifugo
+    centrifugoUrl: ""
+  ice:
+    turnUrls: []
+    credentialTtl: 1h
+    relayMultiaddrs: []
+    existingSecret: ""   # key: turn-shared-secret
+  compat:
+    prefixes: []     # e.g. ["/client"] to serve the legacy wire prefix
+  wake:
+    holdTtl: 30s
+    retryAfter: 1500ms
+  webhooks: []       # - { url: "", existingSecret: "", events: ["node.online"] }
+  resources: {}
+
+supervisor:
+  enabled: true
+  replicas: 1        # baseline; KEDA scales this Deployment
+  securityProfile: L1   # L1 | L0  (see README)
+  slotsMax: 8
+  defaultMode: cloud_host
+  networkDefault: shared   # shared | isolated (pasta)
+  allowLandlockFallback: false
+  apiAuth: bearer    # mtls | bearer
+  existingSecret: ""   # key: supervisor-api-key (bearer) or tls bundle (mtls)
+  defaultLimits:
+    memoryMiB: 1536
+    cpuMilli: 1000
+    pids: 512
+    tmpMiB: 256
+    heapMiB: 768
+  overlay:
+    enabled: false
+    image: ""        # OCI image or volume that provides /opt/harness/overlay (read-only)
+  podPidsLimitHint: 4096
+  resources: {}
+  nodeSelector: {}
+  tolerations: []
+
+agentSandbox:
+  enabled: false
+
+storage:
+  enabled: true
+  storageClassName: ""
+  accessMode: ReadWriteMany
+  size: 100Gi
+  existingClaim: ""
+
+keda:
+  enabled: true
+  minReplicaCount: 1
+  maxReplicaCount: 20
+  minWarmSlots: 2
+  targetUtilization: 0.75
+  scaleDownStabilizationSeconds: 600
+
+podDeletionCost:
+  enabled: true
+
+relay:
+  enabled: false
+  image:
+    repository: harness-sandbox/devicenet-relay
+    tag: ""
+
+coturn:
+  enabled: false
+  image:
+    repository: coturn/coturn
+    tag: ""
+  hostNetwork: true

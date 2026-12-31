@@ -1,0 +1,137 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://harness-sandbox.dev/schemas/overlay-manifest/v1.json",
+  "title": "harness-sandbox overlay manifest",
+  "description": "Contract of /opt/harness/overlay/overlay-manifest.json (docs/architecture/08 §3.3). Frozen; additive changes only within formatVersion 1.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "formatVersion", "name", "version", "engines", "platform", "patches", "files"],
+  "properties": {
+    "format": { "const": "harness-overlay" },
+    "formatVersion": { "const": 1 },
+    "name": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$" },
+    "version": {
+      "type": "string",
+      "description": "<semver>+<git short sha>",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?(\\+[0-9A-Za-z.-]+)?$"
+    },
+    "order": {
+      "type": "integer",
+      "minimum": 0,
+      "default": 100,
+      "description": "Stacking order when multiple overlay layers are mounted (ascending)."
+    },
+    "engines": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["dsh", "node", "harness"],
+      "properties": {
+        "dsh": { "type": "string", "description": "semver range, e.g. >=0.2.2-rc.5 <0.3.0" },
+        "node": { "type": "string" },
+        "harness": { "type": "string" },
+        "harness-mesh": { "type": "string" }
+      }
+    },
+    "platform": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["os", "arch"],
+      "properties": {
+        "os": { "const": "linux" },
+        "arch": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "enum": ["x64", "arm64"] }
+        },
+        "libc": { "enum": ["glibc", "musl"], "default": "glibc" }
+      }
+    },
+    "patches": {
+      "type": "array",
+      "description": "cordis patch files applied after /opt/harness/base/cordis.base.yml, in order.",
+      "items": { "$ref": "#/$defs/relPath" }
+    },
+    "modes": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "cloud_host": { "$ref": "#/$defs/relPath" },
+        "autonomous_agent": { "$ref": "#/$defs/relPath" },
+        "standalone_pair": { "$ref": "#/$defs/relPath" }
+      }
+    },
+    "plugins": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "version", "kind", "sha256"],
+        "properties": {
+          "name": { "type": "string" },
+          "version": { "type": "string" },
+          "kind": { "enum": ["host", "client", "both"] },
+          "sha256": { "$ref": "#/$defs/sha256" },
+          "enabledIn": { "$ref": "#/$defs/modeList" }
+        }
+      }
+    },
+    "pluginPacks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["file", "sha256"],
+        "properties": {
+          "file": { "$ref": "#/$defs/relPath" },
+          "sha256": { "$ref": "#/$defs/sha256" },
+          "enabledIn": { "$ref": "#/$defs/modeList" }
+        }
+      }
+    },
+    "secrets": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "fd3": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "enum": ["gatekeeperToken", "supervisorToken", "internalToken"] }
+        }
+      }
+    },
+    "requires": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "sandboxRunner": { "enum": ["bwrap", "any"], "default": "bwrap" },
+        "uds": { "type": "boolean", "default": true },
+        "netns": { "enum": ["shared", "isolated", "any"], "default": "any" }
+      }
+    },
+    "files": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["algorithm", "index"],
+      "properties": {
+        "algorithm": { "const": "sha256" },
+        "index": { "$ref": "#/$defs/relPath" },
+        "bundleSha256": { "$ref": "#/$defs/sha256" }
+      }
+    },
+    "sourceDateEpoch": { "type": "integer", "minimum": 0 }
+  },
+  "$defs": {
+    "relPath": {
+      "type": "string",
+      "description": "Path relative to the overlay root; no absolute paths, no '..' segments.",
+      "pattern": "^(?!/)(?!.*(^|/)\\.\\.(/|$))[A-Za-z0-9._@+/-]+$"
+    },
+    "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "modeList": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "enum": ["*", "cloud_host", "autonomous_agent", "standalone_pair"] }
+    }
+  }
+}
