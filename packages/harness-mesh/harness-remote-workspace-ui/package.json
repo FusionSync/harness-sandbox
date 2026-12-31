@@ -1,0 +1,29 @@
+{
+  "name": "harness-remote-workspace-ui",
+  "version": "0.1.0",
+  "type": "module",
+  "license": "Apache-2.0",
+  "description": "Pure native DOM remote workspace sidebar decorator (32px single-line rows, remote folder SVG, compact device pill) and bilingual remote folder picker modal.",
+  "main": "lib/index.js",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./lib/index.js"
+    },
+    "./client": {
+      "types": "./src/client/index.ts",
+      "default": "./lib/client.js"
+    }
+  },
+  "dependencies": {
+    "harness-shared": "workspace:*"
+  },
+  "dsh": {
+    "client": {
+      "platform": "web",
+      "inject": [
+        "harness-shared"
+      ]
+    }
+  }
+}

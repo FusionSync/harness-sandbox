@@ -1,0 +1,29 @@
+{
+  "name": "harness-devicenet-panel",
+  "version": "0.1.0",
+  "type": "module",
+  "license": "Apache-2.0",
+  "description": "Pure native DOM Devices / Mesh management panel (zero Vue/Element/React) using DSH native slots and CSS design variables.",
+  "main": "lib/index.js",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./lib/index.js"
+    },
+    "./client": {
+      "types": "./src/client/index.ts",
+      "default": "./lib/client.js"
+    }
+  },
+  "dependencies": {
+    "harness-shared": "workspace:*"
+  },
+  "dsh": {
+    "client": {
+      "platform": "web",
+      "inject": [
+        "harness-shared"
+      ]
+    }
+  }
+}

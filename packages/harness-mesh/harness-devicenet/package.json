@@ -1,0 +1,34 @@
+{
+  "name": "harness-devicenet",
+  "version": "0.1.0",
+  "type": "module",
+  "license": "Apache-2.0",
+  "description": "Open-source DeviceNet host runtime, built-in meshReporter (register/heartbeat/409 re-register/close), embedded WS signaling client, and default HTTP ControlPlaneAdapter.",
+  "main": "lib/index.js",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./lib/index.js"
+    },
+    "./rpc": {
+      "types": "./src/shared/rpc.ts",
+      "default": "./lib/rpc.js"
+    }
+  },
+  "dependencies": {
+    "harness-shared": "workspace:*"
+  },
+  "peerDependencies": {
+    "devicenet": "^0.1.0-alpha.1"
+  },
+  "peerDependenciesMeta": {
+    "devicenet": {
+      "optional": true
+    }
+  },
+  "dsh": {
+    "host": {
+      "external": ["devicenet"]
+    }
+  }
+}

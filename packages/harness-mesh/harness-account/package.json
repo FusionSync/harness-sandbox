@@ -1,0 +1,29 @@
+{
+  "name": "harness-account",
+  "version": "0.1.0",
+  "type": "module",
+  "license": "Apache-2.0",
+  "description": "Default open-source MeshAccountProvider implementation supporting static config, headless credential injection, and harness-control device pairing.",
+  "main": "lib/index.js",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./lib/index.js"
+    },
+    "./client": {
+      "types": "./src/client.ts",
+      "default": "./lib/client.js"
+    }
+  },
+  "dependencies": {
+    "harness-shared": "workspace:*"
+  },
+  "dsh": {
+    "client": {
+      "platform": "web",
+      "inject": [
+        "harness-shared"
+      ]
+    }
+  }
+}

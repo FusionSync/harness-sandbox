@@ -1,0 +1,30 @@
+{
+  "name": "harness-remote-session",
+  "version": "0.1.0",
+  "type": "module",
+  "license": "Apache-2.0",
+  "description": "Cross-device remote workspace & session discovery, native v2 terminal/sidebar/events pass-through, and atomic disconnect eviction.",
+  "main": "lib/index.js",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./lib/index.js"
+    },
+    "./client": {
+      "types": "./src/client.ts",
+      "default": "./lib/client.js"
+    }
+  },
+  "dependencies": {
+    "harness-shared": "workspace:*",
+    "harness-devicenet": "workspace:*"
+  },
+  "dsh": {
+    "client": {
+      "platform": "web",
+      "inject": [
+        "harness-shared"
+      ]
+    }
+  }
+}
