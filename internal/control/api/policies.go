@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/harness-sandbox/harness-sandbox/internal/control/auth"
+	ctli18n "github.com/harness-sandbox/harness-sandbox/internal/control/i18n"
 	"github.com/harness-sandbox/harness-sandbox/internal/control/policy"
 	"github.com/harness-sandbox/harness-sandbox/internal/control/store"
 )
@@ -78,28 +79,8 @@ func (s *Server) handleUpsertPolicy(c *gin.Context) {
 
 	// Non-admin callers creating owner rules must own the specific target node or instance.
 	if !p.IsAdmin() {
-		if req.ResourceID == "*" || req.ResourceType == "*" {
-			writeErr(c, http.StatusForbidden, "forbidden", "only admin can create wildcard resource policies")
+		if !s.verifyOwnerPolicyResource(c, p, req.ResourceType, req.ResourceID) {
 			return
-		}
-		resUUID, err := uuid.Parse(req.ResourceID)
-		if err != nil {
-			writeErr(c, http.StatusBadRequest, "bad_request", "resourceId must be a valid UUID")
-			return
-		}
-		switch req.ResourceType {
-		case store.PolicyResourceNode:
-			nv, err := s.deps.Mesh.GetNode(c.Request.Context(), p, resUUID)
-			if err != nil || nv.OwnerID != p.UserID {
-				writeErr(c, http.StatusForbidden, "forbidden", "caller does not own target node")
-				return
-			}
-		case store.PolicyResourceInstance:
-			iv, err := s.deps.Instances.Get(c.Request.Context(), p, resUUID)
-			if err != nil || iv.OwnerID != p.UserID {
-				writeErr(c, http.StatusForbidden, "forbidden", "caller does not own target instance")
-				return
-			}
 		}
 	}
 
@@ -182,29 +163,29 @@ func (s *Server) verifyOwnerPolicyResource(c *gin.Context, p auth.Principal, res
 		return true
 	}
 	if resourceID == "*" || resourceType == "*" {
-		writeErr(c, http.StatusForbidden, "forbidden", "only admin can modify wildcard resource policies")
+		writeLocalizedErr(c, http.StatusForbidden, "forbidden", "err.policy_wildcard_admin_only", nil, "only admin can modify wildcard resource policies")
 		return false
 	}
 	resUUID, err := uuid.Parse(resourceID)
 	if err != nil {
-		writeErr(c, http.StatusBadRequest, "bad_request", "resourceId must be a valid UUID")
+		writeLocalizedErr(c, http.StatusBadRequest, "bad_request", "err.invalid_uuid", map[string]any{"Param": "resourceId"}, "resourceId must be a valid UUID")
 		return false
 	}
 	switch resourceType {
 	case store.PolicyResourceNode:
 		nv, err := s.deps.Mesh.GetNode(c.Request.Context(), p, resUUID)
 		if err != nil || nv.OwnerID != p.UserID {
-			writeErr(c, http.StatusForbidden, "forbidden", "caller does not own target node")
+			writeLocalizedErr(c, http.StatusForbidden, "forbidden", "err.policy_owner_node_required", nil, "caller does not own target node")
 			return false
 		}
 	case store.PolicyResourceInstance:
 		iv, err := s.deps.Instances.Get(c.Request.Context(), p, resUUID)
 		if err != nil || iv.OwnerID != p.UserID {
-			writeErr(c, http.StatusForbidden, "forbidden", "caller does not own target instance")
+			writeLocalizedErr(c, http.StatusForbidden, "forbidden", "err.policy_owner_instance_required", nil, "caller does not own target instance")
 			return false
 		}
 	default:
-		writeErr(c, http.StatusForbidden, "forbidden", "unsupported resourceType for non-admin caller")
+		writeLocalizedErr(c, http.StatusForbidden, "forbidden", "err.forbidden", nil, "unsupported resourceType for non-admin caller")
 		return false
 	}
 	return true
@@ -234,12 +215,12 @@ func (s *Server) handleUpdatePolicy(c *gin.Context) {
 
 	callerMax := callerMaxPolicySource(p)
 	if store.PolicySourceWeight(callerMax) < store.PolicySourceWeight(existing.Source) {
-		writeErr(c, http.StatusForbidden, "forbidden", policy.ErrSourcePriorityError.Error())
+		writeLocalizedErr(c, http.StatusForbidden, "forbidden", "err.policy_source_priority", nil, policy.ErrSourcePriorityError.Error())
 		return
 	}
 	if !p.IsAdmin() {
 		if existing.CreatedBy == nil || *existing.CreatedBy != p.UserID {
-			writeErr(c, http.StatusForbidden, "forbidden", "cannot modify another user's policy rule")
+			writeLocalizedErr(c, http.StatusForbidden, "forbidden", "err.policy_cannot_modify_other", nil, "cannot modify another user's policy rule")
 			return
 		}
 		targetResType := existing.ResourceType
@@ -291,11 +272,11 @@ func (s *Server) handleDeletePolicy(c *gin.Context) {
 			return
 		}
 		if store.PolicySourceWeight(callerMaxPolicySource(p)) < store.PolicySourceWeight(existing.Source) {
-			writeErr(c, http.StatusForbidden, "forbidden", policy.ErrSourcePriorityError.Error())
+			writeLocalizedErr(c, http.StatusForbidden, "forbidden", "err.policy_source_priority", nil, policy.ErrSourcePriorityError.Error())
 			return
 		}
 		if existing.CreatedBy == nil || *existing.CreatedBy != p.UserID {
-			writeErr(c, http.StatusForbidden, "forbidden", "cannot delete another user's policy rule")
+			writeLocalizedErr(c, http.StatusForbidden, "forbidden", "err.policy_cannot_delete_other", nil, "cannot delete another user's policy rule")
 			return
 		}
 	}
@@ -307,8 +288,23 @@ func (s *Server) handleDeletePolicy(c *gin.Context) {
 }
 
 func (s *Server) handleListCapabilities(c *gin.Context) {
+	loc := ctli18n.FromContext(c)
+	domains := s.deps.Policy.Registry().List()
+	localized := make([]policy.DomainCapabilities, 0, len(domains))
+	for _, dc := range domains {
+		caps := make([]policy.CapabilityDefinition, 0, len(dc.Capabilities))
+		for _, capDef := range dc.Capabilities {
+			label, desc := loc.LocalizeCapability(dc.Domain, capDef.Action, capDef.Label, capDef.Description)
+			capDef.Label = label
+			capDef.Description = desc
+			caps = append(caps, capDef)
+		}
+		dc.Description = loc.LocalizeDomainDescription(dc.Domain, dc.Description)
+		dc.Capabilities = caps
+		localized = append(localized, dc)
+	}
 	c.JSON(http.StatusOK, gin.H{
-		"domains": s.deps.Policy.Registry().List(),
+		"domains": localized,
 	})
 }
 

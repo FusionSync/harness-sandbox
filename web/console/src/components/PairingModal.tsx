@@ -13,6 +13,7 @@ import {
   Tooltip,
 } from '@mantine/core';
 import { AlertCircle, Check, Copy, RefreshCw } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
 import { api } from '../api';
 import type { PairingCodeResponse } from '../types';
 import { formatDateTime, getErrorMessage } from '../utils/format';
@@ -23,6 +24,7 @@ interface PairingModalProps {
 }
 
 export function PairingModal({ opened, onClose }: PairingModalProps) {
+  const { t } = useTranslation();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pairing, setPairing] = useState<PairingCodeResponse | null>(null);
@@ -50,10 +52,10 @@ export function PairingModal({ opened, onClose }: PairingModalProps) {
   }, [opened, generateCode]);
 
   return (
-    <Modal opened={opened} onClose={onClose} title="Generate Pairing Code" size="sm">
+    <Modal opened={opened} onClose={onClose} title={t('pairing.title')} size="sm">
       <Stack gap="md">
         <Text size="xs" c="#475569">
-          Use this single-use code on a DeviceNet client to exchange for a signed node token.
+          {t('pairing.description')}
         </Text>
 
         {error && (
@@ -82,7 +84,7 @@ export function PairingModal({ opened, onClose }: PairingModalProps) {
               </Code>
               <CopyButton value={pairing.code}>
                 {({ copied, copy }) => (
-                  <Tooltip label={copied ? 'Copied' : 'Copy pairing code'}>
+                  <Tooltip label={copied ? t('common.copied') : t('pairing.copyTooltip')}>
                     <ActionIcon variant="default" size="md" onClick={copy}>
                       {copied ? <Check size={14} /> : <Copy size={14} />}
                     </ActionIcon>
@@ -91,7 +93,7 @@ export function PairingModal({ opened, onClose }: PairingModalProps) {
               </CopyButton>
             </Group>
             <Text size="xs" c="#64748b" mt="xs">
-              Expires at {formatDateTime(pairing.expiresAt)}
+              {t('pairing.expiresAt', { time: formatDateTime(pairing.expiresAt) })}
             </Text>
           </Paper>
         )}
@@ -103,9 +105,9 @@ export function PairingModal({ opened, onClose }: PairingModalProps) {
             loading={loading}
             onClick={() => void generateCode()}
           >
-            Generate New Code
+            {t('pairing.generateNew')}
           </Button>
-          <Button onClick={onClose}>Done</Button>
+          <Button onClick={onClose}>{t('common.done')}</Button>
         </Group>
       </Stack>
     </Modal>

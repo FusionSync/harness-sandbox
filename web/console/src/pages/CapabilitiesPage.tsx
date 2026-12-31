@@ -18,17 +18,20 @@ import {
 } from '@mantine/core';
 import { notifications } from '@mantine/notifications';
 import { AlertCircle, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
 import { api } from '../api';
 import type { CapabilityDefinition, DomainCapabilities } from '../types';
 import { getErrorMessage } from '../utils/format';
 
 interface NewCapRow {
   action: string;
+  label: string;
   description: string;
   conditionsText: string;
 }
 
 export function CapabilitiesPage() {
+  const { t, i18n } = useTranslation();
   const [loading, setLoading] = useState(true);
   const [capabilities, setCapabilities] = useState<DomainCapabilities[]>([]);
 
@@ -36,7 +39,7 @@ export function CapabilitiesPage() {
   const [newDomain, setNewDomain] = useState('');
   const [newDomainDesc, setNewDomainDesc] = useState('');
   const [newCapRows, setNewCapRows] = useState<NewCapRow[]>([
-    { action: '', description: '', conditionsText: '' },
+    { action: '', label: '', description: '', conditionsText: '' },
   ]);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -48,14 +51,14 @@ export function CapabilitiesPage() {
       setCapabilities(list);
     } catch (err) {
       notifications.show({
-        title: 'Failed to load capabilities',
+        title: t('capabilities.toastLoadFailed'),
         message: getErrorMessage(err),
         color: 'red',
       });
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [i18n.language, t]);
 
   useEffect(() => {
     void loadCapabilities();
@@ -64,7 +67,7 @@ export function CapabilitiesPage() {
   const openRegisterModal = () => {
     setNewDomain('');
     setNewDomainDesc('');
-    setNewCapRows([{ action: '', description: '', conditionsText: '' }]);
+    setNewCapRows([{ action: '', label: '', description: '', conditionsText: '' }]);
     setError(null);
     setRegisterOpen(true);
   };
@@ -74,7 +77,7 @@ export function CapabilitiesPage() {
     setError(null);
     const domain = newDomain.trim();
     if (!domain) {
-      setError('Domain name is required.');
+      setError(t('capabilities.validationDomain'));
       return;
     }
     const defs: CapabilityDefinition[] = newCapRows
@@ -86,12 +89,13 @@ export function CapabilitiesPage() {
           .filter(Boolean);
         return {
           action: r.action.trim(),
+          label: r.label.trim() || undefined,
           description: r.description.trim() || undefined,
           conditions: conds.length > 0 ? conds : undefined,
         };
       });
     if (defs.length === 0) {
-      setError('Add at least one capability action.');
+      setError(t('capabilities.validationAction'));
       return;
     }
 
@@ -104,8 +108,8 @@ export function CapabilitiesPage() {
       });
       setRegisterOpen(false);
       notifications.show({
-        title: 'Capabilities registered',
-        message: `Registered ${defs.length} ${defs.length === 1 ? 'action' : 'actions'} under "${domain}".`,
+        title: t('capabilities.toastRegistered'),
+        message: t('capabilities.toastRegisteredMsg', { count: defs.length, domain }),
         color: 'teal',
       });
       await loadCapabilities();
@@ -120,7 +124,7 @@ export function CapabilitiesPage() {
     <Stack gap="md">
       <Group justify="space-between" align="center">
         <Title order={3} c="#0f172a">
-          Capabilities
+          {t('capabilities.title')}
         </Title>
         <Group gap="xs">
           <Button
@@ -129,17 +133,16 @@ export function CapabilitiesPage() {
             loading={loading}
             onClick={() => void loadCapabilities()}
           >
-            Refresh
+            {t('common.refresh')}
           </Button>
           <Button leftSection={<Plus size={13} />} onClick={openRegisterModal}>
-            + Register Domain
+            {t('capabilities.registerDomain')}
           </Button>
         </Group>
       </Group>
 
       <Text size="xs" c="#64748b">
-        {capabilities.length} registered permission{' '}
-        {capabilities.length === 1 ? 'domain' : 'domains'}
+        {t('capabilities.count', { count: capabilities.length })}
       </Text>
 
       {loading && capabilities.length === 0 ? (
@@ -149,7 +152,7 @@ export function CapabilitiesPage() {
       ) : capabilities.length === 0 ? (
         <Paper withBorder p="xl" radius="sm" ta="center" style={{ borderColor: '#e2e8f0' }}>
           <Text size="sm" c="#64748b">
-            No policy capability domains registered.
+            {t('capabilities.empty')}
           </Text>
         </Paper>
       ) : (
@@ -179,7 +182,7 @@ export function CapabilitiesPage() {
                   )}
                 </Group>
                 <Badge size="xs" variant="outline" color="gray">
-                  {dom.capabilities.length} actions
+                  {t('capabilities.actionsCount', { count: dom.capabilities.length })}
                 </Badge>
               </Group>
 
@@ -187,9 +190,10 @@ export function CapabilitiesPage() {
                 <Table highlightOnHover={false}>
                   <Table.Thead>
                     <Table.Tr>
-                      <Table.Th w={260}>Action</Table.Th>
-                      <Table.Th>Description</Table.Th>
-                      <Table.Th w={240}>Supported Conditions</Table.Th>
+                      <Table.Th w={230}>{t('capabilities.colAction')}</Table.Th>
+                      <Table.Th w={180}>{t('capabilities.colLabel')}</Table.Th>
+                      <Table.Th>{t('capabilities.colDescription')}</Table.Th>
+                      <Table.Th w={220}>{t('capabilities.colConditions')}</Table.Th>
                     </Table.Tr>
                   </Table.Thead>
                   <Table.Tbody>
@@ -197,6 +201,11 @@ export function CapabilitiesPage() {
                       <Table.Tr key={cap.action}>
                         <Table.Td>
                           <Code fz="xs">{cap.action}</Code>
+                        </Table.Td>
+                        <Table.Td>
+                          <Text size="xs" fw={500} c="#0f172a">
+                            {cap.label || cap.action}
+                          </Text>
                         </Table.Td>
                         <Table.Td>
                           <Text size="xs" c="#334155">
@@ -231,7 +240,7 @@ export function CapabilitiesPage() {
       <Modal
         opened={registerOpen}
         onClose={() => setRegisterOpen(false)}
-        title="Register or Extend Domain Capabilities"
+        title={t('capabilities.modalTitle')}
         size="lg"
       >
         <form onSubmit={handleRegister}>
@@ -244,15 +253,15 @@ export function CapabilitiesPage() {
 
             <Group grow>
               <TextInput
-                label="Domain"
-                placeholder="e.g. notebook"
+                label={t('capabilities.fieldDomain')}
+                placeholder={t('capabilities.fieldDomainPlaceholder')}
                 required
                 value={newDomain}
                 onChange={(e) => setNewDomain(e.currentTarget.value)}
               />
               <TextInput
-                label="Description"
-                placeholder="Optional summary"
+                label={t('capabilities.fieldDescription')}
+                placeholder={t('capabilities.fieldDescriptionPlaceholder')}
                 value={newDomainDesc}
                 onChange={(e) => setNewDomainDesc(e.currentTarget.value)}
               />
@@ -262,8 +271,8 @@ export function CapabilitiesPage() {
               <Group key={idx} gap="xs" align="flex-end" wrap="nowrap">
                 <TextInput
                   size="xs"
-                  label={idx === 0 ? 'Action' : undefined}
-                  placeholder="kernel:execute"
+                  label={idx === 0 ? t('capabilities.fieldAction') : undefined}
+                  placeholder={t('capabilities.fieldActionPlaceholder')}
                   value={row.action}
                   onChange={(e) =>
                     setNewCapRows((prev) =>
@@ -274,8 +283,20 @@ export function CapabilitiesPage() {
                 />
                 <TextInput
                   size="xs"
-                  label={idx === 0 ? 'Description' : undefined}
-                  placeholder="Action description"
+                  label={idx === 0 ? t('capabilities.fieldLabel') : undefined}
+                  placeholder={t('capabilities.fieldLabelPlaceholder')}
+                  value={row.label}
+                  onChange={(e) =>
+                    setNewCapRows((prev) =>
+                      prev.map((r, i) => (i === idx ? { ...r, label: e.currentTarget.value } : r)),
+                    )
+                  }
+                  w={130}
+                />
+                <TextInput
+                  size="xs"
+                  label={idx === 0 ? t('capabilities.fieldActionDesc') : undefined}
+                  placeholder={t('capabilities.fieldActionDescPlaceholder')}
                   value={row.description}
                   onChange={(e) =>
                     setNewCapRows((prev) =>
@@ -288,8 +309,8 @@ export function CapabilitiesPage() {
                 />
                 <TextInput
                   size="xs"
-                  label={idx === 0 ? 'Conditions (csv)' : undefined}
-                  placeholder="paths, readonly"
+                  label={idx === 0 ? t('capabilities.fieldConditions') : undefined}
+                  placeholder={t('capabilities.fieldConditionsPlaceholder')}
                   value={row.conditionsText}
                   onChange={(e) =>
                     setNewCapRows((prev) =>
@@ -298,7 +319,7 @@ export function CapabilitiesPage() {
                       ),
                     )
                   }
-                  w={150}
+                  w={140}
                 />
                 {newCapRows.length > 1 && (
                   <ActionIcon
@@ -322,18 +343,18 @@ export function CapabilitiesPage() {
                 onClick={() =>
                   setNewCapRows((prev) => [
                     ...prev,
-                    { action: '', description: '', conditionsText: '' },
+                    { action: '', label: '', description: '', conditionsText: '' },
                   ])
                 }
               >
-                Add Action Row
+                {t('capabilities.addActionRow')}
               </Button>
               <Group gap="xs">
                 <Button variant="default" onClick={() => setRegisterOpen(false)}>
-                  Cancel
+                  {t('common.cancel')}
                 </Button>
                 <Button type="submit" loading={submitting}>
-                  Register Capabilities
+                  {t('capabilities.submitRegister')}
                 </Button>
               </Group>
             </Group>

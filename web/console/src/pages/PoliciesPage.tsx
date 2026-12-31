@@ -17,6 +17,7 @@ import {
 import { modals } from '@mantine/modals';
 import { notifications } from '@mantine/notifications';
 import { Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
 import { api } from '../api';
 import { useAuth } from '../auth';
 import { PolicyRuleModal } from '../components/PolicyRuleModal';
@@ -29,17 +30,6 @@ import type {
   UserView,
 } from '../types';
 import { formatDateTime, getErrorMessage, shortId } from '../utils/format';
-
-function sourceBadge(source: PolicySource): { label: string; color: string } {
-  switch (source) {
-    case 'admin':
-      return { label: 'admin 100', color: 'dark' };
-    case 'external':
-      return { label: 'external 50', color: 'blue' };
-    default:
-      return { label: 'owner 10', color: 'gray' };
-  }
-}
 
 function summarizeConditions(rule: PolicyRuleView): string {
   const parts: string[] = [];
@@ -66,6 +56,7 @@ function summarizeConditions(rule: PolicyRuleView): string {
 }
 
 export function PoliciesPage() {
+  const { t, i18n } = useTranslation();
   const { user } = useAuth();
   const isAdmin = user?.platformRole === 'admin';
 
@@ -101,14 +92,14 @@ export function PoliciesPage() {
       setInstances(instRes);
     } catch (err) {
       notifications.show({
-        title: 'Failed to load policy rules',
+        title: t('policies.toastLoadFailed'),
         message: getErrorMessage(err),
         color: 'red',
       });
     } finally {
       setLoading(false);
     }
-  }, [domainFilter, sourceFilter, isAdmin]);
+  }, [domainFilter, sourceFilter, isAdmin, i18n.language, t]);
 
   useEffect(() => {
     void loadData();
@@ -125,6 +116,17 @@ export function PoliciesPage() {
     for (const n of nodes) map.set(n.id, n.displayName || n.deviceNetId);
     return map;
   }, [nodes]);
+
+  const sourceBadge = (source: PolicySource): { label: string; color: string } => {
+    switch (source) {
+      case 'admin':
+        return { label: t('policies.sourceAdminBadge'), color: 'dark' };
+      case 'external':
+        return { label: t('policies.sourceExternalBadge'), color: 'blue' };
+      default:
+        return { label: t('policies.sourceOwnerBadge'), color: 'gray' };
+    }
+  };
 
   const formatSubject = (rule: PolicyRuleView): string => {
     if (rule.subjectType === 'any' || rule.subjectId === '*') return 'any:*';
@@ -145,13 +147,13 @@ export function PoliciesPage() {
     if (rule.source !== 'owner') {
       return {
         allowed: false,
-        reason: `Protected by higher source priority (${rule.source}). Only an admin can modify this rule.`,
+        reason: t('policies.protectedByPriority', { source: rule.source }),
       };
     }
     if (rule.createdBy && user && rule.createdBy !== user.id) {
       return {
         allowed: false,
-        reason: 'You can only modify policy rules that you created.',
+        reason: t('policies.onlyOwnRules'),
       };
     }
     return { allowed: true };
@@ -169,30 +171,30 @@ export function PoliciesPage() {
 
   const confirmDeleteRule = (rule: PolicyRuleView) => {
     modals.openConfirmModal({
-      title: 'Delete Policy Rule',
+      title: t('policies.deleteConfirmTitle'),
       children: (
         <Text size="sm" c="#334155">
-          Delete <Code>{rule.effect.toUpperCase()}</Code> rule on{' '}
-          <Code>
-            {rule.domain}:{rule.action}
-          </Code>
-          ?
+          {t('policies.deleteConfirmBody', {
+            effect: rule.effect.toUpperCase(),
+            domain: rule.domain,
+            action: rule.action,
+          })}
         </Text>
       ),
-      labels: { confirm: 'Delete Rule', cancel: 'Cancel' },
+      labels: { confirm: t('policies.deleteConfirmButton'), cancel: t('common.cancel') },
       confirmProps: { color: 'red' },
       onConfirm: async () => {
         try {
           await api.deletePolicy(rule.id);
           notifications.show({
-            title: 'Policy rule deleted',
-            message: `Removed ${rule.domain}:${rule.action}.`,
+            title: t('policies.toastDeleted'),
+            message: t('policies.toastDeletedMsg', { domain: rule.domain, action: rule.action }),
             color: 'teal',
           });
           await loadData();
         } catch (err) {
           notifications.show({
-            title: 'Delete failed',
+            title: t('policies.toastDeleteFailed'),
             message: getErrorMessage(err),
             color: 'red',
           });
@@ -203,18 +205,18 @@ export function PoliciesPage() {
 
   const domainFilterOptions = useMemo(
     () => [
-      { value: 'all', label: 'All domains' },
+      { value: 'all', label: t('policies.allDomains') },
       ...capabilities.map((d) => ({ value: d.domain, label: d.domain })),
-      { value: '*', label: '* (wildcard)' },
+      { value: '*', label: t('policies.wildcardDomain') },
     ],
-    [capabilities],
+    [capabilities, t],
   );
 
   return (
     <Stack gap="md">
       <Group justify="space-between" align="center">
         <Title order={3} c="#0f172a">
-          Policy Rules
+          {t('policies.title')}
         </Title>
         <Group gap="xs">
           <Button
@@ -223,10 +225,10 @@ export function PoliciesPage() {
             loading={loading}
             onClick={() => void loadData()}
           >
-            Refresh
+            {t('common.refresh')}
           </Button>
           <Button leftSection={<Plus size={13} />} onClick={openCreateModal}>
-            + Add Rule
+            {t('policies.addRule')}
           </Button>
         </Group>
       </Group>
@@ -245,14 +247,14 @@ export function PoliciesPage() {
           value={sourceFilter}
           onChange={(v) => v && setSourceFilter(v)}
           data={[
-            { value: 'all', label: 'All sources' },
-            { value: 'admin', label: 'admin (100)' },
-            { value: 'external', label: 'external (50)' },
-            { value: 'owner', label: 'owner (10)' },
+            { value: 'all', label: t('policies.allSources') },
+            { value: 'admin', label: t('policies.sourceAdmin') },
+            { value: 'external', label: t('policies.sourceExternal') },
+            { value: 'owner', label: t('policies.sourceOwner') },
           ]}
         />
         <Text size="xs" c="#64748b">
-          {policies.length} {policies.length === 1 ? 'rule' : 'rules'}
+          {t('policies.count', { count: policies.length })}
         </Text>
       </Group>
 
@@ -264,23 +266,22 @@ export function PoliciesPage() {
         ) : policies.length === 0 ? (
           <Box py="xl" px="md" ta="center">
             <Text size="sm" c="#64748b">
-              No policy rules found. Resource owners are allowed by default; non-owners require an
-              explicit ALLOW rule.
+              {t('policies.empty')}
             </Text>
           </Box>
         ) : (
           <Table>
             <Table.Thead>
               <Table.Tr>
-                <Table.Th>Source</Table.Th>
-                <Table.Th>Domain</Table.Th>
-                <Table.Th>Subject</Table.Th>
-                <Table.Th>Resource</Table.Th>
-                <Table.Th>Action</Table.Th>
-                <Table.Th>Effect</Table.Th>
-                <Table.Th>Conditions</Table.Th>
-                <Table.Th>Expires</Table.Th>
-                <Table.Th w={84}>Actions</Table.Th>
+                <Table.Th>{t('policies.colSource')}</Table.Th>
+                <Table.Th>{t('policies.colDomain')}</Table.Th>
+                <Table.Th>{t('policies.colSubject')}</Table.Th>
+                <Table.Th>{t('policies.colResource')}</Table.Th>
+                <Table.Th>{t('policies.colAction')}</Table.Th>
+                <Table.Th>{t('policies.colEffect')}</Table.Th>
+                <Table.Th>{t('policies.colConditions')}</Table.Th>
+                <Table.Th>{t('policies.colExpires')}</Table.Th>
+                <Table.Th w={84}>{t('common.actions')}</Table.Th>
               </Table.Tr>
             </Table.Thead>
             <Table.Tbody>
@@ -326,12 +327,12 @@ export function PoliciesPage() {
                     </Table.Td>
                     <Table.Td>
                       <Text size="xs" c="#64748b">
-                        {rule.expiresAt ? formatDateTime(rule.expiresAt) : 'Never'}
+                        {rule.expiresAt ? formatDateTime(rule.expiresAt) : t('common.never')}
                       </Text>
                     </Table.Td>
                     <Table.Td>
                       <Group gap={4} wrap="nowrap">
-                        <Tooltip label={perm.allowed ? 'Edit rule' : perm.reason}>
+                        <Tooltip label={perm.allowed ? t('policies.editTooltip') : perm.reason}>
                           <span>
                             <ActionIcon
                               variant="subtle"
@@ -344,7 +345,7 @@ export function PoliciesPage() {
                             </ActionIcon>
                           </span>
                         </Tooltip>
-                        <Tooltip label={perm.allowed ? 'Delete rule' : perm.reason}>
+                        <Tooltip label={perm.allowed ? t('policies.deleteTooltip') : perm.reason}>
                           <span>
                             <ActionIcon
                               variant="subtle"

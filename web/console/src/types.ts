@@ -176,6 +176,7 @@ export interface PolicyRuleView {
 
 export interface CapabilityDefinition {
   action: string;
+  label?: string;
   description?: string;
   conditions?: string[];
 }

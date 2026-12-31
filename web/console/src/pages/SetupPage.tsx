@@ -15,11 +15,14 @@ import {
 import { useForm } from '@mantine/form';
 import { notifications } from '@mantine/notifications';
 import { AlertCircle } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
 import { api } from '../api';
 import { useAuth } from '../auth';
+import { LanguageToggle } from '../components/LanguageToggle';
 import { getErrorMessage } from '../utils/format';
 
 export function SetupPage() {
+  const { t } = useTranslation();
   const navigate = useNavigate();
   const { applyAuthResponse } = useAuth();
   const [submitting, setSubmitting] = useState(false);
@@ -33,9 +36,10 @@ export function SetupPage() {
       confirmPassword: '',
     },
     validate: {
-      username: (v) => (v.trim().length < 2 ? 'Username must be at least 2 characters.' : null),
-      password: (v) => (v.length < 6 ? 'Password must be at least 6 characters.' : null),
-      confirmPassword: (v, values) => (v !== values.password ? 'Passwords do not match.' : null),
+      username: (v) => (v.trim().length < 2 ? t('auth.validation.usernameMin') : null),
+      password: (v) => (v.length < 6 ? t('auth.validation.passwordMin') : null),
+      confirmPassword: (v, values) =>
+        v !== values.password ? t('auth.validation.passwordMismatch') : null,
     },
   });
 
@@ -50,8 +54,10 @@ export function SetupPage() {
       });
       applyAuthResponse(resp);
       notifications.show({
-        title: 'Admin account created',
-        message: `Signed in as ${resp.user.displayName || resp.user.username}.`,
+        title: t('auth.adminCreatedTitle'),
+        message: t('auth.adminCreatedMessage', {
+          name: resp.user.displayName || resp.user.username,
+        }),
         color: 'teal',
       });
       navigate('/nodes', { replace: true });
@@ -63,16 +69,19 @@ export function SetupPage() {
   });
 
   return (
-    <Center mih="100vh" bg="#f8fafc" p="md">
+    <Center mih="100vh" bg="#f8fafc" p="md" pos="relative">
+      <Box pos="absolute" top={16} right={16}>
+        <LanguageToggle />
+      </Box>
       <Box w="100%" maw={400}>
         <Paper withBorder p="xl" radius="md" bg="#ffffff" style={{ borderColor: '#e2e8f0' }}>
           <Stack gap="md">
             <div>
               <Title order={3} c="#0f172a">
-                Initial Setup
+                {t('auth.setupTitle')}
               </Title>
               <Text size="xs" c="#64748b" mt={4}>
-                Create the initial local administrator account for this control plane.
+                {t('auth.setupSubtitle')}
               </Text>
             </div>
 
@@ -85,33 +94,33 @@ export function SetupPage() {
             <form onSubmit={handleSubmit}>
               <Stack gap="sm">
                 <TextInput
-                  label="Username"
+                  label={t('auth.username')}
                   placeholder="admin"
                   required
                   autoComplete="username"
                   {...form.getInputProps('username')}
                 />
                 <TextInput
-                  label="Display Name"
-                  placeholder="Administrator"
+                  label={t('auth.displayName')}
+                  placeholder={t('auth.displayNamePlaceholder')}
                   {...form.getInputProps('displayName')}
                 />
                 <PasswordInput
-                  label="Password"
-                  placeholder="Minimum 6 characters"
+                  label={t('auth.password')}
+                  placeholder={t('auth.passwordMinPlaceholder')}
                   required
                   autoComplete="new-password"
                   {...form.getInputProps('password')}
                 />
                 <PasswordInput
-                  label="Confirm Password"
-                  placeholder="Re-enter password"
+                  label={t('auth.confirmPassword')}
+                  placeholder={t('auth.confirmPasswordPlaceholder')}
                   required
                   autoComplete="new-password"
                   {...form.getInputProps('confirmPassword')}
                 />
                 <Button type="submit" fullWidth size="sm" mt="xs" loading={submitting}>
-                  Create Admin Account
+                  {t('auth.createAdminButton')}
                 </Button>
               </Stack>
             </form>

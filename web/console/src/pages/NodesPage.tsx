@@ -36,6 +36,7 @@ import {
   ShieldCheck,
   Trash2,
 } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
 import { api } from '../api';
 import { useAuth } from '../auth';
 import { PairingModal } from '../components/PairingModal';
@@ -97,6 +98,7 @@ function phaseColor(phase: string): string {
 }
 
 export function NodesPage() {
+  const { t, i18n } = useTranslation();
   const { user } = useAuth();
   const isAdmin = user?.platformRole === 'admin';
 
@@ -139,14 +141,14 @@ export function NodesPage() {
       setUsers(usersRes);
     } catch (err) {
       notifications.show({
-        title: 'Failed to load nodes',
+        title: t('nodes.toastLoadFailed'),
         message: getErrorMessage(err),
         color: 'red',
       });
     } finally {
       setLoading(false);
     }
-  }, [statusFilter, isAdmin]);
+  }, [statusFilter, isAdmin, i18n.language, t]);
 
   useEffect(() => {
     void loadData();
@@ -197,7 +199,7 @@ export function NodesPage() {
   const formatOwner = useCallback(
     (ownerId: string) => {
       if (user && ownerId === user.id) {
-        return user.displayName || user.username || 'You';
+        return user.displayName || user.username || t('common.you');
       }
       const found = userMap.get(ownerId);
       if (found) {
@@ -205,7 +207,7 @@ export function NodesPage() {
       }
       return shortId(ownerId);
     },
-    [user, userMap],
+    [user, userMap, t],
   );
 
   const filteredNodes = useMemo(() => {
@@ -242,13 +244,13 @@ export function NodesPage() {
       const updated = await api.updateNode(selectedNode.id, { displayName: trimmed });
       setNodes((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
       notifications.show({
-        title: 'Node updated',
-        message: `Renamed to "${updated.displayName}".`,
+        title: t('nodes.toastUpdated'),
+        message: t('nodes.toastRenamed', { name: updated.displayName }),
         color: 'teal',
       });
     } catch (err) {
       notifications.show({
-        title: 'Rename failed',
+        title: t('nodes.toastRenameFailed'),
         message: getErrorMessage(err),
         color: 'red',
       });
@@ -264,8 +266,8 @@ export function NodesPage() {
       if (activePauseRule) {
         await api.deletePolicy(activePauseRule.id);
         notifications.show({
-          title: 'Remote access resumed',
-          message: `Removed remote access pause on ${selectedNode.displayName}.`,
+          title: t('nodes.toastResumed'),
+          message: t('nodes.toastResumedMsg', { name: selectedNode.displayName }),
           color: 'teal',
         });
       } else {
@@ -281,15 +283,15 @@ export function NodesPage() {
           extra: { reason: 'remote_access_paused' },
         });
         notifications.show({
-          title: 'Remote access paused',
-          message: `Incoming mesh:connect signals to ${selectedNode.displayName} are now denied.`,
+          title: t('nodes.toastPaused'),
+          message: t('nodes.toastPausedMsg', { name: selectedNode.displayName }),
           color: 'yellow',
         });
       }
       await Promise.all([loadDrawerPolicies(selectedNode.id), loadData()]);
     } catch (err) {
       notifications.show({
-        title: 'Action failed',
+        title: t('nodes.toastActionFailed'),
         message: getErrorMessage(err),
         color: 'red',
       });
@@ -316,14 +318,14 @@ export function NodesPage() {
       setBanOpen(false);
       setBanReason('');
       notifications.show({
-        title: 'Node banned',
-        message: `Admin deny rule applied to ${selectedNode.displayName}.`,
+        title: t('nodes.toastBanned'),
+        message: t('nodes.toastBannedMsg', { name: selectedNode.displayName }),
         color: 'red',
       });
       await Promise.all([loadDrawerPolicies(selectedNode.id), loadData()]);
     } catch (err) {
       notifications.show({
-        title: 'Ban failed',
+        title: t('nodes.toastBanFailed'),
         message: getErrorMessage(err),
         color: 'red',
       });
@@ -338,14 +340,14 @@ export function NodesPage() {
     try {
       await api.deletePolicy(activeBanRule.id);
       notifications.show({
-        title: 'Node unbanned',
-        message: `Removed admin ban on ${selectedNode.displayName}.`,
+        title: t('nodes.toastUnbanned'),
+        message: t('nodes.toastUnbannedMsg', { name: selectedNode.displayName }),
         color: 'teal',
       });
       await Promise.all([loadDrawerPolicies(selectedNode.id), loadData()]);
     } catch (err) {
       notifications.show({
-        title: 'Unban failed',
+        title: t('nodes.toastUnbanFailed'),
         message: getErrorMessage(err),
         color: 'red',
       });
@@ -357,28 +359,27 @@ export function NodesPage() {
   const confirmArchive = () => {
     if (!selectedNode) return;
     modals.openConfirmModal({
-      title: 'Archive Node',
+      title: t('nodes.archiveConfirmTitle'),
       children: (
         <Text size="sm" c="#334155">
-          Archive <Code>{selectedNode.displayName}</Code>? Archived nodes cannot re-register or
-          accept connections, while audit history is preserved.
+          {t('nodes.archiveConfirmBody', { name: selectedNode.displayName })}
         </Text>
       ),
-      labels: { confirm: 'Archive Node', cancel: 'Cancel' },
+      labels: { confirm: t('nodes.archiveConfirmButton'), cancel: t('common.cancel') },
       confirmProps: { color: 'red' },
       onConfirm: async () => {
         try {
           await api.archiveNode(selectedNode.id);
           notifications.show({
-            title: 'Node archived',
-            message: `${selectedNode.displayName} has been archived.`,
+            title: t('nodes.toastArchived'),
+            message: t('nodes.toastArchivedMsg', { name: selectedNode.displayName }),
             color: 'teal',
           });
           setSelectedNodeId(null);
           await loadData();
         } catch (err) {
           notifications.show({
-            title: 'Archive failed',
+            title: t('nodes.toastArchiveFailed'),
             message: getErrorMessage(err),
             color: 'red',
           });
@@ -392,14 +393,14 @@ export function NodesPage() {
     try {
       await api.deletePolicy(rule.id);
       notifications.show({
-        title: 'Policy rule deleted',
-        message: `Removed ${rule.domain}:${rule.action} rule.`,
+        title: t('policies.toastDeleted'),
+        message: t('policies.toastDeletedMsg', { domain: rule.domain, action: rule.action }),
         color: 'teal',
       });
       await Promise.all([loadDrawerPolicies(selectedNode.id), loadData()]);
     } catch (err) {
       notifications.show({
-        title: 'Delete failed',
+        title: t('policies.toastDeleteFailed'),
         message: getErrorMessage(err),
         color: 'red',
       });
@@ -414,7 +415,7 @@ export function NodesPage() {
     <Stack gap="md">
       <Group justify="space-between" align="center">
         <Title order={3} c="#0f172a">
-          {isAdmin ? 'Nodes' : 'My Nodes'}
+          {isAdmin ? t('nav.nodes') : t('nav.myNodes')}
         </Title>
         <Group gap="xs">
           <Button
@@ -423,17 +424,17 @@ export function NodesPage() {
             onClick={() => void loadData()}
             loading={loading}
           >
-            Refresh
+            {t('common.refresh')}
           </Button>
           <Button leftSection={<KeyRound size={13} />} onClick={() => setPairingOpen(true)}>
-            + Pairing Code
+            {t('nodes.addPairingCode')}
           </Button>
         </Group>
       </Group>
 
       <Group justify="space-between" align="center" wrap="wrap" gap="sm">
         <TextInput
-          placeholder="Search name, device_net_id, owner, capability..."
+          placeholder={t('nodes.searchPlaceholder')}
           leftSection={<Search size={14} />}
           size="xs"
           w={340}
@@ -445,8 +446,8 @@ export function NodesPage() {
           value={statusFilter}
           onChange={(v) => setStatusFilter(v as NodeStatus)}
           data={[
-            { label: 'Active', value: 'active' },
-            { label: 'Archived', value: 'archived' },
+            { label: t('nodes.filterActive'), value: 'active' },
+            { label: t('nodes.filterArchived'), value: 'archived' },
           ]}
         />
       </Group>
@@ -459,21 +460,19 @@ export function NodesPage() {
         ) : filteredNodes.length === 0 ? (
           <Box py="xl" px="md" ta="center">
             <Text size="sm" c="#64748b">
-              {statusFilter === 'active'
-                ? 'No active nodes found. Generate a pairing code to enroll a device.'
-                : 'No archived nodes found.'}
+              {statusFilter === 'active' ? t('nodes.emptyActive') : t('nodes.emptyArchived')}
             </Text>
           </Box>
         ) : (
           <Table>
             <Table.Thead>
               <Table.Tr>
-                <Table.Th>Name</Table.Th>
-                <Table.Th>Status</Table.Th>
-                <Table.Th>Owner</Table.Th>
-                <Table.Th>Capabilities</Table.Th>
-                <Table.Th>Linked Instance</Table.Th>
-                <Table.Th>device_net_id</Table.Th>
+                <Table.Th>{t('nodes.colName')}</Table.Th>
+                <Table.Th>{t('nodes.colStatus')}</Table.Th>
+                <Table.Th>{t('nodes.colOwner')}</Table.Th>
+                <Table.Th>{t('nodes.colCapabilities')}</Table.Th>
+                <Table.Th>{t('nodes.colLinkedInstance')}</Table.Th>
+                <Table.Th>{t('nodes.colDeviceNetId')}</Table.Th>
               </Table.Tr>
             </Table.Thead>
             <Table.Tbody>
@@ -495,12 +494,12 @@ export function NodesPage() {
                         </Text>
                         {banned && (
                           <Badge size="xs" color="red" variant="light">
-                            Banned
+                            {t('nodes.badgeBanned')}
                           </Badge>
                         )}
                         {paused && (
                           <Badge size="xs" color="yellow" variant="light">
-                            Paused
+                            {t('nodes.badgePaused')}
                           </Badge>
                         )}
                       </Group>
@@ -519,7 +518,11 @@ export function NodesPage() {
                           }}
                         />
                         <Text size="xs" c={online ? '#0f172a' : '#64748b'}>
-                          {node.status === 'archived' ? 'archived' : node.presence || 'offline'}
+                          {node.status === 'archived'
+                            ? t('nodes.statusArchived')
+                            : online
+                              ? t('nodes.statusOnline')
+                              : t('nodes.statusOffline')}
                         </Text>
                       </Group>
                     </Table.Td>
@@ -571,14 +574,25 @@ export function NodesPage() {
       <Drawer
         opened={Boolean(selectedNode)}
         onClose={() => setSelectedNodeId(null)}
-        title={selectedNode ? selectedNode.displayName || 'Node Details' : 'Node Details'}
+        title={
+          selectedNode
+            ? selectedNode.displayName || t('nodes.drawerDefaultTitle')
+            : t('nodes.drawerDefaultTitle')
+        }
         size="lg"
       >
         {selectedNode && (
           <Stack gap="md">
             {activeBanRule && (
-              <Alert color="red" variant="light" icon={<Ban size={16} />} title="Node Banned">
-                Reason: {extractReason(activeBanRule) || 'Admin policy deny (* on *)'}
+              <Alert
+                color="red"
+                variant="light"
+                icon={<Ban size={16} />}
+                title={t('nodes.bannedAlertTitle')}
+              >
+                {t('nodes.bannedAlertReason', {
+                  reason: extractReason(activeBanRule) || t('nodes.bannedAlertFallback'),
+                })}
               </Alert>
             )}
 
@@ -587,9 +601,9 @@ export function NodesPage() {
                 color="yellow"
                 variant="light"
                 icon={<PauseCircle size={16} />}
-                title="Remote Access Paused"
+                title={t('nodes.pausedAlertTitle')}
               >
-                Incoming <Code>mesh:connect</Code> access is currently paused by owner policy.
+                {t('nodes.pausedAlertDesc')}
               </Alert>
             )}
 
@@ -597,7 +611,7 @@ export function NodesPage() {
               <Paper withBorder p="sm" radius="sm" style={{ borderColor: '#e2e8f0' }}>
                 <Stack gap="xs">
                   <Text size="xs" fw={600} c="#475569" tt="uppercase">
-                    Display Name
+                    {t('nodes.displayNameSection')}
                   </Text>
                   <Group gap="xs" align="flex-end">
                     <TextInput
@@ -612,7 +626,7 @@ export function NodesPage() {
                       disabled={!editName.trim() || editName.trim() === selectedNode.displayName}
                       onClick={() => void handleSaveName()}
                     >
-                      Save Name
+                      {t('nodes.saveName')}
                     </Button>
                   </Group>
                 </Stack>
@@ -626,7 +640,7 @@ export function NodesPage() {
                   leftSection={<Share2 size={13} />}
                   onClick={() => setShareOpen(true)}
                 >
-                  Share Access
+                  {t('nodes.shareAccess')}
                 </Button>
                 <Button
                   variant="default"
@@ -636,7 +650,7 @@ export function NodesPage() {
                   }
                   onClick={() => void handleTogglePause()}
                 >
-                  {activePauseRule ? 'Resume Remote Access' : 'Pause Remote Access'}
+                  {activePauseRule ? t('nodes.resumeRemoteAccess') : t('nodes.pauseRemoteAccess')}
                 </Button>
                 {isAdmin &&
                   (activeBanRule ? (
@@ -647,7 +661,7 @@ export function NodesPage() {
                       leftSection={<ShieldCheck size={13} />}
                       onClick={() => void handleUnban()}
                     >
-                      Unban Node
+                      {t('nodes.unbanNode')}
                     </Button>
                   ) : (
                     <Button
@@ -656,7 +670,7 @@ export function NodesPage() {
                       leftSection={<Ban size={13} />}
                       onClick={() => setBanOpen(true)}
                     >
-                      Ban Node
+                      {t('nodes.banNode')}
                     </Button>
                   ))}
                 <Button
@@ -665,7 +679,7 @@ export function NodesPage() {
                   leftSection={<Archive size={13} />}
                   onClick={confirmArchive}
                 >
-                  Archive Node
+                  {t('nodes.archiveNode')}
                 </Button>
               </Group>
             )}
@@ -674,13 +688,13 @@ export function NodesPage() {
 
             <Stack gap={6}>
               <Text size="xs" fw={600} c="#475569" tt="uppercase">
-                Node Metadata
+                {t('nodes.metadataSection')}
               </Text>
               <Table withRowBorders={false} verticalSpacing={4} horizontalSpacing={0}>
                 <Table.Tbody>
                   <Table.Tr>
                     <Table.Td w={140} c="#64748b" fz="xs">
-                      Node ID
+                      {t('nodes.fieldNodeId')}
                     </Table.Td>
                     <Table.Td>
                       <Code fz="xs">{selectedNode.id}</Code>
@@ -688,7 +702,7 @@ export function NodesPage() {
                   </Table.Tr>
                   <Table.Tr>
                     <Table.Td c="#64748b" fz="xs">
-                      device_net_id
+                      {t('nodes.fieldDeviceNetId')}
                     </Table.Td>
                     <Table.Td>
                       <Code fz="xs">{selectedNode.deviceNetId}</Code>
@@ -696,7 +710,7 @@ export function NodesPage() {
                   </Table.Tr>
                   <Table.Tr>
                     <Table.Td c="#64748b" fz="xs">
-                      Status / Presence
+                      {t('nodes.fieldStatusPresence')}
                     </Table.Td>
                     <Table.Td>
                       <Group gap="xs">
@@ -705,29 +719,34 @@ export function NodesPage() {
                           color={selectedNode.status === 'active' ? 'teal' : 'gray'}
                           variant="light"
                         >
-                          {selectedNode.status}
+                          {selectedNode.status === 'active'
+                            ? t('nodes.statusActive')
+                            : t('nodes.statusArchived')}
                         </Badge>
                         <Badge
                           size="xs"
                           color={selectedNode.presence === 'online' ? 'teal' : 'gray'}
                           variant="outline"
                         >
-                          {selectedNode.presence || 'offline'}
+                          {selectedNode.presence === 'online'
+                            ? t('nodes.statusOnline')
+                            : t('nodes.statusOffline')}
                         </Badge>
                       </Group>
                     </Table.Td>
                   </Table.Tr>
                   <Table.Tr>
                     <Table.Td c="#64748b" fz="xs">
-                      Owner
+                      {t('nodes.fieldOwner')}
                     </Table.Td>
                     <Table.Td fz="xs">
-                      {formatOwner(selectedNode.ownerId)} (<Code fz="xs">{shortId(selectedNode.ownerId)}</Code>)
+                      {formatOwner(selectedNode.ownerId)} (
+                      <Code fz="xs">{shortId(selectedNode.ownerId)}</Code>)
                     </Table.Td>
                   </Table.Tr>
                   <Table.Tr>
                     <Table.Td c="#64748b" fz="xs">
-                      Boot ID
+                      {t('nodes.fieldBootId')}
                     </Table.Td>
                     <Table.Td fz="xs">
                       {selectedNode.bootId ? <Code fz="xs">{selectedNode.bootId}</Code> : '-'}
@@ -735,17 +754,17 @@ export function NodesPage() {
                   </Table.Tr>
                   <Table.Tr>
                     <Table.Td c="#64748b" fz="xs">
-                      Last Seen
+                      {t('nodes.fieldLastSeen')}
                     </Table.Td>
                     <Table.Td fz="xs">
                       {selectedNode.lastSeenAt
                         ? `${formatRelativeTime(selectedNode.lastSeenAt)} (${formatDateTime(selectedNode.lastSeenAt)})`
-                        : 'Never'}
+                        : t('common.never')}
                     </Table.Td>
                   </Table.Tr>
                   <Table.Tr>
                     <Table.Td c="#64748b" fz="xs">
-                      Endpoints
+                      {t('nodes.fieldEndpoints')}
                     </Table.Td>
                     <Table.Td fz="xs">
                       {selectedNode.endpoints && selectedNode.endpoints.length > 0 ? (
@@ -763,7 +782,7 @@ export function NodesPage() {
                   </Table.Tr>
                   <Table.Tr>
                     <Table.Td c="#64748b" fz="xs">
-                      Created
+                      {t('nodes.fieldCreated')}
                     </Table.Td>
                     <Table.Td fz="xs">{formatDateTime(selectedNode.createdAt)}</Table.Td>
                   </Table.Tr>
@@ -775,7 +794,7 @@ export function NodesPage() {
 
             <Stack gap={6}>
               <Text size="xs" fw={600} c="#475569" tt="uppercase">
-                Linked Instance
+                {t('nodes.linkedInstanceSection')}
               </Text>
               {selectedLinkedInstance ? (
                 <Paper withBorder p="sm" radius="sm" bg="#f8fafc" style={{ borderColor: '#e2e8f0' }}>
@@ -790,14 +809,16 @@ export function NodesPage() {
                     </Badge>
                   </Group>
                   <Text size="xs" c="#475569">
-                    Provider: {selectedLinkedInstance.provider} · Desired:{' '}
-                    {selectedLinkedInstance.desiredState} · Epoch:{' '}
-                    {selectedLinkedInstance.leaseEpoch}
+                    {t('nodes.linkedInstanceDetail', {
+                      provider: selectedLinkedInstance.provider,
+                      desired: selectedLinkedInstance.desiredState,
+                      epoch: selectedLinkedInstance.leaseEpoch,
+                    })}
                   </Text>
                 </Paper>
               ) : (
                 <Text size="xs" c="#64748b">
-                  No compute instance is linked to this node.
+                  {t('nodes.noLinkedInstance')}
                 </Text>
               )}
             </Stack>
@@ -806,14 +827,13 @@ export function NodesPage() {
 
             <Stack gap={6}>
               <Text size="xs" fw={600} c="#475569" tt="uppercase">
-                Active Policy Rules ({drawerPolicies.length})
+                {t('nodes.activePoliciesSection', { count: drawerPolicies.length })}
               </Text>
               {drawerLoading ? (
                 <Loader size="xs" />
               ) : drawerPolicies.length === 0 ? (
                 <Text size="xs" c="#64748b">
-                  No explicit policy rules target this node. Owner has default allow; non-owners are
-                  denied by default.
+                  {t('nodes.noNodePolicies')}
                 </Text>
               ) : (
                 <Stack gap="xs">
@@ -823,8 +843,8 @@ export function NodesPage() {
                       isAdmin || (rule.source === 'owner' && rule.createdBy === user?.id);
                     const lockReason = !canModify
                       ? rule.source !== 'owner'
-                        ? `Protected by higher source priority (${rule.source}). Only an admin can modify this rule.`
-                        : 'You can only modify rules that you created.'
+                        ? t('policies.protectedByPriority', { source: rule.source })
+                        : t('policies.onlyOwnRules')
                       : undefined;
                     return (
                       <Paper
@@ -862,15 +882,17 @@ export function NodesPage() {
                               </Code>
                             </Group>
                             <Text size="xs" c="#475569">
-                              Subject:{' '}
-                              {rule.subjectType === 'any'
-                                ? 'Any (*)'
-                                : formatOwner(rule.subjectId)}
-                              {ruleReason ? ` · Reason: ${ruleReason}` : ''}
+                              {t('nodes.subjectLabel', {
+                                subject:
+                                  rule.subjectType === 'any'
+                                    ? t('nodes.subjectAny')
+                                    : formatOwner(rule.subjectId),
+                              })}
+                              {ruleReason ? t('nodes.reasonSuffix', { reason: ruleReason }) : ''}
                             </Text>
                           </Stack>
                           <Group gap={4} wrap="nowrap">
-                            <Tooltip label={canModify ? 'Edit rule' : lockReason}>
+                            <Tooltip label={canModify ? t('policies.editTooltip') : lockReason}>
                               <span>
                                 <ActionIcon
                                   variant="subtle"
@@ -886,7 +908,7 @@ export function NodesPage() {
                                 </ActionIcon>
                               </span>
                             </Tooltip>
-                            <Tooltip label={canModify ? 'Delete rule' : lockReason}>
+                            <Tooltip label={canModify ? t('policies.deleteTooltip') : lockReason}>
                               <span>
                                 <ActionIcon
                                   variant="subtle"
@@ -932,8 +954,8 @@ export function NodesPage() {
           editingRule={editingDrawerRule}
           title={
             editingDrawerRule
-              ? `Edit Policy Rule — ${selectedNode.displayName}`
-              : `Share Access — ${selectedNode.displayName}`
+              ? t('nodes.editRuleModalTitle', { name: selectedNode.displayName })
+              : t('nodes.shareModalTitle', { name: selectedNode.displayName })
           }
           prefill={
             editingDrawerRule
@@ -955,26 +977,25 @@ export function NodesPage() {
       <Modal
         opened={banOpen}
         onClose={() => setBanOpen(false)}
-        title={`Ban Node — ${selectedNode?.displayName ?? ''}`}
+        title={t('nodes.banModalTitle', { name: selectedNode?.displayName ?? '' })}
         size="sm"
       >
         <Stack gap="sm">
           <Alert color="red" variant="light" icon={<AlertCircle size={16} />}>
-            Creates an <Code>admin</Code> deny rule on <Code>*:*</Code> for this node. Higher
-            priority denies override all owner and external allow rules.
+            {t('nodes.banModalAlert')}
           </Alert>
           <TextInput
-            label="Reason (stored in extra.reason)"
-            placeholder="e.g. security_quarantine"
+            label={t('nodes.banReasonLabel')}
+            placeholder={t('nodes.banReasonPlaceholder')}
             value={banReason}
             onChange={(e) => setBanReason(e.currentTarget.value)}
           />
           <Group justify="flex-end" mt="xs">
             <Button variant="default" onClick={() => setBanOpen(false)}>
-              Cancel
+              {t('common.cancel')}
             </Button>
             <Button color="red" loading={actionBusy} onClick={() => void handleBanSubmit()}>
-              Confirm Ban
+              {t('nodes.confirmBan')}
             </Button>
           </Group>
         </Stack>

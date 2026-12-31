@@ -17,56 +17,59 @@ import {
   User as UserIcon,
   Users,
 } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
 import { useAuth } from '../auth';
+import { LanguageToggle } from './LanguageToggle';
 
 interface NavChild {
-  label: string;
+  labelKey: string;
   path: string;
   icon: typeof Server;
 }
 
 interface NavGroup {
-  label: string;
+  labelKey: string;
   icon: typeof Server;
   children: NavChild[];
 }
 
 const ADMIN_GROUPS: NavGroup[] = [
   {
-    label: 'Mesh',
+    labelKey: 'nav.mesh',
     icon: Network,
     children: [
-      { label: 'Nodes', path: '/nodes', icon: Server },
-      { label: 'Connections', path: '/mesh/connections', icon: Activity },
-      { label: 'Topology', path: '/mesh/topology', icon: GitBranch },
-      { label: 'Relays', path: '/mesh/relays', icon: Radio },
+      { labelKey: 'nav.nodes', path: '/nodes', icon: Server },
+      { labelKey: 'nav.connections', path: '/mesh/connections', icon: Activity },
+      { labelKey: 'nav.topology', path: '/mesh/topology', icon: GitBranch },
+      { labelKey: 'nav.relays', path: '/mesh/relays', icon: Radio },
     ],
   },
   {
-    label: 'Compute',
+    labelKey: 'nav.compute',
     icon: Cpu,
     children: [
-      { label: 'Instances', path: '/compute/instances', icon: BoxIcon },
-      { label: 'Hosts', path: '/compute/hosts', icon: HardDrive },
+      { labelKey: 'nav.instances', path: '/compute/instances', icon: BoxIcon },
+      { labelKey: 'nav.hosts', path: '/compute/hosts', icon: HardDrive },
     ],
   },
   {
-    label: 'Access',
+    labelKey: 'nav.access',
     icon: Shield,
     children: [
-      { label: 'Policy Rules', path: '/access/policies', icon: ShieldCheck },
-      { label: 'Capabilities', path: '/access/capabilities', icon: BookOpen },
+      { labelKey: 'nav.policyRules', path: '/access/policies', icon: ShieldCheck },
+      { labelKey: 'nav.capabilities', path: '/access/capabilities', icon: BookOpen },
     ],
   },
 ];
 
 const MEMBER_NAV: NavChild[] = [
-  { label: 'My Nodes', path: '/nodes', icon: Server },
-  { label: 'My Instances', path: '/compute/instances', icon: BoxIcon },
-  { label: 'Account', path: '/account', icon: UserIcon },
+  { labelKey: 'nav.myNodes', path: '/nodes', icon: Server },
+  { labelKey: 'nav.myInstances', path: '/compute/instances', icon: BoxIcon },
+  { labelKey: 'nav.account', path: '/account', icon: UserIcon },
 ];
 
 export function ConsoleLayout() {
+  const { t } = useTranslation();
   const { user, signOut } = useAuth();
   const location = useLocation();
   const navigate = useNavigate();
@@ -125,7 +128,7 @@ export function ConsoleLayout() {
               <Terminal size={13} />
             </Box>
             <Text fw={600} size="sm" c="#0f172a" style={{ letterSpacing: '-0.01em' }}>
-              Harness Control
+              {t('app.name')}
             </Text>
           </Group>
           <Divider my="xs" color="#e2e8f0" />
@@ -138,8 +141,8 @@ export function ConsoleLayout() {
                 const GroupIcon = group.icon;
                 return (
                   <NavLink
-                    key={group.label}
-                    label={group.label}
+                    key={group.labelKey}
+                    label={t(group.labelKey)}
                     leftSection={<GroupIcon size={14} strokeWidth={1.8} color="#64748b" />}
                     defaultOpened
                     childrenOffset={16}
@@ -164,7 +167,7 @@ export function ConsoleLayout() {
                         return (
                           <NavLink
                             key={child.path}
-                            label={child.label}
+                            label={t(child.labelKey)}
                             leftSection={<ChildIcon size={14} strokeWidth={1.8} />}
                             active={active}
                             onClick={() => navigate(child.path)}
@@ -180,7 +183,7 @@ export function ConsoleLayout() {
               <Divider my={4} color="#e2e8f0" />
 
               <NavLink
-                label="Users"
+                label={t('nav.users')}
                 leftSection={<Users size={15} strokeWidth={1.8} />}
                 active={isPathActive('/users')}
                 onClick={() => navigate('/users')}
@@ -195,7 +198,7 @@ export function ConsoleLayout() {
                 return (
                   <NavLink
                     key={item.path}
-                    label={item.label}
+                    label={t(item.labelKey)}
                     leftSection={<Icon size={15} strokeWidth={1.8} />}
                     active={active}
                     onClick={() => navigate(item.path)}
@@ -209,11 +212,15 @@ export function ConsoleLayout() {
 
         <AppShell.Section>
           <Divider my="xs" color="#e2e8f0" />
-          <Stack gap={6} px="xs" pb={4}>
+          <Stack gap={8} px="xs" pb={4}>
+            <LanguageToggle fullWidth />
             <Group justify="space-between" align="center" wrap="nowrap" gap="xs">
               <Box style={{ minWidth: 0 }}>
                 <Text size="xs" fw={600} c="#0f172a" truncate>
-                  {user?.displayName || user?.username || user?.authSubject || 'User'}
+                  {user?.displayName ||
+                    user?.username ||
+                    user?.authSubject ||
+                    t('common.userFallback')}
                 </Text>
                 <Text size="11px" c="#64748b" truncate>
                   {user?.username || user?.authSubject}
@@ -225,7 +232,7 @@ export function ConsoleLayout() {
                 color={isAdmin ? 'dark' : 'gray'}
                 style={{ flexShrink: 0 }}
               >
-                {user?.platformRole}
+                {user?.platformRole ? t(`roles.${user.platformRole}`) : ''}
               </Badge>
             </Group>
             <Button
@@ -237,7 +244,7 @@ export function ConsoleLayout() {
               onClick={handleSignOut}
               px={6}
             >
-              Sign Out
+              {t('nav.signOut')}
             </Button>
           </Stack>
         </AppShell.Section>

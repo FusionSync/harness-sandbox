@@ -24,6 +24,7 @@ import {
 import { modals } from '@mantine/modals';
 import { notifications } from '@mantine/notifications';
 import { AlertCircle, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
 import { api } from '../api';
 import type { RelayAuthConfig, RelayKind, RelayView } from '../types';
 import { getErrorMessage } from '../utils/format';
@@ -40,6 +41,7 @@ function kindBadgeColor(kind: string): string {
 }
 
 export function RelaysPage() {
+  const { t } = useTranslation();
   const [loading, setLoading] = useState(true);
   const [relays, setRelays] = useState<RelayView[]>([]);
 
@@ -64,14 +66,14 @@ export function RelaysPage() {
       setRelays(list);
     } catch (err) {
       notifications.show({
-        title: 'Failed to load relays',
+        title: t('relays.toastLoadFailed'),
         message: getErrorMessage(err),
         color: 'red',
       });
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [t]);
 
   useEffect(() => {
     void loadRelays();
@@ -111,7 +113,7 @@ export function RelaysPage() {
     e.preventDefault();
     setRelayError(null);
     if (!relayName.trim() || !relayEndpoint.trim()) {
-      setRelayError('Name and endpoint are required.');
+      setRelayError(t('relays.validationRequired'));
       return;
     }
 
@@ -137,8 +139,8 @@ export function RelaysPage() {
           ...(authConfig ? { authConfig } : {}),
         });
         notifications.show({
-          title: 'Relay updated',
-          message: `Updated ${relayName.trim()}.`,
+          title: t('relays.toastUpdated'),
+          message: t('relays.toastUpdatedMsg', { name: relayName.trim() }),
           color: 'teal',
         });
       } else {
@@ -152,8 +154,8 @@ export function RelaysPage() {
           authConfig,
         });
         notifications.show({
-          title: 'Relay created',
-          message: `Added ${relayName.trim()}.`,
+          title: t('relays.toastCreated'),
+          message: t('relays.toastCreatedMsg', { name: relayName.trim() }),
           color: 'teal',
         });
       }
@@ -172,7 +174,7 @@ export function RelaysPage() {
       setRelays((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
     } catch (err) {
       notifications.show({
-        title: 'Update failed',
+        title: t('relays.toastUpdateFailed'),
         message: getErrorMessage(err),
         color: 'red',
       });
@@ -181,26 +183,26 @@ export function RelaysPage() {
 
   const confirmDeleteRelay = (relay: RelayView) => {
     modals.openConfirmModal({
-      title: 'Delete Relay Endpoint',
+      title: t('relays.deleteConfirmTitle'),
       children: (
         <Text size="sm" c="#334155">
-          Delete relay <Code>{relay.name}</Code> (<Code>{relay.endpoint}</Code>)?
+          {t('relays.deleteConfirmBody', { name: relay.name, endpoint: relay.endpoint })}
         </Text>
       ),
-      labels: { confirm: 'Delete', cancel: 'Cancel' },
+      labels: { confirm: t('common.delete'), cancel: t('common.cancel') },
       confirmProps: { color: 'red' },
       onConfirm: async () => {
         try {
           await api.deleteRelay(relay.id);
           notifications.show({
-            title: 'Relay deleted',
-            message: `Removed ${relay.name}.`,
+            title: t('relays.toastDeleted'),
+            message: t('relays.toastDeletedMsg', { name: relay.name }),
             color: 'teal',
           });
           await loadRelays();
         } catch (err) {
           notifications.show({
-            title: 'Delete failed',
+            title: t('relays.toastDeleteFailed'),
             message: getErrorMessage(err),
             color: 'red',
           });
@@ -213,7 +215,7 @@ export function RelaysPage() {
     <Stack gap="md">
       <Group justify="space-between" align="center">
         <Title order={3} c="#0f172a">
-          Relays
+          {t('relays.title')}
         </Title>
         <Group gap="xs">
           <Button
@@ -222,16 +224,16 @@ export function RelaysPage() {
             loading={loading}
             onClick={() => void loadRelays()}
           >
-            Refresh
+            {t('common.refresh')}
           </Button>
           <Button leftSection={<Plus size={13} />} onClick={openCreateRelay}>
-            + Add Relay
+            {t('relays.addRelay')}
           </Button>
         </Group>
       </Group>
 
       <Text size="xs" c="#64748b">
-        {relays.length} configured {relays.length === 1 ? 'endpoint' : 'endpoints'}
+        {t('relays.count', { count: relays.length })}
       </Text>
 
       <Box className="console-table-wrap">
@@ -242,21 +244,21 @@ export function RelaysPage() {
         ) : relays.length === 0 ? (
           <Box py="xl" px="md" ta="center">
             <Text size="sm" c="#64748b">
-              No STUN, TURN, or circuit-relay endpoints configured.
+              {t('relays.empty')}
             </Text>
           </Box>
         ) : (
           <Table>
             <Table.Thead>
               <Table.Tr>
-                <Table.Th>Name</Table.Th>
-                <Table.Th>Kind</Table.Th>
-                <Table.Th>Endpoint</Table.Th>
-                <Table.Th>Region</Table.Th>
-                <Table.Th>Weight</Table.Th>
-                <Table.Th>Auth</Table.Th>
-                <Table.Th>Enabled</Table.Th>
-                <Table.Th w={88}>Actions</Table.Th>
+                <Table.Th>{t('relays.colName')}</Table.Th>
+                <Table.Th>{t('relays.colKind')}</Table.Th>
+                <Table.Th>{t('relays.colEndpoint')}</Table.Th>
+                <Table.Th>{t('relays.colRegion')}</Table.Th>
+                <Table.Th>{t('relays.colWeight')}</Table.Th>
+                <Table.Th>{t('relays.colAuth')}</Table.Th>
+                <Table.Th>{t('relays.colEnabled')}</Table.Th>
+                <Table.Th w={88}>{t('common.actions')}</Table.Th>
               </Table.Tr>
             </Table.Thead>
             <Table.Tbody>
@@ -287,7 +289,7 @@ export function RelaysPage() {
                       variant="outline"
                       color={relay.hasAuthConfig ? 'teal' : 'gray'}
                     >
-                      {relay.hasAuthConfig ? 'Encrypted' : 'None'}
+                      {relay.hasAuthConfig ? t('relays.authEncrypted') : t('relays.authNone')}
                     </Badge>
                   </Table.Td>
                   <Table.Td>
@@ -299,7 +301,7 @@ export function RelaysPage() {
                   </Table.Td>
                   <Table.Td>
                     <Group gap={4} wrap="nowrap">
-                      <Tooltip label="Edit relay">
+                      <Tooltip label={t('relays.editTooltip')}>
                         <ActionIcon
                           variant="subtle"
                           color="gray"
@@ -309,7 +311,7 @@ export function RelaysPage() {
                           <Pencil size={13} />
                         </ActionIcon>
                       </Tooltip>
-                      <Tooltip label="Delete relay">
+                      <Tooltip label={t('relays.deleteTooltip')}>
                         <ActionIcon
                           variant="subtle"
                           color="red"
@@ -331,7 +333,11 @@ export function RelaysPage() {
       <Modal
         opened={relayModalOpen}
         onClose={() => setRelayModalOpen(false)}
-        title={editingRelay ? `Edit Relay — ${editingRelay.name}` : 'Add Relay Endpoint'}
+        title={
+          editingRelay
+            ? t('relays.editModalTitle', { name: editingRelay.name })
+            : t('relays.createModalTitle')
+        }
         size="md"
       >
         <form onSubmit={handleSaveRelay}>
@@ -344,27 +350,27 @@ export function RelaysPage() {
 
             <Group grow>
               <TextInput
-                label="Name"
-                placeholder="Primary TURN"
+                label={t('relays.fieldName')}
+                placeholder={t('relays.fieldNamePlaceholder')}
                 required
                 value={relayName}
                 onChange={(e) => setRelayName(e.currentTarget.value)}
               />
               <Select
-                label="Kind"
+                label={t('relays.fieldKind')}
                 value={relayKind}
                 onChange={(v) => v && setRelayKind(v as RelayKind)}
                 data={[
-                  { value: 'stun', label: 'STUN' },
-                  { value: 'turn', label: 'TURN' },
-                  { value: 'relay', label: 'Circuit Relay' },
+                  { value: 'stun', label: t('relays.kindStun') },
+                  { value: 'turn', label: t('relays.kindTurn') },
+                  { value: 'relay', label: t('relays.kindRelay') },
                 ]}
               />
             </Group>
 
             <TextInput
-              label="Endpoint"
-              placeholder="turn:turn.example.com:3478?transport=udp"
+              label={t('relays.fieldEndpoint')}
+              placeholder={t('relays.fieldEndpointPlaceholder')}
               required
               value={relayEndpoint}
               onChange={(e) => setRelayEndpoint(e.currentTarget.value)}
@@ -372,13 +378,13 @@ export function RelaysPage() {
 
             <Group grow align="flex-end">
               <TextInput
-                label="Region"
-                placeholder="us-west"
+                label={t('relays.fieldRegion')}
+                placeholder={t('relays.fieldRegionPlaceholder')}
                 value={relayRegion}
                 onChange={(e) => setRelayRegion(e.currentTarget.value)}
               />
               <NumberInput
-                label="Weight"
+                label={t('relays.fieldWeight')}
                 min={0}
                 value={relayWeight}
                 onChange={(v) => setRelayWeight(typeof v === 'number' ? v : 100)}
@@ -386,7 +392,7 @@ export function RelaysPage() {
             </Group>
 
             <Switch
-              label="Enabled"
+              label={t('common.enabled')}
               checked={relayEnabled}
               onChange={(e) => setRelayEnabled(e.currentTarget.checked)}
             />
@@ -394,29 +400,29 @@ export function RelaysPage() {
             <Divider
               label={
                 editingRelay?.hasAuthConfig
-                  ? 'Replace Encrypted Auth Secret (leave blank to keep existing)'
-                  : 'Optional Auth Secret (encrypted at rest)'
+                  ? t('relays.authSectionReplace')
+                  : t('relays.authSectionOptional')
               }
               labelPosition="left"
               color="#e2e8f0"
             />
 
             <PasswordInput
-              label="Shared Secret (coturn use-auth-secret)"
-              placeholder="Optional HMAC shared secret"
+              label={t('relays.fieldSharedSecret')}
+              placeholder={t('relays.fieldSharedSecretPlaceholder')}
               value={sharedSecret}
               onChange={(e) => setSharedSecret(e.currentTarget.value)}
             />
             <Group grow>
               <TextInput
-                label="Static Username"
-                placeholder="Optional"
+                label={t('relays.fieldStaticUsername')}
+                placeholder={t('relays.optionalPlaceholder')}
                 value={authUsername}
                 onChange={(e) => setAuthUsername(e.currentTarget.value)}
               />
               <PasswordInput
-                label="Static Credential"
-                placeholder="Optional"
+                label={t('relays.fieldStaticCredential')}
+                placeholder={t('relays.optionalPlaceholder')}
                 value={authCredential}
                 onChange={(e) => setAuthCredential(e.currentTarget.value)}
               />
@@ -424,10 +430,10 @@ export function RelaysPage() {
 
             <Group justify="flex-end" mt="xs">
               <Button variant="default" onClick={() => setRelayModalOpen(false)}>
-                Cancel
+                {t('common.cancel')}
               </Button>
               <Button type="submit" loading={savingRelay}>
-                {editingRelay ? 'Save Changes' : 'Create Relay'}
+                {editingRelay ? t('common.saveChanges') : t('relays.createButton')}
               </Button>
             </Group>
           </Stack>

@@ -51,12 +51,19 @@ body,
   flex-shrink: 0;
 }
 
-.x6-canvas-container {
+.x6-canvas-wrapper {
+  position: relative;
   width: 100%;
-  height: calc(100vh - 156px);
-  min-height: 540px;
+  height: calc(100vh - 180px);
+  min-height: 520px;
   border: 1px solid var(--console-border);
   border-radius: 6px;
   background-color: #fafbfc;
   overflow: hidden;
+  flex-shrink: 0;
+}
+
+.x6-canvas-mount {
+  position: absolute;
+  inset: 0;
 }

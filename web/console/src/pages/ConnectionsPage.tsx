@@ -14,6 +14,7 @@ import {
 } from '@mantine/core';
 import { notifications } from '@mantine/notifications';
 import { ArrowRight, RefreshCw } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
 import { api } from '../api';
 import type { ConnectionRecordView, NodeView } from '../types';
 import { formatDateTime, getErrorMessage, shortId } from '../utils/format';
@@ -41,6 +42,7 @@ function connStatusColor(status: string): string {
 }
 
 export function ConnectionsPage() {
+  const { t } = useTranslation();
   const [connStatus, setConnStatus] = useState<string>('all');
   const [loading, setLoading] = useState(true);
   const [connections, setConnections] = useState<ConnectionRecordView[]>([]);
@@ -60,14 +62,14 @@ export function ConnectionsPage() {
       setNodes(nodesRes);
     } catch (err) {
       notifications.show({
-        title: 'Failed to load connections',
+        title: t('connections.toastLoadFailed'),
         message: getErrorMessage(err),
         color: 'red',
       });
     } finally {
       setLoading(false);
     }
-  }, [connStatus]);
+  }, [connStatus, t]);
 
   useEffect(() => {
     void loadData();
@@ -81,11 +83,17 @@ export function ConnectionsPage() {
     return (id: string) => map.get(id) || shortId(id);
   }, [nodes]);
 
+  const statusLabel = (status: string) => {
+    if (status === 'active') return t('connections.statusActive');
+    if (status === 'rejected') return t('connections.statusRejected');
+    return t('connections.statusClosed');
+  };
+
   return (
     <Stack gap="md">
       <Group justify="space-between" align="center">
         <Title order={3} c="#0f172a">
-          Connections
+          {t('connections.title')}
         </Title>
         <Button
           variant="default"
@@ -93,7 +101,7 @@ export function ConnectionsPage() {
           loading={loading}
           onClick={() => void loadData()}
         >
-          Refresh
+          {t('common.refresh')}
         </Button>
       </Group>
 
@@ -103,13 +111,13 @@ export function ConnectionsPage() {
           value={connStatus}
           onChange={setConnStatus}
           data={[
-            { label: 'All', value: 'all' },
-            { label: 'Active', value: 'active' },
-            { label: 'Closed', value: 'closed' },
+            { label: t('connections.filterAll'), value: 'all' },
+            { label: t('connections.filterActive'), value: 'active' },
+            { label: t('connections.filterClosed'), value: 'closed' },
           ]}
         />
         <Text size="xs" c="#64748b">
-          {connections.length} {connections.length === 1 ? 'record' : 'records'}
+          {t('connections.recordCount', { count: connections.length })}
         </Text>
       </Group>
 
@@ -121,20 +129,20 @@ export function ConnectionsPage() {
         ) : connections.length === 0 ? (
           <Box py="xl" px="md" ta="center">
             <Text size="sm" c="#64748b">
-              No connection records match this filter.
+              {t('connections.empty')}
             </Text>
           </Box>
         ) : (
           <Table>
             <Table.Thead>
               <Table.Tr>
-                <Table.Th>Source → Target</Table.Th>
-                <Table.Th>Capability</Table.Th>
-                <Table.Th>Path</Table.Th>
-                <Table.Th>Relay Endpoint</Table.Th>
-                <Table.Th>RTT</Table.Th>
-                <Table.Th>Status</Table.Th>
-                <Table.Th>Started / Ended</Table.Th>
+                <Table.Th>{t('connections.colRoute')}</Table.Th>
+                <Table.Th>{t('connections.colCapability')}</Table.Th>
+                <Table.Th>{t('connections.colPath')}</Table.Th>
+                <Table.Th>{t('connections.colRelay')}</Table.Th>
+                <Table.Th>{t('connections.colRtt')}</Table.Th>
+                <Table.Th>{t('connections.colStatus')}</Table.Th>
+                <Table.Th>{t('connections.colTimestamps')}</Table.Th>
               </Table.Tr>
             </Table.Thead>
             <Table.Tbody>
@@ -183,7 +191,7 @@ export function ConnectionsPage() {
                   </Table.Td>
                   <Table.Td>
                     <Badge size="xs" variant="light" color={connStatusColor(conn.status)}>
-                      {conn.status}
+                      {statusLabel(conn.status)}
                     </Badge>
                   </Table.Td>
                   <Table.Td>
@@ -192,7 +200,7 @@ export function ConnectionsPage() {
                     </Text>
                     {conn.endedAt && (
                       <Text size="11px" c="#64748b">
-                        Ended {formatDateTime(conn.endedAt)}
+                        {t('connections.endedAt', { time: formatDateTime(conn.endedAt) })}
                         {conn.closeReason ? ` (${conn.closeReason})` : ''}
                       </Text>
                     )}

@@ -24,6 +24,7 @@ import {
 import { modals } from '@mantine/modals';
 import { notifications } from '@mantine/notifications';
 import { AlertCircle, Pause, Play, Plus, RefreshCw, Square, Trash2 } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
 import { api } from '../api';
 import { useAuth } from '../auth';
 import type {
@@ -51,6 +52,7 @@ function phaseBadgeColor(phase: string): string {
 }
 
 export function InstancesPage() {
+  const { t } = useTranslation();
   const { user } = useAuth();
   const isAdmin = user?.platformRole === 'admin';
 
@@ -59,7 +61,6 @@ export function InstancesPage() {
   const [users, setUsers] = useState<UserView[]>([]);
   const [busyId, setBusyId] = useState<string | null>(null);
 
-  // Create modal state
   const [createOpen, setCreateOpen] = useState(false);
   const [provider, setProvider] = useState<InstanceProvider>('sandbox_slot');
   const [desiredState, setDesiredState] = useState<InstanceDesiredState>('running');
@@ -83,14 +84,14 @@ export function InstancesPage() {
       setUsers(usersRes);
     } catch (err) {
       notifications.show({
-        title: 'Failed to load instances',
+        title: t('instances.toastLoadFailed'),
         message: getErrorMessage(err),
         color: 'red',
       });
     } finally {
       setLoading(false);
     }
-  }, [isAdmin]);
+  }, [isAdmin, t]);
 
   useEffect(() => {
     void loadData();
@@ -103,7 +104,7 @@ export function InstancesPage() {
   }, [users]);
 
   const formatOwner = (ownerId: string) => {
-    if (user && ownerId === user.id) return user.displayName || user.username || 'You';
+    if (user && ownerId === user.id) return user.displayName || user.username || t('common.you');
     const found = userMap.get(ownerId);
     if (found) return found.displayName || found.username || found.authSubject;
     return shortId(ownerId);
@@ -167,8 +168,8 @@ export function InstancesPage() {
       });
       setCreateOpen(false);
       notifications.show({
-        title: 'Instance created',
-        message: `Provisioned ${provider} instance.`,
+        title: t('instances.toastCreated'),
+        message: t('instances.toastCreatedMsg', { provider }),
         color: 'teal',
       });
       await loadData();
@@ -190,13 +191,13 @@ export function InstancesPage() {
             : await api.stopInstance(id);
       setInstances((prev) => prev.map((i) => (i.id === updated.id ? updated : i)));
       notifications.show({
-        title: `Instance ${action}`,
-        message: `Phase is now ${updated.phase}.`,
+        title: t('instances.toastLifecycle', { action }),
+        message: t('instances.toastLifecycleMsg', { phase: updated.phase }),
         color: 'teal',
       });
     } catch (err) {
       notifications.show({
-        title: `Failed to ${action} instance`,
+        title: t('instances.toastLifecycleFailed', { action }),
         message: getErrorMessage(err),
         color: 'red',
       });
@@ -207,28 +208,27 @@ export function InstancesPage() {
 
   const confirmDelete = (inst: InstanceView) => {
     modals.openConfirmModal({
-      title: 'Delete Instance',
+      title: t('instances.deleteConfirmTitle'),
       children: (
         <Text size="sm" c="#334155">
-          Delete instance <Code>{shortId(inst.id)}</Code>? Active proxy streams will be closed and
-          any linked node will be archived.
+          {t('instances.deleteConfirmBody', { id: shortId(inst.id) })}
         </Text>
       ),
-      labels: { confirm: 'Delete Instance', cancel: 'Cancel' },
+      labels: { confirm: t('instances.deleteConfirmButton'), cancel: t('common.cancel') },
       confirmProps: { color: 'red' },
       onConfirm: async () => {
         setBusyId(inst.id);
         try {
           await api.deleteInstance(inst.id);
           notifications.show({
-            title: 'Instance deleted',
-            message: `Deleted ${shortId(inst.id)}.`,
+            title: t('instances.toastDeleted'),
+            message: t('instances.toastDeletedMsg', { id: shortId(inst.id) }),
             color: 'teal',
           });
           await loadData();
         } catch (err) {
           notifications.show({
-            title: 'Delete failed',
+            title: t('instances.toastDeleteFailed'),
             message: getErrorMessage(err),
             color: 'red',
           });
@@ -243,7 +243,7 @@ export function InstancesPage() {
     <Stack gap="md">
       <Group justify="space-between" align="center">
         <Title order={3} c="#0f172a">
-          {isAdmin ? 'Instances' : 'My Instances'}
+          {isAdmin ? t('nav.instances') : t('nav.myInstances')}
         </Title>
         <Group gap="xs">
           <Button
@@ -252,16 +252,16 @@ export function InstancesPage() {
             loading={loading}
             onClick={() => void loadData()}
           >
-            Refresh
+            {t('common.refresh')}
           </Button>
           <Button leftSection={<Plus size={13} />} onClick={openCreateModal}>
-            + Create Instance
+            {t('instances.createButton')}
           </Button>
         </Group>
       </Group>
 
       <Text size="xs" c="#64748b">
-        {instances.length} compute {instances.length === 1 ? 'instance' : 'instances'}
+        {t('instances.count', { count: instances.length })}
       </Text>
 
       <Box className="console-table-wrap">
@@ -272,21 +272,21 @@ export function InstancesPage() {
         ) : instances.length === 0 ? (
           <Box py="xl" px="md" ta="center">
             <Text size="sm" c="#64748b">
-              No compute instances yet. Click &quot;+ Create Instance&quot; to create one.
+              {t('instances.empty')}
             </Text>
           </Box>
         ) : (
           <Table>
             <Table.Thead>
               <Table.Tr>
-                <Table.Th>Instance ID</Table.Th>
-                {isAdmin && <Table.Th>Owner</Table.Th>}
-                <Table.Th>Provider</Table.Th>
-                <Table.Th>Phase</Table.Th>
-                <Table.Th>Linked Node</Table.Th>
-                <Table.Th>Spec Limits</Table.Th>
-                <Table.Th>Idle / Mounts</Table.Th>
-                <Table.Th w={140}>Actions</Table.Th>
+                <Table.Th>{t('instances.colId')}</Table.Th>
+                {isAdmin && <Table.Th>{t('instances.colOwner')}</Table.Th>}
+                <Table.Th>{t('instances.colProvider')}</Table.Th>
+                <Table.Th>{t('instances.colPhase')}</Table.Th>
+                <Table.Th>{t('instances.colLinkedNode')}</Table.Th>
+                <Table.Th>{t('instances.colLimits')}</Table.Th>
+                <Table.Th>{t('instances.colIdleMounts')}</Table.Th>
+                <Table.Th w={140}>{t('common.actions')}</Table.Th>
               </Table.Tr>
             </Table.Thead>
             <Table.Tbody>
@@ -298,7 +298,10 @@ export function InstancesPage() {
                       <Stack gap={2}>
                         <Code fz="xs">{shortId(inst.id)}</Code>
                         <Text size="11px" c="#64748b">
-                          epoch {inst.leaseEpoch} · desired {inst.desiredState}
+                          {t('instances.epochDesired', {
+                            epoch: inst.leaseEpoch,
+                            desired: inst.desiredState,
+                          })}
                         </Text>
                       </Stack>
                     </Table.Td>
@@ -330,19 +333,24 @@ export function InstancesPage() {
                     </Table.Td>
                     <Table.Td>
                       <Text size="xs" c="#334155">
-                        {inst.spec.limits.cpu_milli}m CPU · {inst.spec.limits.memory_mib} MiB ·{' '}
-                        {inst.spec.limits.pids} pids
+                        {t('instances.limitsSummary', {
+                          cpu: inst.spec.limits.cpu_milli,
+                          mem: inst.spec.limits.memory_mib,
+                          pids: inst.spec.limits.pids,
+                        })}
                       </Text>
                     </Table.Td>
                     <Table.Td>
                       <Text size="xs" c="#475569">
-                        {inst.spec.idle_suspend_seconds}s idle · {inst.spec.mounts?.length ?? 0}{' '}
-                        mounts
+                        {t('instances.idleMountsSummary', {
+                          idle: inst.spec.idle_suspend_seconds,
+                          mounts: inst.spec.mounts?.length ?? 0,
+                        })}
                       </Text>
                     </Table.Td>
                     <Table.Td>
                       <Group gap={4} wrap="nowrap">
-                        <Tooltip label="Start / Wake">
+                        <Tooltip label={t('instances.actionStart')}>
                           <ActionIcon
                             variant="subtle"
                             color="teal"
@@ -354,7 +362,7 @@ export function InstancesPage() {
                             <Play size={13} />
                           </ActionIcon>
                         </Tooltip>
-                        <Tooltip label="Suspend">
+                        <Tooltip label={t('instances.actionSuspend')}>
                           <ActionIcon
                             variant="subtle"
                             color="yellow"
@@ -366,7 +374,7 @@ export function InstancesPage() {
                             <Pause size={13} />
                           </ActionIcon>
                         </Tooltip>
-                        <Tooltip label="Stop">
+                        <Tooltip label={t('instances.actionStop')}>
                           <ActionIcon
                             variant="subtle"
                             color="gray"
@@ -378,7 +386,7 @@ export function InstancesPage() {
                             <Square size={13} />
                           </ActionIcon>
                         </Tooltip>
-                        <Tooltip label="Delete instance">
+                        <Tooltip label={t('instances.actionDelete')}>
                           <ActionIcon
                             variant="subtle"
                             color="red"
@@ -402,7 +410,7 @@ export function InstancesPage() {
       <Modal
         opened={createOpen}
         onClose={() => setCreateOpen(false)}
-        title="Create Instance"
+        title={t('instances.createModalTitle')}
         size="lg"
       >
         <form onSubmit={handleCreate}>
@@ -415,17 +423,17 @@ export function InstancesPage() {
 
             <Group grow>
               <Select
-                label="Provider"
+                label={t('instances.fieldProvider')}
                 value={provider}
                 onChange={(v) => v && setProvider(v as InstanceProvider)}
                 data={[
-                  { value: 'sandbox_slot', label: 'sandbox_slot (fixed-container supervisor)' },
-                  { value: 'k8s_container', label: 'k8s_container (reserved)' },
-                  { value: 'cloud_vm', label: 'cloud_vm (reserved)' },
+                  { value: 'sandbox_slot', label: t('instances.providerSandboxSlot') },
+                  { value: 'k8s_container', label: t('instances.providerK8s') },
+                  { value: 'cloud_vm', label: t('instances.providerCloudVm') },
                 ]}
               />
               <Select
-                label="Desired State"
+                label={t('instances.fieldDesiredState')}
                 value={desiredState}
                 onChange={(v) => v && setDesiredState(v as InstanceDesiredState)}
                 data={[
@@ -435,25 +443,25 @@ export function InstancesPage() {
               />
             </Group>
 
-            <Divider label="Spec — Resource Limits" labelPosition="left" color="#e2e8f0" />
+            <Divider label={t('instances.sectionLimits')} labelPosition="left" color="#e2e8f0" />
 
             <Group grow>
               <NumberInput
-                label="CPU (millicores)"
+                label={t('instances.fieldCpu')}
                 min={100}
                 step={250}
                 value={cpuMilli}
                 onChange={(v) => setCpuMilli(typeof v === 'number' ? v : 1000)}
               />
               <NumberInput
-                label="Memory (MiB)"
+                label={t('instances.fieldMemory')}
                 min={128}
                 step={256}
                 value={memoryMib}
                 onChange={(v) => setMemoryMib(typeof v === 'number' ? v : 1024)}
               />
               <NumberInput
-                label="PIDs Limit"
+                label={t('instances.fieldPids')}
                 min={32}
                 step={64}
                 value={pids}
@@ -462,14 +470,14 @@ export function InstancesPage() {
             </Group>
 
             <NumberInput
-              label="Idle Suspend Timeout (seconds)"
+              label={t('instances.fieldIdleSuspend')}
               min={60}
               step={60}
               value={idleSuspendSeconds}
               onChange={(v) => setIdleSuspendSeconds(typeof v === 'number' ? v : 1800)}
             />
 
-            <Divider label="Spec — Mounts" labelPosition="left" color="#e2e8f0" />
+            <Divider label={t('instances.sectionMounts')} labelPosition="left" color="#e2e8f0" />
 
             <Stack gap="xs">
               {mounts.map((mount, idx) => (
@@ -484,7 +492,7 @@ export function InstancesPage() {
                   <Group gap="xs" align="flex-end" wrap="nowrap">
                     <TextInput
                       size="xs"
-                      label="Name"
+                      label={t('instances.mountName')}
                       placeholder="workspace"
                       value={mount.name}
                       onChange={(e) => updateMountRow(idx, { name: e.currentTarget.value })}
@@ -492,7 +500,7 @@ export function InstancesPage() {
                     />
                     <TextInput
                       size="xs"
-                      label="Source"
+                      label={t('instances.mountSource')}
                       placeholder="/data/ws"
                       value={mount.source}
                       onChange={(e) => updateMountRow(idx, { source: e.currentTarget.value })}
@@ -500,7 +508,7 @@ export function InstancesPage() {
                     />
                     <TextInput
                       size="xs"
-                      label="Target"
+                      label={t('instances.mountTarget')}
                       placeholder="/workspace"
                       value={mount.target}
                       onChange={(e) => updateMountRow(idx, { target: e.currentTarget.value })}
@@ -509,7 +517,7 @@ export function InstancesPage() {
                     <Switch
                       size="xs"
                       mb={6}
-                      label="RO"
+                      label={t('instances.mountRo')}
                       checked={mount.read_only}
                       onChange={(e) => updateMountRow(idx, { read_only: e.currentTarget.checked })}
                     />
@@ -532,24 +540,24 @@ export function InstancesPage() {
                   leftSection={<Plus size={12} />}
                   onClick={addMountRow}
                 >
-                  Add Mount
+                  {t('instances.addMount')}
                 </Button>
               </Box>
             </Stack>
 
             <Switch
               mt={4}
-              label="Start immediately after creation"
+              label={t('instances.startNow')}
               checked={startNow}
               onChange={(e) => setStartNow(e.currentTarget.checked)}
             />
 
             <Group justify="flex-end" mt="xs">
               <Button variant="default" onClick={() => setCreateOpen(false)}>
-                Cancel
+                {t('common.cancel')}
               </Button>
               <Button type="submit" loading={creating}>
-                Create Instance
+                {t('instances.submitCreate')}
               </Button>
             </Group>
           </Stack>

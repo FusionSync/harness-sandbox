@@ -12,6 +12,7 @@ import (
 
 	"github.com/harness-sandbox/harness-sandbox/internal/control/auth"
 	"github.com/harness-sandbox/harness-sandbox/internal/control/console"
+	ctli18n "github.com/harness-sandbox/harness-sandbox/internal/control/i18n"
 	"github.com/harness-sandbox/harness-sandbox/internal/control/ice"
 	"github.com/harness-sandbox/harness-sandbox/internal/control/instance"
 	"github.com/harness-sandbox/harness-sandbox/internal/control/mesh"
@@ -55,6 +56,7 @@ func NewServer(deps Deps) *Server {
 	gin.SetMode(gin.ReleaseMode)
 	r := gin.New()
 	r.Use(gin.Recovery())
+	r.Use(ctli18n.Middleware())
 
 	s := &Server{
 		deps:     deps,
@@ -205,16 +207,16 @@ func (s *Server) authMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		tok := extractBearerToken(c.Request)
 		if tok == "" {
-			writeErr(c, http.StatusUnauthorized, "unauthenticated", "missing bearer token")
+			writeLocalizedErr(c, http.StatusUnauthorized, "unauthenticated", "err.missing_bearer_token", nil, "missing bearer token")
 			c.Abort()
 			return
 		}
 		p, err := s.deps.Auth.Authenticate(c.Request.Context(), tok)
 		if err != nil {
 			if errors.Is(err, auth.ErrUserDisabled) {
-				writeErr(c, http.StatusForbidden, "user_disabled", err.Error())
+				writeLocalizedErr(c, http.StatusForbidden, "user_disabled", "err.user_disabled", nil, err.Error())
 			} else {
-				writeErr(c, http.StatusUnauthorized, "unauthenticated", "invalid or expired token")
+				writeLocalizedErr(c, http.StatusUnauthorized, "unauthenticated", "err.invalid_token", nil, "invalid or expired token")
 			}
 			c.Abort()
 			return
@@ -228,7 +230,7 @@ func (s *Server) requireAdmin() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		p := mustPrincipal(c)
 		if !p.IsAdmin() {
-			writeErr(c, http.StatusForbidden, "forbidden", "admin role required")
+			writeLocalizedErr(c, http.StatusForbidden, "forbidden", "err.admin_required", nil, "admin role required")
 			c.Abort()
 			return
 		}
@@ -256,7 +258,28 @@ func extractBearerToken(r *http.Request) string {
 	return ""
 }
 
+func writeLocalizedErr(c *gin.Context, status int, code, msgID string, data map[string]any, fallback string) {
+	loc := ctli18n.FromContext(c)
+	c.JSON(status, controlv1.Error{
+		Code:    code,
+		Message: loc.T(msgID, data, fallback),
+	})
+}
+
 func writeErr(c *gin.Context, status int, code, msg string) {
+	loc := ctli18n.FromContext(c)
+	switch {
+	case msg == "invalid json":
+		msg = loc.T("err.invalid_json", nil, msg)
+	case code == "validation_error":
+		msg = loc.T("err.validation_error", map[string]any{"Detail": msg}, msg)
+	case code == "signal_rejected":
+		msg = loc.T("err.signal_rejected", map[string]any{"Reason": msg}, msg)
+	case code == "not_ready":
+		msg = loc.T("err.not_ready", nil, msg)
+	case code == "bad_request" && loc.HasMessage("err.bad_request") && msg == "":
+		msg = loc.T("err.bad_request", nil, msg)
+	}
 	c.JSON(status, controlv1.Error{Code: code, Message: msg})
 }
 
@@ -264,7 +287,7 @@ func parseUUIDParam(c *gin.Context, name string) (uuid.UUID, bool) {
 	raw := strings.TrimSpace(c.Param(name))
 	id, err := uuid.Parse(raw)
 	if err != nil {
-		writeErr(c, http.StatusBadRequest, "bad_request", "invalid UUID parameter: "+name)
+		writeLocalizedErr(c, http.StatusBadRequest, "bad_request", "err.invalid_uuid", map[string]any{"Param": name}, "invalid UUID parameter: "+name)
 		return uuid.Nil, false
 	}
 	return id, true
@@ -277,40 +300,73 @@ func mapDomainErr(c *gin.Context, err error) {
 		return
 	}
 	switch {
-	case errors.Is(err, auth.ErrUnauthenticated), errors.Is(err, auth.ErrInvalidCredential), errors.Is(err, auth.ErrInvalidPairing):
-		writeErr(c, http.StatusUnauthorized, "unauthenticated", err.Error())
+	case errors.Is(err, auth.ErrInvalidCredential):
+		writeLocalizedErr(c, http.StatusUnauthorized, "unauthenticated", "err.invalid_credential", nil, err.Error())
+	case errors.Is(err, auth.ErrInvalidPairing):
+		writeLocalizedErr(c, http.StatusUnauthorized, "unauthenticated", "err.invalid_pairing", nil, err.Error())
+	case errors.Is(err, auth.ErrUnauthenticated):
+		writeLocalizedErr(c, http.StatusUnauthorized, "unauthenticated", "err.unauthenticated", nil, err.Error())
 	case errors.Is(err, auth.ErrUserDisabled):
-		writeErr(c, http.StatusForbidden, "user_disabled", err.Error())
+		writeLocalizedErr(c, http.StatusForbidden, "user_disabled", "err.user_disabled", nil, err.Error())
 	case errors.Is(err, auth.ErrAlreadySetup):
-		writeErr(c, http.StatusConflict, "already_initialized", err.Error())
-	case errors.Is(err, auth.ErrExternalPassword), errors.Is(err, mesh.ErrDeviceNetIDMismatch), errors.Is(err, mesh.ErrInvalidInput), errors.Is(err, policy.ErrInvalidRule):
-		writeErr(c, http.StatusBadRequest, "bad_request", err.Error())
+		writeLocalizedErr(c, http.StatusConflict, "already_initialized", "err.already_initialized", nil, err.Error())
+	case errors.Is(err, auth.ErrExternalPassword):
+		writeLocalizedErr(c, http.StatusBadRequest, "bad_request", "err.external_password", nil, err.Error())
+	case errors.Is(err, mesh.ErrDeviceNetIDMismatch):
+		writeLocalizedErr(c, http.StatusBadRequest, "bad_request", "err.device_net_id_mismatch", nil, err.Error())
+	case errors.Is(err, policy.ErrInvalidRule):
+		writeLocalizedErr(c, http.StatusBadRequest, "bad_request", "err.policy_invalid_rule", nil, err.Error())
+	case errors.Is(err, mesh.ErrInvalidInput):
+		writeLocalizedErr(c, http.StatusBadRequest, "bad_request", "err.bad_request", nil, err.Error())
 	case errors.Is(err, mesh.ErrBadProof):
-		writeErr(c, http.StatusUnauthorized, "bad_proof", err.Error())
+		writeLocalizedErr(c, http.StatusUnauthorized, "bad_proof", "err.bad_proof", nil, err.Error())
 	case errors.Is(err, mesh.ErrNodeArchived):
-		writeErr(c, http.StatusForbidden, "node_archived", err.Error())
-	case errors.Is(err, auth.ErrForbidden), errors.Is(err, mesh.ErrForbidden), errors.Is(err, instance.ErrForbidden), errors.Is(err, policy.ErrSourcePriorityError):
-		writeErr(c, http.StatusForbidden, "forbidden", err.Error())
-	case errors.Is(err, auth.ErrUserNotFound), errors.Is(err, mesh.ErrNodeNotFound), errors.Is(err, ice.ErrRelayNotFound), errors.Is(err, instance.ErrNotFound), errors.Is(err, policy.ErrRuleNotFound):
-		writeErr(c, http.StatusNotFound, "not_found", err.Error())
-	case errors.Is(err, mesh.ErrStaleBoot), errors.Is(err, instance.ErrConflict), errors.Is(err, auth.ErrConflict), errors.Is(err, policy.ErrRuleConflict):
-		writeErr(c, http.StatusConflict, "conflict", err.Error())
+		writeLocalizedErr(c, http.StatusForbidden, "node_archived", "err.node_archived", nil, err.Error())
+	case errors.Is(err, policy.ErrSourcePriorityError):
+		writeLocalizedErr(c, http.StatusForbidden, "forbidden", "err.policy_source_priority", nil, err.Error())
+	case errors.Is(err, mesh.ErrForbidden):
+		// Preserve dynamic policy deny reason (e.g. extra.reason) in localized message.
+		if reason := strings.TrimSpace(strings.TrimPrefix(err.Error(), mesh.ErrForbidden.Error()+":")); reason != "" && reason != err.Error() {
+			writeLocalizedErr(c, http.StatusForbidden, "forbidden", "err.forbidden_reason", map[string]any{"Reason": reason}, err.Error())
+		} else {
+			writeLocalizedErr(c, http.StatusForbidden, "forbidden", "err.forbidden", nil, err.Error())
+		}
+	case errors.Is(err, auth.ErrForbidden), errors.Is(err, instance.ErrForbidden):
+		writeLocalizedErr(c, http.StatusForbidden, "forbidden", "err.forbidden", nil, err.Error())
+	case errors.Is(err, auth.ErrUserNotFound):
+		writeLocalizedErr(c, http.StatusNotFound, "not_found", "err.user_not_found", nil, err.Error())
+	case errors.Is(err, mesh.ErrNodeNotFound):
+		writeLocalizedErr(c, http.StatusNotFound, "not_found", "err.node_not_found", nil, err.Error())
+	case errors.Is(err, ice.ErrRelayNotFound):
+		writeLocalizedErr(c, http.StatusNotFound, "not_found", "err.relay_not_found", nil, err.Error())
+	case errors.Is(err, instance.ErrNotFound):
+		writeLocalizedErr(c, http.StatusNotFound, "not_found", "err.instance_not_found", nil, err.Error())
+	case errors.Is(err, policy.ErrRuleNotFound):
+		writeLocalizedErr(c, http.StatusNotFound, "not_found", "err.policy_not_found", nil, err.Error())
+	case errors.Is(err, policy.ErrRuleConflict):
+		writeLocalizedErr(c, http.StatusConflict, "conflict", "err.policy_conflict", nil, err.Error())
+	case errors.Is(err, mesh.ErrStaleBoot):
+		writeLocalizedErr(c, http.StatusConflict, "conflict", "err.stale_boot", nil, err.Error())
+	case errors.Is(err, instance.ErrConflict):
+		writeLocalizedErr(c, http.StatusConflict, "conflict", "err.instance_conflict", nil, err.Error())
+	case errors.Is(err, auth.ErrConflict):
+		writeLocalizedErr(c, http.StatusConflict, "conflict", "err.conflict", nil, err.Error())
 	case errors.Is(err, instance.ErrNoCapacity):
-		writeErr(c, http.StatusServiceUnavailable, "no_capacity", err.Error())
+		writeLocalizedErr(c, http.StatusServiceUnavailable, "no_capacity", "err.no_capacity", nil, err.Error())
 	case errors.Is(err, instance.ErrProviderNotImplemented):
-		writeErr(c, http.StatusNotImplemented, "not_implemented", err.Error())
+		writeLocalizedErr(c, http.StatusNotImplemented, "not_implemented", "err.not_implemented", nil, err.Error())
 	default:
 		// Detect unique / check constraint errors cleanly as 409/400.
 		msg := err.Error()
 		if strings.Contains(strings.ToLower(msg), "unique") || strings.Contains(strings.ToLower(msg), "duplicate key") {
-			writeErr(c, http.StatusConflict, "conflict", msg)
+			writeLocalizedErr(c, http.StatusConflict, "conflict", "err.conflict", nil, msg)
 			return
 		}
 		if strings.Contains(strings.ToLower(msg), "check constraint") {
-			writeErr(c, http.StatusBadRequest, "constraint_violation", msg)
+			writeLocalizedErr(c, http.StatusBadRequest, "constraint_violation", "err.constraint_violation", nil, msg)
 			return
 		}
-		writeErr(c, http.StatusInternalServerError, "internal", msg)
+		writeLocalizedErr(c, http.StatusInternalServerError, "internal", "err.internal", nil, msg)
 	}
 }
 

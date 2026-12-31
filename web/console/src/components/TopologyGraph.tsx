@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react';
 import { Graph } from '@antv/x6';
 import { ActionIcon, Box, Group, Paper, Stack, Text, Tooltip } from '@mantine/core';
 import { Maximize2, RefreshCw, ZoomIn, ZoomOut } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
 import type { ConnectionRecordView, NodeView, RelayView } from '../types';
 import { shortId } from '../utils/format';
 
@@ -20,26 +21,33 @@ export function TopologyGraph({
   loading,
   onRefresh,
 }: TopologyGraphProps) {
-  const containerRef = useRef<HTMLDivElement | null>(null);
+  const { t } = useTranslation();
+  const wrapperRef = useRef<HTMLDivElement | null>(null);
+  const mountRef = useRef<HTMLDivElement | null>(null);
   const graphRef = useRef<Graph | null>(null);
+  const lastSizeRef = useRef<{ width: number; height: number }>({ width: 0, height: 0 });
 
   useEffect(() => {
-    const container = containerRef.current;
-    if (!container || activeConnections.length === 0) {
+    const wrapper = wrapperRef.current;
+    const mount = mountRef.current;
+    if (!wrapper || !mount || activeConnections.length === 0) {
       if (graphRef.current) {
         graphRef.current.dispose();
         graphRef.current = null;
       }
+      lastSizeRef.current = { width: 0, height: 0 };
       return;
     }
 
-    const initialWidth = container.clientWidth || 960;
-    const initialHeight = container.clientHeight || 580;
+    const initialWidth = Math.max(Math.floor(wrapper.clientWidth), 320);
+    const initialHeight = Math.max(Math.floor(wrapper.clientHeight), 520);
+    lastSizeRef.current = { width: initialWidth, height: initialHeight };
 
     const graph = new Graph({
-      container,
+      container: mount,
       width: initialWidth,
       height: initialHeight,
+      autoResize: false,
       background: {
         color: '#fafbfc',
       },
@@ -84,11 +92,9 @@ export function TopologyGraph({
     const peerList = Array.from(peerIds);
     const relayList = Array.from(relayEndpoints);
 
-    const width = initialWidth;
-    const height = initialHeight;
-    const cx = width / 2;
-    const cy = height / 2;
-    const radius = Math.max(160, Math.min(width, height) * 0.34);
+    const cx = initialWidth / 2;
+    const cy = initialHeight / 2;
+    const radius = Math.max(160, Math.min(initialWidth, initialHeight) * 0.34);
 
     // Place relays neatly across the center row if present.
     relayList.forEach((ep, idx) => {
@@ -158,7 +164,7 @@ export function TopologyGraph({
       });
     });
 
-    // Draw clean, static straight/orthogonal edges with path kind + RTT labels.
+    // Draw clean, static straight edges with path kind + RTT labels.
     activeConnections.forEach((conn) => {
       const rttLabel = typeof conn.rttMs === 'number' ? `${conn.rttMs} ms` : '';
       const edgeLabel = [conn.pathKind.toUpperCase(), rttLabel].filter(Boolean).join(' · ');
@@ -224,17 +230,29 @@ export function TopologyGraph({
       }
     });
 
+    // Fit once after initial graph population; never inside ResizeObserver.
     graph.zoomToFit({ padding: 48, maxScale: 1.0 });
 
+    // Observe only the outer stable wrapper (never touched by X6 inline styles)
+    // and ignore sub-2px jitter so the canvas can never enter a shrink loop.
     const observer = new ResizeObserver(() => {
-      if (containerRef.current && graphRef.current) {
-        graphRef.current.resize(
-          containerRef.current.clientWidth,
-          containerRef.current.clientHeight || 540,
-        );
+      const currentWrapper = wrapperRef.current;
+      const currentGraph = graphRef.current;
+      if (!currentWrapper || !currentGraph) return;
+
+      const nextW = Math.floor(currentWrapper.clientWidth);
+      const nextH = Math.floor(currentWrapper.clientHeight);
+      if (nextW <= 0 || nextH <= 0) return;
+
+      const { width: prevW, height: prevH } = lastSizeRef.current;
+      if (Math.abs(nextW - prevW) < 2 && Math.abs(nextH - prevH) < 2) {
+        return;
       }
+
+      lastSizeRef.current = { width: nextW, height: nextH };
+      currentGraph.resize(nextW, nextH);
     });
-    observer.observe(container);
+    observer.observe(wrapper);
 
     return () => {
       observer.disconnect();
@@ -255,12 +273,13 @@ export function TopologyGraph({
     <Stack gap="sm">
       <Group justify="space-between" align="center">
         <Text size="xs" c="#64748b">
-          {activeConnections.length} active{' '}
-          {activeConnections.length === 1 ? 'connection' : 'connections'} ·{' '}
-          {relays.filter((r) => r.enabled).length} enabled relays
+          {t('topology.summary', {
+            connections: activeConnections.length,
+            relays: relays.filter((r) => r.enabled).length,
+          })}
         </Text>
         <Group gap={6}>
-          <Tooltip label="Zoom in">
+          <Tooltip label={t('topology.zoomIn')}>
             <ActionIcon
               variant="default"
               size="sm"
@@ -270,7 +289,7 @@ export function TopologyGraph({
               <ZoomIn size={14} />
             </ActionIcon>
           </Tooltip>
-          <Tooltip label="Zoom out">
+          <Tooltip label={t('topology.zoomOut')}>
             <ActionIcon
               variant="default"
               size="sm"
@@ -280,7 +299,7 @@ export function TopologyGraph({
               <ZoomOut size={14} />
             </ActionIcon>
           </Tooltip>
-          <Tooltip label="Fit view">
+          <Tooltip label={t('topology.fitView')}>
             <ActionIcon
               variant="default"
               size="sm"
@@ -290,7 +309,7 @@ export function TopologyGraph({
               <Maximize2 size={14} />
             </ActionIcon>
           </Tooltip>
-          <Tooltip label="Refresh topology">
+          <Tooltip label={t('topology.refresh')}>
             <ActionIcon variant="default" size="sm" loading={loading} onClick={onRefresh}>
               <RefreshCw size={14} />
             </ActionIcon>
@@ -306,24 +325,26 @@ export function TopologyGraph({
           bg="#fafbfc"
           style={{
             borderColor: '#e2e8f0',
-            minHeight: 'calc(100vh - 156px)',
+            minHeight: 520,
+            height: 'calc(100vh - 180px)',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
           }}
         >
-          <Stack align="center" gap={6} maw={420} ta="center">
+          <Stack align="center" gap={6} maw={440} ta="center">
             <Text size="sm" fw={600} c="#0f172a">
-              No active mesh connections
+              {t('topology.emptyTitle')}
             </Text>
             <Text size="xs" c="#64748b">
-              The topology canvas only renders live records from connection_records with status
-              &quot;active&quot;. Edges will appear here once peers establish active sessions.
+              {t('topology.emptyDescription')}
             </Text>
           </Stack>
         </Paper>
       ) : (
-        <Box ref={containerRef} className="x6-canvas-container" />
+        <Box ref={wrapperRef} className="x6-canvas-wrapper">
+          <div ref={mountRef} className="x6-canvas-mount" />
+        </Box>
       )}
     </Stack>
   );

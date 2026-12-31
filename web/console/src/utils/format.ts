@@ -1,3 +1,5 @@
+import i18n, { getCurrentLocale } from '../i18n';
+
 export function shortId(id?: string | null, length = 8): string {
   if (!id) return '-';
   if (id.length <= length + 4) return id;
@@ -8,7 +10,8 @@ export function formatDateTime(iso?: string | null): string {
   if (!iso) return '-';
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleString('en-US', {
+  const locale = getCurrentLocale() === 'zh-CN' ? 'zh-CN' : 'en-US';
+  return d.toLocaleString(locale, {
     month: 'short',
     day: 'numeric',
     hour: '2-digit',
@@ -19,18 +22,18 @@ export function formatDateTime(iso?: string | null): string {
 }
 
 export function formatRelativeTime(iso?: string | null): string {
-  if (!iso) return 'Never';
+  if (!iso) return i18n.t('common.never');
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
   const diffSec = Math.round((Date.now() - d.getTime()) / 1000);
-  if (diffSec < 5) return 'Just now';
-  if (diffSec < 60) return `${diffSec}s ago`;
+  if (diffSec < 5) return i18n.t('common.justNow');
+  if (diffSec < 60) return i18n.t('common.secondsAgo', { count: diffSec });
   const diffMin = Math.round(diffSec / 60);
-  if (diffMin < 60) return `${diffMin}m ago`;
+  if (diffMin < 60) return i18n.t('common.minutesAgo', { count: diffMin });
   const diffHr = Math.round(diffMin / 60);
-  if (diffHr < 24) return `${diffHr}h ago`;
+  if (diffHr < 24) return i18n.t('common.hoursAgo', { count: diffHr });
   const diffDay = Math.round(diffHr / 24);
-  return `${diffDay}d ago`;
+  return i18n.t('common.daysAgo', { count: diffDay });
 }
 
 export function formatBytesMiB(bytes?: number | null): string {
@@ -42,5 +45,5 @@ export function getErrorMessage(err: unknown): string {
   if (err instanceof Error && err.message) {
     return err.message;
   }
-  return 'An unexpected error occurred.';
+  return i18n.t('common.unexpectedError');
 }

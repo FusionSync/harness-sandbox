@@ -20,18 +20,19 @@ import {
 } from '@mantine/core';
 import { notifications } from '@mantine/notifications';
 import { AlertCircle, KeyRound, Pencil, Plus, RefreshCw, Search } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
 import { api } from '../api';
 import type { PlatformRole, UserStatus, UserView } from '../types';
 import { formatDateTime, getErrorMessage } from '../utils/format';
 
 export function UsersPage() {
+  const { t } = useTranslation();
   const [loading, setLoading] = useState(true);
   const [users, setUsers] = useState<UserView[]>([]);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [providerFilter, setProviderFilter] = useState<string>('all');
 
-  // Create local user modal
   const [createOpen, setCreateOpen] = useState(false);
   const [newUsername, setNewUsername] = useState('');
   const [newDisplayName, setNewDisplayName] = useState('');
@@ -40,7 +41,6 @@ export function UsersPage() {
   const [createError, setCreateError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
 
-  // Edit user modal
   const [editingUser, setEditingUser] = useState<UserView | null>(null);
   const [editDisplayName, setEditDisplayName] = useState('');
   const [editRole, setEditRole] = useState<PlatformRole>('member');
@@ -48,7 +48,6 @@ export function UsersPage() {
   const [editError, setEditError] = useState<string | null>(null);
   const [savingEdit, setSavingEdit] = useState(false);
 
-  // Reset password modal
   const [resetTarget, setResetTarget] = useState<UserView | null>(null);
   const [resetPassword, setResetPassword] = useState('');
   const [resetError, setResetError] = useState<string | null>(null);
@@ -63,14 +62,14 @@ export function UsersPage() {
       setUsers(list);
     } catch (err) {
       notifications.show({
-        title: 'Failed to load users',
+        title: t('users.toastLoadFailed'),
         message: getErrorMessage(err),
         color: 'red',
       });
     } finally {
       setLoading(false);
     }
-  }, [statusFilter]);
+  }, [statusFilter, t]);
 
   useEffect(() => {
     void loadUsers();
@@ -104,11 +103,11 @@ export function UsersPage() {
     e.preventDefault();
     setCreateError(null);
     if (newUsername.trim().length < 2) {
-      setCreateError('Username must be at least 2 characters.');
+      setCreateError(t('auth.validation.usernameMin'));
       return;
     }
     if (newPassword.length < 6) {
-      setCreateError('Password must be at least 6 characters.');
+      setCreateError(t('auth.validation.passwordMin'));
       return;
     }
     setCreating(true);
@@ -121,8 +120,8 @@ export function UsersPage() {
       });
       setCreateOpen(false);
       notifications.show({
-        title: 'Local user created',
-        message: `Created ${created.username ?? created.displayName}.`,
+        title: t('users.toastCreated'),
+        message: t('users.toastCreatedMsg', { name: created.username ?? created.displayName }),
         color: 'teal',
       });
       await loadUsers();
@@ -154,8 +153,10 @@ export function UsersPage() {
       });
       setEditingUser(null);
       notifications.show({
-        title: 'User updated',
-        message: `Updated ${editDisplayName.trim() || editingUser.authSubject}.`,
+        title: t('users.toastUpdated'),
+        message: t('users.toastUpdatedMsg', {
+          name: editDisplayName.trim() || editingUser.authSubject,
+        }),
         color: 'teal',
       });
       await loadUsers();
@@ -177,7 +178,7 @@ export function UsersPage() {
     if (!resetTarget) return;
     setResetError(null);
     if (resetPassword.length < 6) {
-      setResetError('New password must be at least 6 characters.');
+      setResetError(t('account.validationNewMin'));
       return;
     }
     setResetting(true);
@@ -185,8 +186,10 @@ export function UsersPage() {
       await api.resetUserPassword(resetTarget.id, resetPassword);
       setResetTarget(null);
       notifications.show({
-        title: 'Password reset',
-        message: `Updated password for ${resetTarget.username ?? resetTarget.displayName}.`,
+        title: t('users.toastPasswordReset'),
+        message: t('users.toastPasswordResetMsg', {
+          name: resetTarget.username ?? resetTarget.displayName,
+        }),
         color: 'teal',
       });
     } catch (err) {
@@ -200,7 +203,7 @@ export function UsersPage() {
     <Stack gap="md">
       <Group justify="space-between" align="center">
         <Title order={3} c="#0f172a">
-          Users
+          {t('users.title')}
         </Title>
         <Group gap="xs">
           <Button
@@ -209,17 +212,17 @@ export function UsersPage() {
             loading={loading}
             onClick={() => void loadUsers()}
           >
-            Refresh
+            {t('common.refresh')}
           </Button>
           <Button leftSection={<Plus size={13} />} onClick={openCreateModal}>
-            + Create Local User
+            {t('users.createLocalUser')}
           </Button>
         </Group>
       </Group>
 
       <Group gap="sm" wrap="wrap">
         <TextInput
-          placeholder="Search display name, username, subject..."
+          placeholder={t('users.searchPlaceholder')}
           leftSection={<Search size={14} />}
           size="xs"
           w={300}
@@ -232,9 +235,9 @@ export function UsersPage() {
           value={statusFilter}
           onChange={(v) => v && setStatusFilter(v)}
           data={[
-            { value: 'all', label: 'All statuses' },
-            { value: 'active', label: 'Active' },
-            { value: 'disabled', label: 'Disabled' },
+            { value: 'all', label: t('users.allStatuses') },
+            { value: 'active', label: t('users.statusActive') },
+            { value: 'disabled', label: t('users.statusDisabled') },
           ]}
         />
         <Select
@@ -243,9 +246,9 @@ export function UsersPage() {
           value={providerFilter}
           onChange={(v) => v && setProviderFilter(v)}
           data={[
-            { value: 'all', label: 'All providers' },
-            { value: 'local', label: 'Local' },
-            { value: 'external', label: 'External' },
+            { value: 'all', label: t('users.allProviders') },
+            { value: 'local', label: t('users.providerLocal') },
+            { value: 'external', label: t('users.providerExternal') },
           ]}
         />
       </Group>
@@ -258,20 +261,20 @@ export function UsersPage() {
         ) : filteredUsers.length === 0 ? (
           <Box py="xl" px="md" ta="center">
             <Text size="sm" c="#64748b">
-              No users match the current filter.
+              {t('users.empty')}
             </Text>
           </Box>
         ) : (
           <Table>
             <Table.Thead>
               <Table.Tr>
-                <Table.Th>Display Name</Table.Th>
-                <Table.Th>Username</Table.Th>
-                <Table.Th>Auth Provider</Table.Th>
-                <Table.Th>Role</Table.Th>
-                <Table.Th>Status</Table.Th>
-                <Table.Th>Created</Table.Th>
-                <Table.Th w={88}>Actions</Table.Th>
+                <Table.Th>{t('users.colDisplayName')}</Table.Th>
+                <Table.Th>{t('users.colUsername')}</Table.Th>
+                <Table.Th>{t('users.colAuthProvider')}</Table.Th>
+                <Table.Th>{t('users.colRole')}</Table.Th>
+                <Table.Th>{t('users.colStatus')}</Table.Th>
+                <Table.Th>{t('common.created')}</Table.Th>
+                <Table.Th w={88}>{t('common.actions')}</Table.Th>
               </Table.Tr>
             </Table.Thead>
             <Table.Tbody>
@@ -309,7 +312,7 @@ export function UsersPage() {
                         variant="light"
                         color={u.platformRole === 'admin' ? 'dark' : 'gray'}
                       >
-                        {u.platformRole}
+                        {t(`roles.${u.platformRole}`)}
                       </Badge>
                     </Table.Td>
                     <Table.Td>
@@ -321,7 +324,9 @@ export function UsersPage() {
                           }}
                         />
                         <Text size="xs" c="#334155">
-                          {u.status}
+                          {u.status === 'active'
+                            ? t('users.statusActive')
+                            : t('users.statusDisabled')}
                         </Text>
                       </Group>
                     </Table.Td>
@@ -332,7 +337,7 @@ export function UsersPage() {
                     </Table.Td>
                     <Table.Td>
                       <Group gap={4} wrap="nowrap">
-                        <Tooltip label="Edit user">
+                        <Tooltip label={t('users.editTooltip')}>
                           <ActionIcon
                             variant="subtle"
                             color="gray"
@@ -343,7 +348,7 @@ export function UsersPage() {
                           </ActionIcon>
                         </Tooltip>
                         {isLocal && (
-                          <Tooltip label="Reset local password">
+                          <Tooltip label={t('users.resetPasswordTooltip')}>
                             <ActionIcon
                               variant="subtle"
                               color="gray"
@@ -367,7 +372,7 @@ export function UsersPage() {
       <Modal
         opened={createOpen}
         onClose={() => setCreateOpen(false)}
-        title="Create Local User"
+        title={t('users.createModalTitle')}
         size="sm"
       >
         <form onSubmit={handleCreateUser}>
@@ -378,40 +383,40 @@ export function UsersPage() {
               </Alert>
             )}
             <TextInput
-              label="Username"
+              label={t('users.fieldUsername')}
               placeholder="jdoe"
               required
               value={newUsername}
               onChange={(e) => setNewUsername(e.currentTarget.value)}
             />
             <TextInput
-              label="Display Name"
+              label={t('users.fieldDisplayName')}
               placeholder="Jane Doe"
               value={newDisplayName}
               onChange={(e) => setNewDisplayName(e.currentTarget.value)}
             />
             <PasswordInput
-              label="Initial Password"
-              placeholder="Minimum 6 characters"
+              label={t('users.fieldInitialPassword')}
+              placeholder={t('auth.passwordMinPlaceholder')}
               required
               value={newPassword}
               onChange={(e) => setNewPassword(e.currentTarget.value)}
             />
             <Select
-              label="Platform Role"
+              label={t('users.fieldRole')}
               value={newRole}
               onChange={(v) => v && setNewRole(v as PlatformRole)}
               data={[
-                { value: 'member', label: 'member' },
-                { value: 'admin', label: 'admin' },
+                { value: 'member', label: t('roles.member') },
+                { value: 'admin', label: t('roles.admin') },
               ]}
             />
             <Group justify="flex-end" mt="xs">
               <Button variant="default" onClick={() => setCreateOpen(false)}>
-                Cancel
+                {t('common.cancel')}
               </Button>
               <Button type="submit" loading={creating}>
-                Create User
+                {t('users.createButton')}
               </Button>
             </Group>
           </Stack>
@@ -421,7 +426,9 @@ export function UsersPage() {
       <Modal
         opened={Boolean(editingUser)}
         onClose={() => setEditingUser(null)}
-        title={`Edit User — ${editingUser?.displayName || editingUser?.authSubject || ''}`}
+        title={t('users.editModalTitle', {
+          name: editingUser?.displayName || editingUser?.authSubject || '',
+        })}
         size="sm"
       >
         <form onSubmit={handleSaveEdit}>
@@ -432,34 +439,34 @@ export function UsersPage() {
               </Alert>
             )}
             <TextInput
-              label="Display Name"
+              label={t('users.fieldDisplayName')}
               value={editDisplayName}
               onChange={(e) => setEditDisplayName(e.currentTarget.value)}
             />
             <Select
-              label="Platform Role"
+              label={t('users.fieldRole')}
               value={editRole}
               onChange={(v) => v && setEditRole(v as PlatformRole)}
               data={[
-                { value: 'member', label: 'member' },
-                { value: 'admin', label: 'admin' },
+                { value: 'member', label: t('roles.member') },
+                { value: 'admin', label: t('roles.admin') },
               ]}
             />
             <Select
-              label="Account Status"
+              label={t('users.fieldAccountStatus')}
               value={editStatus}
               onChange={(v) => v && setEditStatus(v as UserStatus)}
               data={[
-                { value: 'active', label: 'active' },
-                { value: 'disabled', label: 'disabled' },
+                { value: 'active', label: t('users.statusActive') },
+                { value: 'disabled', label: t('users.statusDisabled') },
               ]}
             />
             <Group justify="flex-end" mt="xs">
               <Button variant="default" onClick={() => setEditingUser(null)}>
-                Cancel
+                {t('common.cancel')}
               </Button>
               <Button type="submit" loading={savingEdit}>
-                Save Changes
+                {t('common.saveChanges')}
               </Button>
             </Group>
           </Stack>
@@ -469,7 +476,9 @@ export function UsersPage() {
       <Modal
         opened={Boolean(resetTarget)}
         onClose={() => setResetTarget(null)}
-        title={`Reset Password — ${resetTarget?.username || resetTarget?.displayName || ''}`}
+        title={t('users.resetModalTitle', {
+          name: resetTarget?.username || resetTarget?.displayName || '',
+        })}
         size="sm"
       >
         <form onSubmit={handleResetPassword}>
@@ -480,18 +489,18 @@ export function UsersPage() {
               </Alert>
             )}
             <PasswordInput
-              label="New Password"
-              placeholder="Minimum 6 characters"
+              label={t('users.fieldNewPassword')}
+              placeholder={t('auth.passwordMinPlaceholder')}
               required
               value={resetPassword}
               onChange={(e) => setResetPassword(e.currentTarget.value)}
             />
             <Group justify="flex-end" mt="xs">
               <Button variant="default" onClick={() => setResetTarget(null)}>
-                Cancel
+                {t('common.cancel')}
               </Button>
               <Button type="submit" loading={resetting}>
-                Reset Password
+                {t('users.resetButton')}
               </Button>
             </Group>
           </Stack>

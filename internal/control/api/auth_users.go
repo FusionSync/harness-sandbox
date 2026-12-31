@@ -160,7 +160,7 @@ func (s *Server) handleGetUser(c *gin.Context) {
 		return
 	}
 	if !p.IsAdmin() && p.UserID != id {
-		writeErr(c, http.StatusForbidden, "forbidden", "cannot view another user")
+		writeLocalizedErr(c, http.StatusForbidden, "forbidden", "err.user_cannot_view_other", nil, "cannot view another user")
 		return
 	}
 	u, err := s.deps.Auth.GetUser(c.Request.Context(), id)
@@ -185,7 +185,7 @@ func (s *Server) handleUpdateUser(c *gin.Context) {
 		return
 	}
 	if !p.IsAdmin() && p.UserID != id {
-		writeErr(c, http.StatusForbidden, "forbidden", "cannot update another user")
+		writeLocalizedErr(c, http.StatusForbidden, "forbidden", "err.user_cannot_update_other", nil, "cannot update another user")
 		return
 	}
 	var req updateUserRequest
@@ -194,7 +194,7 @@ func (s *Server) handleUpdateUser(c *gin.Context) {
 		return
 	}
 	if !p.IsAdmin() && (req.PlatformRole != nil || req.Status != nil) {
-		writeErr(c, http.StatusForbidden, "forbidden", "only admin can modify platformRole or status")
+		writeLocalizedErr(c, http.StatusForbidden, "forbidden", "err.user_role_status_admin_only", nil, "only admin can modify platformRole or status")
 		return
 	}
 	u, err := s.deps.Auth.UpdateUser(c.Request.Context(), p.UserID, id, req.DisplayName, req.PlatformRole, req.Status, req.Extra)

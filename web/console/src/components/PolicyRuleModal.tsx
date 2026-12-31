@@ -14,6 +14,7 @@ import {
 } from '@mantine/core';
 import { notifications } from '@mantine/notifications';
 import { AlertCircle } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
 import { api } from '../api';
 import type {
   DomainCapabilities,
@@ -75,8 +76,9 @@ export function PolicyRuleModal({
   editingRule = null,
   title,
 }: PolicyRuleModalProps) {
+  const { t } = useTranslation();
   const isEditing = Boolean(editingRule);
-  const modalTitle = title ?? (isEditing ? 'Edit Policy Rule' : 'Add Policy Rule');
+  const modalTitle = title ?? (isEditing ? t('policies.modal.editTitle') : t('policies.modal.addTitle'));
 
   const [source, setSource] = useState<PolicySource>(isAdmin ? 'admin' : 'owner');
   const [domain, setDomain] = useState<string>('mesh');
@@ -144,13 +146,13 @@ export function PolicyRuleModal({
       label: d.description ? `${d.domain} — ${d.description}` : d.domain,
     }));
     if (isAdmin) {
-      opts.push({ value: '*', label: '* — All domains' });
+      opts.push({ value: '*', label: t('policies.modal.allDomainsOpt') });
     }
     if (domain && !opts.some((o) => o.value === domain)) {
       opts.push({ value: domain, label: domain });
     }
     return opts;
-  }, [capabilities, isAdmin, domain]);
+  }, [capabilities, isAdmin, domain, t]);
 
   const selectedDomainDef = useMemo(
     () => capabilities.find((d) => d.domain === domain),
@@ -159,21 +161,24 @@ export function PolicyRuleModal({
 
   const actionOptions = useMemo(() => {
     if (!selectedDomainDef) {
-      const fallback = [{ value: '*', label: '* — All actions' }];
+      const fallback = [{ value: '*', label: t('policies.modal.allActionsOpt') }];
       if (action && action !== '*') {
         fallback.push({ value: action, label: action });
       }
       return fallback;
     }
-    const opts = selectedDomainDef.capabilities.map((c) => ({
-      value: c.action,
-      label: c.description ? `${c.action} — ${c.description}` : c.action,
-    }));
+    const opts = selectedDomainDef.capabilities.map((c) => {
+      const desc = c.label && c.label !== c.action ? `${c.label} (${c.description || c.action})` : c.description;
+      return {
+        value: c.action,
+        label: desc ? `${c.action} — ${desc}` : c.action,
+      };
+    });
     if (action && !opts.some((o) => o.value === action)) {
       opts.push({ value: action, label: action });
     }
     return opts;
-  }, [selectedDomainDef, action]);
+  }, [selectedDomainDef, action, t]);
 
   const selectedCapabilityDef = useMemo(
     () => selectedDomainDef?.capabilities.find((c) => c.action === action),
@@ -227,7 +232,7 @@ export function PolicyRuleModal({
         label: `${n.displayName || n.deviceNetId} (${n.id.slice(0, 8)})`,
       }));
       if (isAdmin && !prefill?.lockResource) {
-        opts.unshift({ value: '*', label: '* — Any node' });
+        opts.unshift({ value: '*', label: t('policies.modal.anyNodeOpt') });
       }
       if (resourceId && !opts.some((o) => o.value === resourceId)) {
         opts.push({ value: resourceId, label: resourceId });
@@ -240,15 +245,15 @@ export function PolicyRuleModal({
         label: `${i.id.slice(0, 8)} (${i.provider} / ${i.phase})`,
       }));
       if (isAdmin && !prefill?.lockResource) {
-        opts.unshift({ value: '*', label: '* — Any instance' });
+        opts.unshift({ value: '*', label: t('policies.modal.anyInstanceOpt') });
       }
       if (resourceId && !opts.some((o) => o.value === resourceId)) {
         opts.push({ value: resourceId, label: resourceId });
       }
       return opts;
     }
-    return [{ value: '*', label: '* — All resources' }];
-  }, [resourceType, nodes, instances, isAdmin, prefill?.lockResource, resourceId]);
+    return [{ value: '*', label: t('policies.modal.allResourcesOpt') }];
+  }, [resourceType, nodes, instances, isAdmin, prefill?.lockResource, resourceId, t]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -258,7 +263,7 @@ export function PolicyRuleModal({
     const finalResourceId = resourceType === '*' ? '*' : resourceId.trim();
 
     if (!domain.trim() || !action.trim() || !finalSubjectId || !finalResourceId) {
-      setError('Domain, subject, resource, and action are required.');
+      setError(t('policies.modal.validationRequired'));
       return;
     }
 
@@ -283,16 +288,14 @@ export function PolicyRuleModal({
     if (expiresAtLocal.trim()) {
       const d = new Date(expiresAtLocal);
       if (Number.isNaN(d.getTime())) {
-        setError('Invalid expiration date.');
+        setError(t('policies.modal.validationInvalidDate'));
         return;
       }
       expiresAt = d.toISOString();
     }
 
     const nextExtra: Record<string, unknown> = editingRule?.extra ? { ...editingRule.extra } : {};
-    if (effect === 'deny' && reason.trim()) {
-      nextExtra.reason = reason.trim();
-    } else if (reason.trim()) {
+    if (reason.trim()) {
       nextExtra.reason = reason.trim();
     } else {
       delete nextExtra.reason;
@@ -315,8 +318,12 @@ export function PolicyRuleModal({
           extra: nextExtra,
         });
         notifications.show({
-          title: 'Policy rule updated',
-          message: `${effect.toUpperCase()} ${domain}:${action} updated.`,
+          title: t('policies.modal.toastUpdated'),
+          message: t('policies.modal.toastUpdatedMsg', {
+            effect: effect.toUpperCase(),
+            domain,
+            action,
+          }),
           color: 'teal',
         });
       } else {
@@ -334,8 +341,12 @@ export function PolicyRuleModal({
           extra: Object.keys(nextExtra).length > 0 ? nextExtra : undefined,
         });
         notifications.show({
-          title: 'Policy rule saved',
-          message: `${effect.toUpperCase()} ${domain}:${action} applied.`,
+          title: t('policies.modal.toastSaved'),
+          message: t('policies.modal.toastSavedMsg', {
+            effect: effect.toUpperCase(),
+            domain,
+            action,
+          }),
           color: 'teal',
         });
       }
@@ -360,37 +371,37 @@ export function PolicyRuleModal({
 
           <Group grow>
             <Select
-              label="Source Priority"
+              label={t('policies.modal.sourcePriority')}
               value={isAdmin ? source : 'owner'}
               onChange={(v) => v && setSource(v as PolicySource)}
               disabled={!isAdmin}
               data={[
-                { value: 'admin', label: 'admin (priority 100)' },
-                { value: 'external', label: 'external (priority 50)' },
-                { value: 'owner', label: 'owner (priority 10)' },
+                { value: 'admin', label: t('policies.modal.sourceAdminOpt') },
+                { value: 'external', label: t('policies.modal.sourceExternalOpt') },
+                { value: 'owner', label: t('policies.modal.sourceOwnerOpt') },
               ]}
             />
             <Select
-              label="Effect"
+              label={t('policies.modal.effect')}
               value={effect}
               onChange={(v) => v && setEffect(v as PolicyEffect)}
               data={[
-                { value: 'allow', label: 'ALLOW' },
-                { value: 'deny', label: 'DENY (overrides allow)' },
+                { value: 'allow', label: t('policies.modal.effectAllow') },
+                { value: 'deny', label: t('policies.modal.effectDeny') },
               ]}
             />
           </Group>
 
           <Group grow>
             <Select
-              label="Domain"
+              label={t('policies.modal.domain')}
               value={domain}
               onChange={handleDomainChange}
               data={domainOptions}
               searchable
             />
             <Select
-              label="Action"
+              label={t('policies.modal.action')}
               value={action}
               onChange={(v) => v && setAction(v)}
               data={actionOptions}
@@ -400,20 +411,20 @@ export function PolicyRuleModal({
 
           <Group grow align="flex-end">
             <Select
-              label="Subject Type"
+              label={t('policies.modal.subjectType')}
               value={subjectType}
               onChange={handleSubjectTypeChange}
               data={[
-                { value: 'user', label: 'Specific User' },
-                { value: 'any', label: 'Any Subject (*)' },
+                { value: 'user', label: t('policies.modal.subjectUserOpt') },
+                { value: 'any', label: t('policies.modal.subjectAnyOpt') },
               ]}
             />
             {subjectType === 'any' ? (
-              <TextInput label="Subject ID" value="*" disabled />
+              <TextInput label={t('policies.modal.subjectId')} value="*" disabled />
             ) : userOptions.length > 0 ? (
               <Select
-                label="Subject User"
-                placeholder="Select user"
+                label={t('policies.modal.subjectUser')}
+                placeholder={t('policies.modal.selectUser')}
                 value={subjectId || null}
                 onChange={(v) => setSubjectId(v ?? '')}
                 data={userOptions}
@@ -421,8 +432,8 @@ export function PolicyRuleModal({
               />
             ) : (
               <TextInput
-                label="Subject User UUID"
-                placeholder="User UUID"
+                label={t('policies.modal.subjectUuid')}
+                placeholder={t('policies.modal.subjectUuid')}
                 value={subjectId}
                 onChange={(e) => setSubjectId(e.currentTarget.value)}
                 required
@@ -432,22 +443,22 @@ export function PolicyRuleModal({
 
           <Group grow align="flex-end">
             <Select
-              label="Resource Type"
+              label={t('policies.modal.resourceType')}
               value={resourceType}
               onChange={handleResourceTypeChange}
               disabled={Boolean(prefill?.lockResource)}
               data={[
-                { value: 'node', label: 'Node' },
-                { value: 'instance', label: 'Instance' },
-                ...(isAdmin ? [{ value: '*', label: 'All Resources (*)' }] : []),
+                { value: 'node', label: t('policies.modal.resourceNodeOpt') },
+                { value: 'instance', label: t('policies.modal.resourceInstanceOpt') },
+                ...(isAdmin ? [{ value: '*', label: t('policies.modal.resourceAllOpt') }] : []),
               ]}
             />
             {resourceType === '*' ? (
-              <TextInput label="Resource ID" value="*" disabled />
+              <TextInput label={t('policies.modal.resourceId')} value="*" disabled />
             ) : resourceOptions.length > 0 ? (
               <Select
-                label="Resource"
-                placeholder="Select resource"
+                label={t('policies.modal.resource')}
+                placeholder={t('policies.modal.selectResource')}
                 value={resourceId || null}
                 onChange={(v) => setResourceId(v ?? '')}
                 disabled={Boolean(prefill?.lockResource)}
@@ -456,8 +467,8 @@ export function PolicyRuleModal({
               />
             ) : (
               <TextInput
-                label="Resource UUID"
-                placeholder="Resource UUID"
+                label={t('policies.modal.resourceUuid')}
+                placeholder={t('policies.modal.resourceUuid')}
                 value={resourceId}
                 onChange={(e) => setResourceId(e.currentTarget.value)}
                 disabled={Boolean(prefill?.lockResource)}
@@ -468,11 +479,15 @@ export function PolicyRuleModal({
 
           {supportedConditions.length > 0 && (
             <>
-              <Divider label="Capability Conditions" labelPosition="left" color="#e2e8f0" />
+              <Divider
+                label={t('policies.modal.conditionsSection')}
+                labelPosition="left"
+                color="#e2e8f0"
+              />
               {supportedConditions.includes('paths') && (
                 <Textarea
-                  label="Allowed Paths"
-                  description="Comma or newline separated absolute path prefixes (e.g. /workspace/docs)"
+                  label={t('policies.modal.allowedPaths')}
+                  description={t('policies.modal.allowedPathsDesc')}
                   placeholder="/workspace/docs"
                   minRows={2}
                   value={pathsInput}
@@ -482,8 +497,8 @@ export function PolicyRuleModal({
               <Group grow align="center">
                 {supportedConditions.includes('session_id') && (
                   <TextInput
-                    label="Session ID"
-                    placeholder="Optional session constraint"
+                    label={t('policies.modal.sessionId')}
+                    placeholder={t('policies.modal.sessionIdPlaceholder')}
                     value={sessionId}
                     onChange={(e) => setSessionId(e.currentTarget.value)}
                   />
@@ -491,7 +506,7 @@ export function PolicyRuleModal({
                 {supportedConditions.includes('readonly') && (
                   <Switch
                     mt={supportedConditions.includes('session_id') ? 20 : 0}
-                    label="Enforce read-only access"
+                    label={t('policies.modal.readOnlySwitch')}
                     checked={readOnly}
                     onChange={(e) => setReadOnly(e.currentTarget.checked)}
                   />
@@ -503,7 +518,7 @@ export function PolicyRuleModal({
           <Group grow align="flex-end">
             <Group gap="xs" align="flex-end" wrap="nowrap">
               <TextInput
-                label="Expires At (optional)"
+                label={t('policies.modal.expiresAt')}
                 type="datetime-local"
                 style={{ flex: 1 }}
                 value={expiresAtLocal}
@@ -511,14 +526,14 @@ export function PolicyRuleModal({
               />
               {expiresAtLocal && (
                 <Button variant="default" size="xs" mb={1} onClick={() => setExpiresAtLocal('')}>
-                  Clear
+                  {t('common.clear')}
                 </Button>
               )}
             </Group>
             {effect === 'deny' && (
               <TextInput
-                label="Deny Reason (extra.reason)"
-                placeholder="e.g. security_quarantine"
+                label={t('policies.modal.denyReason')}
+                placeholder={t('policies.modal.denyReasonPlaceholder')}
                 value={reason}
                 onChange={(e) => setReason(e.currentTarget.value)}
               />
@@ -526,17 +541,15 @@ export function PolicyRuleModal({
           </Group>
 
           <Text size="xs" c="#64748b">
-            {isEditing
-              ? 'Updates enforce source priority and 7-column key uniqueness.'
-              : 'Rules upsert idempotently on (source, domain, subject, resource, action).'}
+            {isEditing ? t('policies.modal.editHint') : t('policies.modal.createHint')}
           </Text>
 
           <Group justify="flex-end" mt="xs">
             <Button variant="default" onClick={onClose}>
-              Cancel
+              {t('common.cancel')}
             </Button>
             <Button type="submit" loading={submitting}>
-              {isEditing ? 'Save Changes' : 'Save Rule'}
+              {isEditing ? t('common.saveChanges') : t('policies.modal.saveRule')}
             </Button>
           </Group>
         </Stack>

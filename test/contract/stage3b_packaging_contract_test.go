@@ -446,6 +446,15 @@ func TestRepositorySanitizationClean(t *testing.T) {
 		"fusyn.top@gmail.com": true,
 	}
 
+	// Official Chinese i18n locale catalogs and explicit i18n localization unit tests
+	// are the ONLY files permitted to contain CJK characters.
+	allowedCJKFiles := map[string]bool{
+		filepath.Join("internal", "control", "i18n", "locales", "zh-CN.json"): true,
+		filepath.Join("web", "console", "src", "locales", "zh-CN.json"):       true,
+		filepath.Join("internal", "control", "i18n", "i18n_test.go"):          true,
+		filepath.Join("internal", "control", "api", "i18n_test.go"):           true,
+	}
+
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -476,8 +485,10 @@ func TestRepositorySanitizationClean(t *testing.T) {
 		if m := privateTermRe.FindString(scanText); m != "" {
 			t.Errorf("sanitization failure (private term) in %s: %q", rel, m)
 		}
-		if m := cjkRe.FindString(text); m != "" {
-			t.Errorf("sanitization failure (non-English CJK character) in %s: %q", rel, m)
+		if !allowedCJKFiles[rel] {
+			if m := cjkRe.FindString(text); m != "" {
+				t.Errorf("sanitization failure (non-English CJK character) in %s: %q", rel, m)
+			}
 		}
 		for _, em := range emailRe.FindAllString(text, -1) {
 			if allowedEmails[em] || strings.HasSuffix(em, "@example.com") || strings.HasSuffix(em, "@example.org") {

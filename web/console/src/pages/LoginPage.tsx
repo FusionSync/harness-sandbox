@@ -14,11 +14,14 @@ import {
 } from '@mantine/core';
 import { useForm } from '@mantine/form';
 import { AlertCircle } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
 import { api } from '../api';
 import { useAuth } from '../auth';
+import { LanguageToggle } from '../components/LanguageToggle';
 import { getErrorMessage } from '../utils/format';
 
 export function LoginPage() {
+  const { t } = useTranslation();
   const navigate = useNavigate();
   const { applyAuthResponse } = useAuth();
   const [submitting, setSubmitting] = useState(false);
@@ -30,8 +33,8 @@ export function LoginPage() {
       password: '',
     },
     validate: {
-      username: (v) => (!v.trim() ? 'Username is required.' : null),
-      password: (v) => (!v ? 'Password is required.' : null),
+      username: (v) => (!v.trim() ? t('auth.validation.usernameRequired') : null),
+      password: (v) => (!v ? t('auth.validation.passwordRequired') : null),
     },
   });
 
@@ -53,16 +56,19 @@ export function LoginPage() {
   });
 
   return (
-    <Center mih="100vh" bg="#f8fafc" p="md">
+    <Center mih="100vh" bg="#f8fafc" p="md" pos="relative">
+      <Box pos="absolute" top={16} right={16}>
+        <LanguageToggle />
+      </Box>
       <Box w="100%" maw={380}>
         <Paper withBorder p="xl" radius="md" bg="#ffffff" style={{ borderColor: '#e2e8f0' }}>
           <Stack gap="md">
             <div>
               <Title order={3} c="#0f172a">
-                Harness Control
+                {t('app.name')}
               </Title>
               <Text size="xs" c="#64748b" mt={4}>
-                Sign in with your local account credentials.
+                {t('auth.loginSubtitle')}
               </Text>
             </div>
 
@@ -75,21 +81,21 @@ export function LoginPage() {
             <form onSubmit={handleSubmit}>
               <Stack gap="sm">
                 <TextInput
-                  label="Username"
-                  placeholder="Enter username"
+                  label={t('auth.username')}
+                  placeholder={t('auth.usernamePlaceholder')}
                   required
                   autoComplete="username"
                   {...form.getInputProps('username')}
                 />
                 <PasswordInput
-                  label="Password"
-                  placeholder="Enter password"
+                  label={t('auth.password')}
+                  placeholder={t('auth.passwordPlaceholder')}
                   required
                   autoComplete="current-password"
                   {...form.getInputProps('password')}
                 />
                 <Button type="submit" fullWidth size="sm" mt="xs" loading={submitting}>
-                  Sign In
+                  {t('auth.signInButton')}
                 </Button>
               </Stack>
             </form>

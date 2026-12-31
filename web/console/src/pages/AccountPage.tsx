@@ -14,11 +14,13 @@ import {
 } from '@mantine/core';
 import { notifications } from '@mantine/notifications';
 import { AlertCircle, Info } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
 import { api } from '../api';
 import { useAuth } from '../auth';
 import { getErrorMessage } from '../utils/format';
 
 export function AccountPage() {
+  const { t } = useTranslation();
   const { user, updateCurrentUser } = useAuth();
 
   const [displayName, setDisplayName] = useState(user?.displayName ?? '');
@@ -44,7 +46,7 @@ export function AccountPage() {
     setProfileError(null);
     const trimmed = displayName.trim();
     if (!trimmed) {
-      setProfileError('Display name cannot be empty.');
+      setProfileError(t('account.validationDisplayNameEmpty'));
       return;
     }
     setSavingProfile(true);
@@ -52,8 +54,8 @@ export function AccountPage() {
       const updated = await api.updateUser(user.id, { displayName: trimmed });
       updateCurrentUser(updated);
       notifications.show({
-        title: 'Profile updated',
-        message: `Display name saved as "${updated.displayName}".`,
+        title: t('account.toastProfileUpdated'),
+        message: t('account.toastProfileUpdatedMsg', { name: updated.displayName }),
         color: 'teal',
       });
     } catch (err) {
@@ -67,15 +69,15 @@ export function AccountPage() {
     e.preventDefault();
     setPasswordError(null);
     if (!oldPassword) {
-      setPasswordError('Current password is required.');
+      setPasswordError(t('account.validationCurrentRequired'));
       return;
     }
     if (newPassword.length < 6) {
-      setPasswordError('New password must be at least 6 characters.');
+      setPasswordError(t('account.validationNewMin'));
       return;
     }
     if (newPassword !== confirmPassword) {
-      setPasswordError('New passwords do not match.');
+      setPasswordError(t('account.validationNewMismatch'));
       return;
     }
     setSavingPassword(true);
@@ -85,8 +87,8 @@ export function AccountPage() {
       setNewPassword('');
       setConfirmPassword('');
       notifications.show({
-        title: 'Password updated',
-        message: 'Your local password has been changed.',
+        title: t('account.toastPasswordUpdated'),
+        message: t('account.toastPasswordUpdatedMsg'),
         color: 'teal',
       });
     } catch (err) {
@@ -99,7 +101,7 @@ export function AccountPage() {
   return (
     <Stack gap="md" maw={560}>
       <Title order={3} c="#0f172a">
-        Account
+        {t('account.title')}
       </Title>
 
       <Paper withBorder p="md" radius="sm" style={{ borderColor: '#e2e8f0' }}>
@@ -107,14 +109,14 @@ export function AccountPage() {
           <Stack gap="sm">
             <Group justify="space-between" align="center">
               <Text size="sm" fw={600} c="#0f172a">
-                Profile
+                {t('account.profileSection')}
               </Text>
               <Group gap={6}>
                 <Badge size="xs" variant="outline" color="gray">
                   {user.authProvider}
                 </Badge>
                 <Badge size="xs" variant="light" color="gray">
-                  {user.platformRole}
+                  {t(`roles.${user.platformRole}`)}
                 </Badge>
               </Group>
             </Group>
@@ -127,19 +129,19 @@ export function AccountPage() {
 
             <Group gap="xs">
               <Text size="xs" c="#64748b">
-                Account ID:
+                {t('account.accountId')}
               </Text>
               <Code fz="xs">{user.id}</Code>
             </Group>
 
             <TextInput
-              label="Username"
+              label={t('account.username')}
               value={user.username || user.authSubject}
               disabled
             />
 
             <TextInput
-              label="Display Name"
+              label={t('account.displayName')}
               value={displayName}
               onChange={(e) => setDisplayName(e.currentTarget.value)}
               required
@@ -151,7 +153,7 @@ export function AccountPage() {
                 loading={savingProfile}
                 disabled={!displayName.trim() || displayName.trim() === user.displayName}
               >
-                Save Display Name
+                {t('account.saveDisplayName')}
               </Button>
             </Group>
           </Stack>
@@ -161,13 +163,12 @@ export function AccountPage() {
       <Paper withBorder p="md" radius="sm" style={{ borderColor: '#e2e8f0' }}>
         <Stack gap="sm">
           <Text size="sm" fw={600} c="#0f172a">
-            Password
+            {t('account.passwordSection')}
           </Text>
 
           {!isLocal ? (
             <Alert color="blue" variant="light" icon={<Info size={16} />}>
-              This account authenticates via <Code>{user.authProvider}</Code>. Manage your password
-              through your external identity provider.
+              {t('account.externalPasswordNotice', { provider: user.authProvider })}
             </Alert>
           ) : (
             <form onSubmit={handleChangePassword}>
@@ -179,22 +180,22 @@ export function AccountPage() {
                 )}
 
                 <PasswordInput
-                  label="Current Password"
+                  label={t('account.currentPassword')}
                   autoComplete="current-password"
                   required
                   value={oldPassword}
                   onChange={(e) => setOldPassword(e.currentTarget.value)}
                 />
                 <PasswordInput
-                  label="New Password"
-                  placeholder="Minimum 6 characters"
+                  label={t('account.newPassword')}
+                  placeholder={t('auth.passwordMinPlaceholder')}
                   autoComplete="new-password"
                   required
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.currentTarget.value)}
                 />
                 <PasswordInput
-                  label="Confirm New Password"
+                  label={t('account.confirmNewPassword')}
                   autoComplete="new-password"
                   required
                   value={confirmPassword}
@@ -202,7 +203,7 @@ export function AccountPage() {
                 />
                 <Group justify="flex-end">
                   <Button type="submit" loading={savingPassword}>
-                    Change Password
+                    {t('account.changePassword')}
                   </Button>
                 </Group>
               </Stack>

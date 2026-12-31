@@ -10,6 +10,7 @@ import (
 // CapabilityDefinition describes one registerable permission action inside a domain.
 type CapabilityDefinition struct {
 	Action      string   `json:"action"`
+	Label       string   `json:"label,omitempty"`
 	Description string   `json:"description,omitempty"`
 	Conditions  []string `json:"conditions,omitempty"` // e.g. ["paths", "readonly", "session_id"]
 }
@@ -38,32 +39,32 @@ func NewRegistry() *Registry {
 		Domain:      "mesh",
 		Description: "DeviceNet peer-to-peer and relayed mesh networking",
 		Capabilities: []CapabilityDefinition{
-			{Action: "*", Description: "All mesh networking actions"},
-			{Action: "connect", Description: "Establish DeviceNet connection and signal peer"},
-			{Action: "signal", Description: "Exchange signaling envelopes with peer"},
-			{Action: "relay", Description: "Use circuit relay / TURN toward peer"},
+			{Action: "*", Label: "All Mesh Actions", Description: "All mesh networking actions"},
+			{Action: "connect", Label: "Connect Peer", Description: "Establish DeviceNet connection and signal peer"},
+			{Action: "signal", Label: "Exchange Signals", Description: "Exchange signaling envelopes with peer"},
+			{Action: "relay", Label: "Relay Traffic", Description: "Use circuit relay or TURN toward peer"},
 		},
 	})
 	_ = r.Register(DomainCapabilities{
 		Domain:      "compute",
 		Description: "Isolated instance lifecycle, Click-to-Wake, and data-plane proxy",
 		Capabilities: []CapabilityDefinition{
-			{Action: "*", Description: "All compute instance actions"},
-			{Action: "wake", Description: "Trigger Click-to-Wake on a suspended instance"},
-			{Action: "lifecycle", Description: "Start, suspend, stop, or delete an instance"},
-			{Action: "proxy", Description: "Access instance HTTP/WS data-plane proxy"},
+			{Action: "*", Label: "All Compute Actions", Description: "All compute instance actions"},
+			{Action: "wake", Label: "Wake Instance", Description: "Trigger Click-to-Wake on a suspended instance"},
+			{Action: "lifecycle", Label: "Manage Lifecycle", Description: "Start, suspend, stop, or delete an instance"},
+			{Action: "proxy", Label: "Data-Plane Proxy", Description: "Access instance HTTP/WS data-plane proxy"},
 		},
 	})
 	_ = r.Register(DomainCapabilities{
 		Domain:      "dsh",
 		Description: "Fine-grained DSH Gatekeeper PEP routes and workspace capabilities",
 		Capabilities: []CapabilityDefinition{
-			{Action: "*", Description: "Full DSH application access", Conditions: []string{"paths", "readonly", "session_id"}},
-			{Action: "route:api/session/*", Description: "Access DSH agent session APIs", Conditions: []string{"session_id", "readonly"}},
-			{Action: "route:terminal/*", Description: "Open and interact with DSH PTY terminals", Conditions: []string{"paths"}},
-			{Action: "route:sidebar/files/read", Description: "Read workspace files via sidebar", Conditions: []string{"paths", "readonly"}},
-			{Action: "route:sidebar/files/write", Description: "Write or modify workspace files via sidebar", Conditions: []string{"paths"}},
-			{Action: "route:sidebar/git", Description: "Access sidebar Git status and operations", Conditions: []string{"paths", "readonly"}},
+			{Action: "*", Label: "Full DSH Access", Description: "Full DSH application access", Conditions: []string{"paths", "readonly", "session_id"}},
+			{Action: "route:api/session/*", Label: "Agent Session APIs", Description: "Access DSH agent session APIs", Conditions: []string{"session_id", "readonly"}},
+			{Action: "route:terminal/*", Label: "Interactive Terminals", Description: "Open and interact with DSH PTY terminals", Conditions: []string{"paths"}},
+			{Action: "route:sidebar/files/read", Label: "Read Workspace Files", Description: "Read workspace files via sidebar", Conditions: []string{"paths", "readonly"}},
+			{Action: "route:sidebar/files/write", Label: "Write Workspace Files", Description: "Write or modify workspace files via sidebar", Conditions: []string{"paths"}},
+			{Action: "route:sidebar/git", Label: "Workspace Git Access", Description: "Access sidebar Git status and operations", Conditions: []string{"paths", "readonly"}},
 		},
 	})
 	return r

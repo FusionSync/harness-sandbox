@@ -1,3 +1,4 @@
+import { getCurrentLocale } from './i18n';
 import type {
   ApiErrorBody,
   AuthTokenResponse,
@@ -77,7 +78,9 @@ async function request<T>(
   } = {},
 ): Promise<T> {
   const { method = 'GET', body, auth = true } = options;
-  const headers: Record<string, string> = {};
+  const headers: Record<string, string> = {
+    'Accept-Language': getCurrentLocale(),
+  };
   if (body !== undefined) {
     headers['Content-Type'] = 'application/json';
   }
