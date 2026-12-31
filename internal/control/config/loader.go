@@ -106,6 +106,12 @@ func LoadFrom(lookup func(string) (string, bool)) (Config, error) {
 	if v, ok := lookup("HARNESS_CONTROL_PERSIST_KIND"); ok && v != "" {
 		cfg.Persist.Kind = v
 	}
+	if v, ok := lookup("HARNESS_CONTROL_REDIS_URL"); ok && strings.TrimSpace(v) != "" {
+		cfg.Persist.RedisURL = strings.TrimSpace(v)
+	}
+	if v, ok := lookup("REDIS_ADDR"); ok && strings.TrimSpace(v) != "" && cfg.Persist.RedisURL == "" {
+		cfg.Persist.RedisURL = strings.TrimSpace(v)
+	}
 	if v, ok := lookup("HARNESS_CONTROL_SIGNAL_BACKEND"); ok && v != "" {
 		cfg.Signal.Backend = v
 	}

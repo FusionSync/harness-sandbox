@@ -27,6 +27,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -38,6 +39,7 @@ import (
 	"github.com/harness-sandbox/harness-sandbox/internal/control/config"
 	"github.com/harness-sandbox/harness-sandbox/internal/control/grant"
 	"github.com/harness-sandbox/harness-sandbox/internal/control/ice"
+	"github.com/harness-sandbox/harness-sandbox/internal/control/lease"
 	"github.com/harness-sandbox/harness-sandbox/internal/control/mesh"
 	"github.com/harness-sandbox/harness-sandbox/internal/control/persist/memory"
 	"github.com/harness-sandbox/harness-sandbox/internal/control/scheduler"
@@ -78,7 +80,7 @@ func run(logger *slog.Logger) error {
 		return fmt.Errorf("init auth: %w", err)
 	}
 
-	// 3 & 4. Persistence store + single-writer leases.
+	// 3 & 4. Persistence store + single-writer leases (Redis when REDIS_ADDR / HARNESS_CONTROL_REDIS_URL is set).
 	var storeOpts []memory.Option
 	storeOpts = append(storeOpts, memory.WithClock(clk))
 	if snapPath := os.Getenv("HARNESS_CONTROL_SNAPSHOT_FILE"); snapPath != "" {
@@ -87,6 +89,42 @@ func run(logger *slog.Logger) error {
 	store, err := memory.NewStore(storeOpts...)
 	if err != nil {
 		return fmt.Errorf("init persist store: %w", err)
+	}
+
+	var (
+		leaseStore    lease.Store        = store.LeaseStoreAdapter()
+		leaseLocker   lease.Locker       = store
+		presenceStore mesh.PresenceStore = store.PresenceStoreAdapter()
+		redisMgr      *lease.RedisManager
+	)
+	if redisAddr := strings.TrimSpace(cfg.Persist.RedisURL); redisAddr != "" {
+		redisCfg := lease.RedisConfig{
+			Addr:      redisAddr,
+			Password:  strings.TrimSpace(os.Getenv("REDIS_PASSWORD")),
+			KeyPrefix: strings.TrimSpace(os.Getenv("HARNESS_CONTROL_REDIS_PREFIX")),
+			Clock:     clk,
+		}
+		if rawDB := strings.TrimSpace(os.Getenv("REDIS_DB")); rawDB != "" {
+			if dbIdx, parseErr := strconv.Atoi(rawDB); parseErr == nil && dbIdx >= 0 {
+				redisCfg.DB = dbIdx
+			}
+		}
+		redisMgr, err = lease.NewRedisManager(redisCfg)
+		if err != nil {
+			return fmt.Errorf("init redis lease manager: %w", err)
+		}
+		pingCtx, pingCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		pingErr := redisMgr.Ping(pingCtx)
+		pingCancel()
+		if pingErr != nil {
+			_ = redisMgr.Close()
+			return fmt.Errorf("ping redis lease store: %w", pingErr)
+		}
+		defer redisMgr.Close()
+		leaseStore = redisMgr
+		leaseLocker = redisMgr
+		presenceStore = &redisPresenceAdapter{mgr: redisMgr}
+		logger.Info("enabled redis distributed lease & presence driver")
 	}
 
 	// 9. Outbound webhook dispatcher (initialized early so hooks can emit events).
@@ -106,8 +144,8 @@ func run(logger *slog.Logger) error {
 
 	meshReg := mesh.NewRegistry(
 		store,
-		store.PresenceStoreAdapter(),
-		store,
+		presenceStore,
+		leaseLocker,
 		mesh.WithClock(clk),
 		mesh.WithSharedNodeLister(grantSvc),
 		mesh.WithStateHook(func(ctx context.Context, node mesh.Node, prev mesh.Presence) {
@@ -141,7 +179,7 @@ func run(logger *slog.Logger) error {
 
 	sched := scheduler.NewScheduler(scheduler.Deps{
 		Repo:   store,
-		Leases: store.LeaseStoreAdapter(),
+		Leases: leaseStore,
 		Backends: map[scheduler.BackendKind]scheduler.RuntimeBackend{
 			scheduler.BackendSharedPool:   sharedBackend,
 			scheduler.BackendAgentSandbox: agentBackend,
@@ -451,6 +489,27 @@ func (r *runnerComponent) Stop(ctx context.Context) error {
 type httpComponent struct {
 	server *http.Server
 	logger *slog.Logger
+}
+
+type redisPresenceAdapter struct {
+	mgr *lease.RedisManager
+}
+
+func (a *redisPresenceAdapter) key(k ids.NodeKey) string {
+	return string(k.Owner.TenantID) + "/" + string(k.Owner.UserID) + "/" + string(k.NodeID)
+}
+
+func (a *redisPresenceAdapter) Touch(ctx context.Context, key ids.NodeKey, boot ids.BootID, ttl time.Duration) error {
+	return a.mgr.TouchPresence(ctx, a.key(key), string(boot), ttl)
+}
+
+func (a *redisPresenceAdapter) Set(ctx context.Context, key ids.NodeKey, p mesh.Presence) error {
+	return a.mgr.SetPresence(ctx, a.key(key), string(p))
+}
+
+func (a *redisPresenceAdapter) Get(ctx context.Context, key ids.NodeKey) (mesh.Presence, ids.BootID, error) {
+	p, b, err := a.mgr.GetPresence(ctx, a.key(key))
+	return mesh.Presence(p), ids.BootID(b), err
 }
 
 func (h *httpComponent) Name() string { return "http-server" }

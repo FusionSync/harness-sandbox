@@ -48,6 +48,37 @@ func TestLoadFromFileAndEnvOverride(t *testing.T) {
 	}
 }
 
+func TestLoadFromRedisAddrEnv(t *testing.T) {
+	cfg1, err := LoadFrom(func(k string) (string, bool) {
+		if k == "REDIS_ADDR" {
+			return "127.0.0.1:6379", true
+		}
+		return "", false
+	})
+	if err != nil {
+		t.Fatalf("LoadFrom REDIS_ADDR: %v", err)
+	}
+	if cfg1.Persist.RedisURL != "127.0.0.1:6379" {
+		t.Fatalf("expected RedisURL=127.0.0.1:6379, got %q", cfg1.Persist.RedisURL)
+	}
+
+	cfg2, err := LoadFrom(func(k string) (string, bool) {
+		switch k {
+		case "REDIS_ADDR":
+			return "127.0.0.1:6379", true
+		case "HARNESS_CONTROL_REDIS_URL":
+			return "redis://redis.internal:6380/2", true
+		}
+		return "", false
+	})
+	if err != nil {
+		t.Fatalf("LoadFrom HARNESS_CONTROL_REDIS_URL: %v", err)
+	}
+	if cfg2.Persist.RedisURL != "redis://redis.internal:6380/2" {
+		t.Fatalf("expected explicit HARNESS_CONTROL_REDIS_URL precedence, got %q", cfg2.Persist.RedisURL)
+	}
+}
+
 func TestValidateRejectsInvalid(t *testing.T) {
 	cfg := Defaults()
 	cfg.Auth.Kind = "jwt-jwks"

@@ -195,9 +195,11 @@ export class GatekeeperCore {
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean)
+    const explicitOwner = this.directOwnerToken
+    const ownerToken = explicitOwner ?? (this.mode === 'cloud_host' ? this.directToken : undefined)
     return {
       appToken: this.directToken,
-      ownerToken: this.directOwnerToken,
+      ownerToken,
       supervisorToken: this.supervisorToken,
       scopeSigningKey: this.config.directScopeSigningKey ?? process.env.HARNESS_GATEKEEPER_SCOPE_KEY,
       allowedRoots: this.config.directAllowedRoots ?? (envRoots.length > 0 ? envRoots : undefined),

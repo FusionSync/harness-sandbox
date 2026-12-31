@@ -163,7 +163,7 @@ export class MeshReporter {
         ...(this.extra !== undefined ? { extra: this.extra } : {}),
       })
 
-      this.terminalId = (res.terminal_id && res.terminal_id.trim()) || localTerminalId
+      this.terminalId = this.terminalIdOverride || (res.terminal_id && res.terminal_id.trim()) || localTerminalId
       this.bootId = nextBootId
       this.heartbeatIntervalSeconds =
         typeof res.heartbeat_interval_seconds === 'number' && res.heartbeat_interval_seconds > 0
