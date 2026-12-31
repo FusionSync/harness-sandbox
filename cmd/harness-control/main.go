@@ -16,16 +16,452 @@
 //  9. webhook           signed outbound events
 //
 // 10. api + compat      /v1/* northbound router and legacy wire-protocol prefixes
-//
-// This file is an entrypoint skeleton only; it intentionally contains no logic.
 package main
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
+	"net/http"
 	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/harness-sandbox/harness-sandbox/internal/control/api"
+	"github.com/harness-sandbox/harness-sandbox/internal/control/auth"
+	"github.com/harness-sandbox/harness-sandbox/internal/control/autoscale"
+	"github.com/harness-sandbox/harness-sandbox/internal/control/compat"
+	"github.com/harness-sandbox/harness-sandbox/internal/control/config"
+	"github.com/harness-sandbox/harness-sandbox/internal/control/grant"
+	"github.com/harness-sandbox/harness-sandbox/internal/control/ice"
+	"github.com/harness-sandbox/harness-sandbox/internal/control/mesh"
+	"github.com/harness-sandbox/harness-sandbox/internal/control/persist/memory"
+	"github.com/harness-sandbox/harness-sandbox/internal/control/scheduler"
+	ctlsignal "github.com/harness-sandbox/harness-sandbox/internal/control/signal"
+	"github.com/harness-sandbox/harness-sandbox/internal/control/wake"
+	"github.com/harness-sandbox/harness-sandbox/internal/control/webhook"
+	"github.com/harness-sandbox/harness-sandbox/internal/pkg/clock"
+	"github.com/harness-sandbox/harness-sandbox/internal/pkg/ids"
+	"github.com/harness-sandbox/harness-sandbox/internal/pkg/lifecycle"
+	pkgmetrics "github.com/harness-sandbox/harness-sandbox/internal/pkg/metrics"
+	"github.com/harness-sandbox/harness-sandbox/internal/pkg/secret"
+	"github.com/harness-sandbox/harness-sandbox/pkg/sdk/controlv1"
+	"github.com/harness-sandbox/harness-sandbox/pkg/sdk/supervisorv1"
 )
 
 func main() {
-	fmt.Fprintln(os.Stderr, "harness-control: architecture skeleton only (Stage 3 not implemented); see ARCHITECTURE_DIRECTORY.md")
-	os.Exit(2)
+	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	if err := run(logger); err != nil {
+		logger.Error("harness-control exited with error", "err", err)
+		os.Exit(1)
+	}
+}
+
+func run(logger *slog.Logger) error {
+	// 1. Load configuration.
+	cfg, err := config.Load()
+	if err != nil {
+		return fmt.Errorf("load config: %w", err)
+	}
+
+	clk := clock.Real()
+	rev := secret.NewRevealer()
+	reg := pkgmetrics.NewRegistry()
+
+	// 2. AuthProvider.
+	authProvider, pairingSvc, err := buildAuthProvider(cfg.Auth, clk, rev)
+	if err != nil {
+		return fmt.Errorf("init auth: %w", err)
+	}
+
+	// 3 & 4. Persistence store + single-writer leases.
+	var storeOpts []memory.Option
+	storeOpts = append(storeOpts, memory.WithClock(clk))
+	if snapPath := os.Getenv("HARNESS_CONTROL_SNAPSHOT_FILE"); snapPath != "" {
+		storeOpts = append(storeOpts, memory.WithSnapshotFile(snapPath))
+	}
+	store, err := memory.NewStore(storeOpts...)
+	if err != nil {
+		return fmt.Errorf("init persist store: %w", err)
+	}
+
+	// 9. Outbound webhook dispatcher (initialized early so hooks can emit events).
+	webhookDisp, err := buildWebhookDispatcher(cfg.Webhooks, clk, rev)
+	if err != nil {
+		return fmt.Errorf("init webhook: %w", err)
+	}
+
+	// 5. Grant, ICE, Mesh.
+	grantSigner, err := grant.NewEd25519Signer(nil, nil, clk)
+	if err != nil {
+		return fmt.Errorf("init grant signer: %w", err)
+	}
+	grantSvc := grant.NewService(store.GrantRepositoryAdapter(), grantSigner, clk)
+
+	iceIssuer := buildICEIssuer(cfg.ICE, clk, rev)
+
+	meshReg := mesh.NewRegistry(
+		store,
+		store.PresenceStoreAdapter(),
+		store,
+		mesh.WithClock(clk),
+		mesh.WithSharedNodeLister(grantSvc),
+		mesh.WithStateHook(func(ctx context.Context, node mesh.Node, prev mesh.Presence) {
+			emitMeshWebhook(ctx, webhookDisp, node, prev)
+		}),
+	)
+
+	// 6. Signal hub & router.
+	hub, err := buildSignalHub(cfg, clk, rev)
+	if err != nil {
+		return fmt.Errorf("init signal hub: %w", err)
+	}
+	sigRouter := ctlsignal.NewRouter(
+		meshReg,
+		hub,
+		ctlsignal.WithClock(clk),
+		ctlsignal.WithAccessChecker(&grantSignalBridge{grants: grantSvc}),
+	)
+
+	// 7. Scheduler + Supervisor pool.
+	supPool := scheduler.NewSupervisorPool(clk)
+	var supBearer secret.Secret
+	if keyFile := os.Getenv("HARNESS_CONTROL_SUPERVISOR_TOKEN_FILE"); keyFile != "" {
+		if raw, rerr := os.ReadFile(keyFile); rerr == nil {
+			supBearer = rev.FromBytes([]byte(strings.TrimSpace(string(raw))))
+		}
+	}
+	clientFactory := scheduler.NewHTTPClientFactory(nil, supBearer, rev)
+	sharedBackend := scheduler.NewSharedPoolBackend(scheduler.BackendSharedPool, supPool, clientFactory, scheduler.NewBinPacker(), clk)
+	agentBackend := scheduler.NewSharedPoolBackend(scheduler.BackendAgentSandbox, supPool, clientFactory, scheduler.NewBinPacker(), clk)
+
+	sched := scheduler.NewScheduler(scheduler.Deps{
+		Repo:   store,
+		Leases: store.LeaseStoreAdapter(),
+		Backends: map[scheduler.BackendKind]scheduler.RuntimeBackend{
+			scheduler.BackendSharedPool:   sharedBackend,
+			scheduler.BackendAgentSandbox: agentBackend,
+		},
+		Mesh:     meshReg,
+		Clock:    clk,
+		LeaseTTL: cfg.Scheduler.LeaseTTL,
+		OnStateChange: func(ctx context.Context, in scheduler.Intent, st supervisorv1.SlotState, pl *scheduler.Placement) {
+			emitSandboxWebhook(ctx, webhookDisp, in, st, pl)
+		},
+	})
+
+	// 6b. Wake Coordinator installed as signal.Interceptor.
+	wakeCoord := wake.NewCoordinator(wake.Config{
+		Pending:    store,
+		Mesh:       meshReg,
+		Scheduler:  sched,
+		Router:     sigRouter,
+		Clock:      clk,
+		HoldTTL:    cfg.WakeHoldTTL,
+		RetryAfter: cfg.WakeRetryAfter,
+		OnWakeFailed: func(ctx context.Context, target ids.NodeKey, sandboxID ids.SandboxID, reason string) {
+			data, _ := json.Marshal(map[string]string{"reason": reason})
+			_ = webhookDisp.Emit(ctx, controlv1.WebhookEvent{
+				Type:    controlv1.EventSandboxWakeFailed,
+				Owner:   controlv1.Owner{TenantID: string(target.Owner.TenantID), UserID: string(target.Owner.UserID)},
+				Subject: string(sandboxID),
+				Data:    data,
+			})
+		},
+	})
+	sigRouter.SetInterceptor(wakeCoord)
+
+	// 8. Autoscale calculator + scheduler snapshot source adapter.
+	calc := autoscale.NewCalculator()
+	scaleSrc := &schedulerScaleSource{sched: sched, clk: clk}
+
+	// 10. API server + compat mounter.
+	apiSrv := api.NewServer(api.Deps{
+		Auth:      authProvider,
+		Mesh:      meshReg,
+		ICE:       iceIssuer,
+		Grants:    grantSvc,
+		Signal:    sigRouter,
+		Hub:       hub,
+		Scheduler: sched,
+		Scaler:    calc,
+		ScaleSrc:  scaleSrc,
+		Watermark: autoscale.Watermark{
+			MinWarmSlots:           cfg.Autoscale.MinWarmSlots,
+			TargetUtilization:      cfg.Autoscale.TargetUtilization,
+			ScaleDownStabilization: cfg.Autoscale.ScaleDownStabilization,
+		},
+		Metrics: reg,
+	},
+		api.WithWakeHelper(wakeCoord),
+		api.WithSupervisorPool(supPool),
+		api.WithSupervisorBearer(supBearer, rev),
+		api.WithPairing(pairingSvc),
+		api.WithPublicBaseURL(cfg.PublicBaseURL),
+	)
+	sched.SetOnRevoke(func(id ids.SandboxID) {
+		apiSrv.CloseProxyConnections(id)
+	})
+
+	topMux := http.NewServeMux()
+	topMux.Handle("/", apiSrv.Handler())
+	if len(cfg.CompatPrefixes) > 0 {
+		mounter := compat.NewMounter(logger)
+		if err := mounter.Mount(topMux, apiSrv.MeshHandler(), compat.Options{
+			Prefixes: cfg.CompatPrefixes,
+		}); err != nil {
+			return fmt.Errorf("mount compat prefixes: %w", err)
+		}
+	}
+
+	httpServer := &http.Server{
+		Addr:              cfg.ListenAddr,
+		Handler:           topMux,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	grp := lifecycle.NewGroup()
+	grp.Add(&runnerComponent{name: "webhook", run: webhookDisp.Run})
+	grp.Add(&runnerComponent{name: "wake", run: wakeCoord.Run})
+	grp.Add(&httpComponent{server: httpServer, logger: logger})
+
+	logger.Info("starting harness-control", "listen", cfg.ListenAddr, "auth", cfg.Auth.Kind, "compat", cfg.CompatPrefixes)
+	return grp.Run(ctx)
+}
+
+func buildAuthProvider(cfg config.AuthConfig, clk clock.Clock, rev secret.Revealer) (auth.Provider, api.PairingService, error) {
+	switch auth.Kind(cfg.Kind) {
+	case auth.KindBuiltin:
+		bp, err := auth.NewBuiltinProvider(auth.WithClock(clk), auth.WithRevealer(rev))
+		if err != nil {
+			return nil, nil, err
+		}
+		if cfg.APIKeysFile != "" {
+			if err := bp.LoadAPIKeysFile(cfg.APIKeysFile); err != nil {
+				return nil, nil, err
+			}
+		}
+		return bp, bp, nil
+	case auth.KindJWTJWKS, auth.KindOIDC:
+		return auth.NewJWKSProvider(auth.JWKSConfig{
+			Kind:        auth.Kind(cfg.Kind),
+			JWKSURL:     cfg.JWKSURL,
+			OIDCIssuer:  cfg.OIDCIssuer,
+			TenantClaim: cfg.TenantClaim,
+			UserClaim:   cfg.UserClaim,
+			CacheTTL:    cfg.CacheTTL,
+			Clock:       clk,
+		}), nil, nil
+	case auth.KindIntrospect:
+		return auth.NewIntrospectProvider(auth.IntrospectConfig{
+			Endpoint:    cfg.IntrospectURL,
+			CacheTTL:    cfg.CacheTTL,
+			TenantClaim: cfg.TenantClaim,
+			UserClaim:   cfg.UserClaim,
+			Clock:       clk,
+		}), nil, nil
+	default:
+		return nil, nil, fmt.Errorf("unsupported auth kind %q", cfg.Kind)
+	}
+}
+
+func buildICEIssuer(cfg config.ICEConfig, clk clock.Clock, rev secret.Revealer) ice.Issuer {
+	var secSrc ice.SecretSource
+	if cfg.TURNSecretFile != "" {
+		secSrc = ice.NewFileSecretSource(cfg.TURNSecretFile, rev)
+	}
+	var relays []ice.RelayService
+	if len(cfg.RelayMultiaddrs) > 0 {
+		relays = append(relays, ice.RelayService{ID: "default", Multiaddrs: cfg.RelayMultiaddrs})
+	}
+	return ice.NewIssuer(ice.IssuerConfig{
+		TURNURLs:     cfg.TURNURLs,
+		Relays:       relays,
+		SecretSource: secSrc,
+		Revealer:     rev,
+		Clock:        clk,
+		DefaultTTL:   cfg.CredentialTTL,
+	})
+}
+
+func buildSignalHub(cfg config.Config, clk clock.Clock, rev secret.Revealer) (ctlsignal.Hub, error) {
+	if cfg.Signal.Backend == string(ctlsignal.BackendCentrifugo) {
+		return ctlsignal.NewCentrifugoHub(ctlsignal.CentrifugoConfig{
+			APIURL:      cfg.Signal.CentrifugoURL,
+			PublicWSURL: cfg.Signal.CentrifugoURL,
+			Revealer:    rev,
+			Clock:       clk,
+		}), nil
+	}
+	wsURL := strings.Replace(cfg.PublicBaseURL, "https://", "wss://", 1)
+	wsURL = strings.Replace(wsURL, "http://", "ws://", 1)
+	wsURL = strings.TrimRight(wsURL, "/") + "/v1/signal/ws"
+	return ctlsignal.NewEmbeddedWSHub(ctlsignal.WSHubConfig{
+		PublicWSURL: wsURL,
+		Revealer:    rev,
+		Clock:       clk,
+	})
+}
+
+func buildWebhookDispatcher(targets []config.WebhookTarget, clk clock.Clock, rev secret.Revealer) (*webhook.AsyncDispatcher, error) {
+	out := make([]webhook.Target, 0, len(targets))
+	for _, t := range targets {
+		var sec secret.Secret
+		if t.SecretFile != "" {
+			raw, err := os.ReadFile(t.SecretFile)
+			if err != nil {
+				return nil, fmt.Errorf("read webhook secret %s: %w", t.SecretFile, err)
+			}
+			sec = rev.FromBytes([]byte(strings.TrimSpace(string(raw))))
+		}
+		evTypes := make([]controlv1.WebhookEventType, 0, len(t.Events))
+		for _, e := range t.Events {
+			evTypes = append(evTypes, controlv1.WebhookEventType(e))
+		}
+		out = append(out, webhook.Target{URL: t.URL, Secret: sec, Events: evTypes})
+	}
+	return webhook.NewDispatcher(webhook.DispatcherConfig{
+		Targets:  out,
+		Revealer: rev,
+		Clock:    clk,
+	}), nil
+}
+
+type grantSignalBridge struct {
+	grants *grant.DefaultService
+}
+
+func (b *grantSignalBridge) CanSignal(ctx context.Context, caller ids.Owner, target ids.NodeKey) (bool, error) {
+	dec, err := b.grants.CheckAccess(ctx, caller, target)
+	if err != nil {
+		return false, err
+	}
+	return dec.Allowed, nil
+}
+
+func (b *grantSignalBridge) ResolveSharedTarget(ctx context.Context, caller ids.Owner, targetNodeID ids.NodeID) (ids.NodeKey, bool, error) {
+	keys, err := b.grants.SharedNodesFor(ctx, caller)
+	if err != nil {
+		return ids.NodeKey{}, false, err
+	}
+	for _, k := range keys {
+		if k.NodeID == targetNodeID {
+			return k, true, nil
+		}
+	}
+	return ids.NodeKey{}, false, nil
+}
+
+type schedulerScaleSource struct {
+	sched scheduler.Scheduler
+	clk   clock.Clock
+}
+
+func (s *schedulerScaleSource) Snapshot(ctx context.Context) (autoscale.Snapshot, error) {
+	caps, err := s.sched.Snapshot(ctx)
+	if err != nil {
+		return autoscale.Snapshot{}, err
+	}
+	pods := make([]autoscale.PodSample, 0, len(caps))
+	for _, c := range caps {
+		pods = append(pods, autoscale.PodSample{Pod: string(c.Pod), Capacity: c.Capacity})
+	}
+	return autoscale.Snapshot{Pods: pods, TakenAt: s.clk.Now().UTC()}, nil
+}
+
+func emitMeshWebhook(ctx context.Context, disp webhook.Dispatcher, node mesh.Node, prev mesh.Presence) {
+	if disp == nil || prev == node.Presence {
+		return
+	}
+	var evType controlv1.WebhookEventType
+	switch node.Presence {
+	case mesh.PresenceOnline:
+		evType = controlv1.EventNodeOnline
+	case mesh.PresenceOffline, mesh.PresenceSuspended:
+		evType = controlv1.EventNodeOffline
+	default:
+		return
+	}
+	data, _ := json.Marshal(map[string]string{"presence": string(node.Presence), "kind": string(node.Kind)})
+	_ = disp.Emit(ctx, controlv1.WebhookEvent{
+		Type:    evType,
+		Owner:   controlv1.Owner{TenantID: string(node.Key.Owner.TenantID), UserID: string(node.Key.Owner.UserID)},
+		Subject: string(node.Key.NodeID),
+		Data:    data,
+	})
+}
+
+func emitSandboxWebhook(ctx context.Context, disp webhook.Dispatcher, in scheduler.Intent, st supervisorv1.SlotState, pl *scheduler.Placement) {
+	if disp == nil {
+		return
+	}
+	meta := map[string]any{"state": string(st), "desired": string(in.Desired)}
+	if pl != nil {
+		meta["pod"] = string(pl.Pod)
+		meta["epoch"] = int64(pl.Epoch)
+	}
+	data, _ := json.Marshal(meta)
+	_ = disp.Emit(ctx, controlv1.WebhookEvent{
+		Type:    controlv1.EventSandboxStateChanged,
+		Owner:   controlv1.Owner{TenantID: string(in.Owner.TenantID), UserID: string(in.Owner.UserID)},
+		Subject: string(in.SandboxID),
+		Data:    data,
+	})
+}
+
+type runnerComponent struct {
+	name   string
+	run    func(context.Context) error
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
+func (r *runnerComponent) Name() string { return r.name }
+func (r *runnerComponent) Start(ctx context.Context) error {
+	rctx, cancel := context.WithCancel(context.Background())
+	r.cancel = cancel
+	r.done = make(chan struct{})
+	go func() {
+		defer close(r.done)
+		_ = r.run(rctx)
+	}()
+	return nil
+}
+func (r *runnerComponent) Stop(ctx context.Context) error {
+	if r.cancel != nil {
+		r.cancel()
+	}
+	if r.done != nil {
+		select {
+		case <-r.done:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
+}
+
+type httpComponent struct {
+	server *http.Server
+	logger *slog.Logger
+}
+
+func (h *httpComponent) Name() string { return "http-server" }
+func (h *httpComponent) Start(_ context.Context) error {
+	go func() {
+		if err := h.server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			h.logger.Error("http server error", "err", err)
+		}
+	}()
+	return nil
+}
+func (h *httpComponent) Stop(ctx context.Context) error {
+	return h.server.Shutdown(ctx)
 }
