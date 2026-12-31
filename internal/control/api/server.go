@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/harness-sandbox/harness-sandbox/internal/control/auth"
+	"github.com/harness-sandbox/harness-sandbox/internal/control/console"
 	"github.com/harness-sandbox/harness-sandbox/internal/control/ice"
 	"github.com/harness-sandbox/harness-sandbox/internal/control/instance"
 	"github.com/harness-sandbox/harness-sandbox/internal/control/mesh"
@@ -96,6 +97,9 @@ func (s *Server) registerRoutes() {
 		}
 		c.JSON(http.StatusOK, gin.H{"status": "ready"})
 	})
+
+	// Embedded web console (/ -> /console/, /console, /console/*filepath SPA).
+	console.Mount(s.engine)
 
 	// Signaling WebSocket (authenticates via channel JWT).
 	if s.deps.Signal != nil {

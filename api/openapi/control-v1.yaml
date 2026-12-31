@@ -15,6 +15,27 @@ security:
   - BearerAuth: []
 
 paths:
+  /:
+    get:
+      summary: Redirect root to embedded /console/ UI
+      security: []
+      responses:
+        "302":
+          description: Redirect to /console/
+  /console:
+    get:
+      summary: Redirect /console to /console/
+      security: []
+      responses:
+        "302":
+          description: Redirect to /console/
+  /console/{filepath}:
+    get:
+      summary: Embedded web console static assets and SPA fallback
+      security: []
+      responses:
+        "200":
+          description: Console HTML or static asset
   /healthz:
     get:
       summary: Liveness probe

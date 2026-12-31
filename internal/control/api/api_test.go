@@ -7,9 +7,11 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -624,5 +626,80 @@ func TestFullV2ControlPlaneLifecycleAndInvariants(t *testing.T) {
 	// Verify UUIDv7 format on generated IDs
 	if parsed, err := uuid.Parse(aliceNodeID); err != nil || parsed.Version() != 7 {
 		t.Fatalf("expected UUIDv7 for node id %q, got version %v", aliceNodeID, parsed.Version())
+	}
+}
+
+func TestEmbeddedConsoleServingAndAPIIsolation(t *testing.T) {
+	env := newTestEnv(t)
+	base := env.ts.URL
+
+	noRedirect := &http.Client{
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+
+	// GET / redirects to /console/
+	resp, err := noRedirect.Get(base + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusFound || resp.Header.Get("Location") != "/console/" {
+		t.Fatalf("GET / expected 302 -> /console/, got %d loc=%q", resp.StatusCode, resp.Header.Get("Location"))
+	}
+
+	// GET /console/ returns embedded index.html
+	resp, err = http.Get(base + "/console/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	htmlBytes, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(htmlBytes), `<div id="root"></div>`) {
+		t.Fatalf("GET /console/ unexpected status=%d body=%q", resp.StatusCode, string(htmlBytes))
+	}
+
+	// GET /console/nodes SPA fallback returns 200 index.html
+	resp, err = http.Get(base + "/console/nodes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	spaBytes, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(spaBytes), `<div id="root"></div>`) {
+		t.Fatalf("GET /console/nodes expected 200 SPA index.html, got %d", resp.StatusCode)
+	}
+
+	// Embedded JS and CSS assets return 200
+	assetRe := regexp.MustCompile(`(?:src|href)="(/console/assets/[^"]+)"`)
+	matches := assetRe.FindAllStringSubmatch(string(htmlBytes), -1)
+	if len(matches) < 2 {
+		t.Fatalf("expected embedded JS & CSS references in /console/ HTML, got %d", len(matches))
+	}
+	for _, m := range matches {
+		ar, err := http.Get(base + m[1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		ab, _ := io.ReadAll(ar.Body)
+		ar.Body.Close()
+		if ar.StatusCode != http.StatusOK || len(ab) == 0 {
+			t.Fatalf("GET %s expected 200 non-empty asset, got %d len=%d", m[1], ar.StatusCode, len(ab))
+		}
+	}
+
+	// Ensure /v1/*, /healthz, /readyz remain unaffected
+	st, _ := doJSON(t, http.MethodGet, base+"/healthz", "", nil)
+	if st != http.StatusOK {
+		t.Fatalf("healthz status=%d", st)
+	}
+	st, _ = doJSON(t, http.MethodGet, base+"/readyz", "", nil)
+	if st != http.StatusOK {
+		t.Fatalf("readyz status=%d", st)
+	}
+	st, setupStatus := doJSON(t, http.MethodGet, base+"/v1/auth/setup-status", "", nil)
+	if st != http.StatusOK || setupStatus["initialized"] != false {
+		t.Fatalf("setup-status unexpected: %d %v", st, setupStatus)
 	}
 }
