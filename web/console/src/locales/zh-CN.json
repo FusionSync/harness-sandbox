@@ -3,7 +3,11 @@
     "name": "Harness Control"
   },
   "language": {
+    "label": "语言",
+    "enName": "English",
     "enShort": "EN",
+    "zhName": "简体中文",
+    "zhShort": "中文",
     "zhNative": "中文"
   },
   "common": {

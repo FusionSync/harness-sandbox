@@ -67,3 +67,14 @@ body,
   position: absolute;
   inset: 0;
 }
+
+.console-user-trigger {
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: 6px;
+  transition: background-color 120ms ease;
+}
+
+.console-user-trigger:hover {
+  background-color: #eef2f6;
+}

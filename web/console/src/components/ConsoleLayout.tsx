@@ -1,9 +1,22 @@
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
-import { AppShell, Badge, Box, Button, Divider, Group, NavLink, Stack, Text } from '@mantine/core';
+import {
+  AppShell,
+  Avatar,
+  Box,
+  Divider,
+  Group,
+  Menu,
+  NavLink,
+  Stack,
+  Text,
+  UnstyledButton,
+} from '@mantine/core';
 import {
   Activity,
   BookOpen,
   Box as BoxIcon,
+  Check,
+  ChevronsUpDown,
   Cpu,
   GitBranch,
   HardDrive,
@@ -19,7 +32,7 @@ import {
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useAuth } from '../auth';
-import { LanguageToggle } from './LanguageToggle';
+import { getCurrentLocale, type SupportedLocale } from '../i18n';
 
 interface NavChild {
   labelKey: string;
@@ -68,13 +81,32 @@ const MEMBER_NAV: NavChild[] = [
   { labelKey: 'nav.account', path: '/account', icon: UserIcon },
 ];
 
+function getInitials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return 'U';
+  if (parts.length === 1) {
+    return parts[0].slice(0, 2).toUpperCase();
+  }
+  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+}
+
 export function ConsoleLayout() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { user, signOut } = useAuth();
   const location = useLocation();
   const navigate = useNavigate();
 
   const isAdmin = user?.platformRole === 'admin';
+  const currentLocale = getCurrentLocale();
+  const zhName = i18n.getFixedT('zh-CN')('language.zhName');
+
+  const displayName =
+    user?.displayName || user?.username || user?.authSubject || t('common.userFallback');
+  const handle = user?.username || user?.authSubject || '';
+  const roleLabel = user?.platformRole ? t(`roles.${user.platformRole}`) : '';
+  const formattedRole =
+    roleLabel.length > 0 ? roleLabel[0].toUpperCase() + roleLabel.slice(1) : '';
+  const secondaryLine = [handle, formattedRole].filter(Boolean).join(' · ');
 
   const isPathActive = (path: string) =>
     location.pathname === path || location.pathname.startsWith(`${path}/`);
@@ -82,6 +114,10 @@ export function ConsoleLayout() {
   const handleSignOut = () => {
     signOut();
     navigate('/login', { replace: true });
+  };
+
+  const handleLocaleChange = (next: SupportedLocale) => {
+    void i18n.changeLanguage(next);
   };
 
   const leafStyles = (active: boolean) => ({
@@ -212,41 +248,75 @@ export function ConsoleLayout() {
 
         <AppShell.Section>
           <Divider my="xs" color="#e2e8f0" />
-          <Stack gap={8} px="xs" pb={4}>
-            <LanguageToggle fullWidth />
-            <Group justify="space-between" align="center" wrap="nowrap" gap="xs">
-              <Box style={{ minWidth: 0 }}>
-                <Text size="xs" fw={600} c="#0f172a" truncate>
-                  {user?.displayName ||
-                    user?.username ||
-                    user?.authSubject ||
-                    t('common.userFallback')}
-                </Text>
-                <Text size="11px" c="#64748b" truncate>
-                  {user?.username || user?.authSubject}
-                </Text>
-              </Box>
-              <Badge
-                size="xs"
-                variant="light"
-                color={isAdmin ? 'dark' : 'gray'}
-                style={{ flexShrink: 0 }}
+          <Menu position="top-start" width={200} shadow="md" withArrow={false}>
+            <Menu.Target>
+              <UnstyledButton className="console-user-trigger">
+                <Group gap="xs" wrap="nowrap" justify="space-between">
+                  <Group gap="xs" wrap="nowrap" style={{ minWidth: 0, flex: 1 }}>
+                    <Avatar
+                      size={28}
+                      radius="sm"
+                      color="slate"
+                      styles={{
+                        placeholder: {
+                          backgroundColor: '#e2e8f0',
+                          color: '#334155',
+                          fontSize: 11,
+                          fontWeight: 600,
+                        },
+                      }}
+                    >
+                      {getInitials(displayName)}
+                    </Avatar>
+                    <Box style={{ minWidth: 0, flex: 1 }}>
+                      <Text fz="xs" fw={600} c="#0f172a" lh={1.3} truncate>
+                        {displayName}
+                      </Text>
+                      <Text fz={11} c="#64748b" lh={1.3} truncate>
+                        {secondaryLine}
+                      </Text>
+                    </Box>
+                  </Group>
+                  <ChevronsUpDown size={14} color="#94a3b8" style={{ flexShrink: 0 }} />
+                </Group>
+              </UnstyledButton>
+            </Menu.Target>
+
+            <Menu.Dropdown>
+              <Menu.Item
+                leftSection={<UserIcon size={14} />}
+                onClick={() => navigate('/account')}
               >
-                {user?.platformRole ? t(`roles.${user.platformRole}`) : ''}
-              </Badge>
-            </Group>
-            <Button
-              variant="subtle"
-              color="gray"
-              size="xs"
-              justify="flex-start"
-              leftSection={<LogOut size={13} />}
-              onClick={handleSignOut}
-              px={6}
-            >
-              {t('nav.signOut')}
-            </Button>
-          </Stack>
+                {t('nav.account')}
+              </Menu.Item>
+
+              <Menu.Divider />
+
+              <Menu.Label>{t('language.label')}</Menu.Label>
+              <Menu.Item
+                rightSection={currentLocale === 'en' ? <Check size={14} /> : null}
+                onClick={() => handleLocaleChange('en')}
+              >
+                English
+              </Menu.Item>
+              <Menu.Item
+                rightSection={currentLocale === 'zh-CN' ? <Check size={14} /> : null}
+                onClick={() => handleLocaleChange('zh-CN')}
+              >
+                {zhName}
+              </Menu.Item>
+
+              <Menu.Divider />
+
+              <Menu.Item
+                color="red"
+                leftSection={<LogOut size={14} />}
+                onClick={handleSignOut}
+              >
+                {t('nav.signOut')}
+              </Menu.Item>
+            </Menu.Dropdown>
+          </Menu>
         </AppShell.Section>
       </AppShell.Navbar>
 

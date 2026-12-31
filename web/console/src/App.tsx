@@ -51,8 +51,9 @@ export function App() {
       <Route element={<ConsoleLayout />}>
         <Route path="/nodes" element={<NodesPage />} />
         <Route path="/compute/instances" element={<InstancesPage />} />
+        <Route path="/account" element={<AccountPage />} />
         <Route path="/instances" element={<Navigate to="/compute/instances" replace />} />
-        {isAdmin ? (
+        {isAdmin && (
           <>
             <Route path="/mesh/connections" element={<ConnectionsPage />} />
             <Route path="/mesh/topology" element={<TopologyPage />} />
@@ -64,8 +65,6 @@ export function App() {
             <Route path="/network" element={<Navigate to="/mesh/connections" replace />} />
             <Route path="/policies" element={<Navigate to="/access/policies" replace />} />
           </>
-        ) : (
-          <Route path="/account" element={<AccountPage />} />
         )}
         <Route path="*" element={<Navigate to="/nodes" replace />} />
       </Route>

@@ -3,6 +3,8 @@
     "name": "Harness Control"
   },
   "language": {
+    "label": "Language",
+    "enName": "English",
     "enShort": "EN",
     "zhNative": "Chinese"
   },
