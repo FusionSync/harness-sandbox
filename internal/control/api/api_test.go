@@ -15,7 +15,6 @@ import (
 
 	"github.com/harness-sandbox/harness-sandbox/internal/control/auth"
 	"github.com/harness-sandbox/harness-sandbox/internal/control/autoscale"
-	"github.com/harness-sandbox/harness-sandbox/internal/control/console"
 	"github.com/harness-sandbox/harness-sandbox/internal/control/grant"
 	"github.com/harness-sandbox/harness-sandbox/internal/control/ice"
 	"github.com/harness-sandbox/harness-sandbox/internal/control/lease"
@@ -208,13 +207,13 @@ func TestAPIPairingHealthMetricsAndGrantTicket(t *testing.T) {
 		Hub:     hub,
 		Scaler:  autoscale.NewCalculator(),
 		Metrics: reg,
-	}, WithPairing(bp), WithConsole(console.Handler()))
+	}, WithPairing(bp))
 
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
-	// 1. /healthz, /readyz, /metrics, /console.
-	for _, path := range []string{"/healthz", "/readyz", "/metrics", "/v1/metrics", "/console", "/console/"} {
+	// 1. /healthz, /readyz, /v1/metrics.
+	for _, path := range []string{"/healthz", "/readyz", "/v1/metrics"} {
 		resp, err := http.Get(ts.URL + path)
 		if err != nil || resp.StatusCode != http.StatusOK {
 			t.Fatalf("GET %s failed: resp=%v err=%v", path, resp, err)
@@ -287,7 +286,7 @@ func TestAPIPairingHealthMetricsAndGrantTicket(t *testing.T) {
 	}
 }
 
-func TestStage5APIBatchStatusBanDeleteTopologySimulatorAndKillSwitch(t *testing.T) {
+func TestStage5APIBatchStatusBanDeleteGrantsAndKillSwitch(t *testing.T) {
 	clk := clock.Real()
 	rev := secret.NewRevealer()
 	bp, err := auth.NewBuiltinProvider(auth.WithClock(clk), auth.WithRevealer(rev))
@@ -316,7 +315,7 @@ func TestStage5APIBatchStatusBanDeleteTopologySimulatorAndKillSwitch(t *testing.
 		Grants: grantSvc,
 		Signal: router,
 		Hub:    hub,
-	}, WithConsole(console.Handler()))
+	})
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
@@ -354,13 +353,8 @@ func TestStage5APIBatchStatusBanDeleteTopologySimulatorAndKillSwitch(t *testing.
 		t.Fatalf("BatchNodeStatus unexpected: %+v err=%v", batchRes, err)
 	}
 
-	// 3. Topology endpoint returns visible node.
-	topo, err := adminClient.Topology(ctx)
-	if err != nil || len(topo.Nodes) != 1 || topo.Nodes[0].NodeID != "gpu-node-1" {
-		t.Fatalf("Topology unexpected: %+v err=%v", topo, err)
-	}
-
-	// 4. L2 idempotent PUT /v1/grants/by-ref/{ref} granting team-eng collaborator on label env=prod, then simulate!
+	// 3. L2 idempotent PUT /v1/grants/by-ref/{ref} granting team-eng collaborator on label env=prod,
+	// then verify Bob receives a valid collaborator ticket with AllowTerminal=false!
 	putBody, _ := json.Marshal(map[string]any{
 		"subject":  map[string]any{"tenantId": "acme", "type": "group", "id": "team-eng"},
 		"selector": map[string]any{"labels": map[string]string{"env": "prod"}},
@@ -376,25 +370,30 @@ func TestStage5APIBatchStatusBanDeleteTopologySimulatorAndKillSwitch(t *testing.
 	}
 	putResp.Body.Close()
 
-	simAllow, err := adminClient.SimulatePolicy(ctx, controlv1.PolicySimulateRequest{
-		Principal:  &controlv1.PolicySimulatePrincipal{TenantID: "acme", UserID: "bob", Groups: []string{"team-eng"}},
-		ExternalID: "cmdb-gpu-01",
-		Capability: "files.write",
-		Protocol:   "dsh.v2",
+	ticketBody, _ := json.Marshal(map[string]any{
+		"ownerUserId": "alice",
+		"nodeId":      "gpu-node-1",
+		"externalId":  "cmdb-gpu-01",
+		"sessionId":   "s-collab",
 	})
-	if err != nil || !simAllow.Allowed || simAllow.Preset != "collaborator" || simAllow.AllowTerminal {
-		t.Fatalf("SimulatePolicy allow unexpected: %+v err=%v", simAllow, err)
+	ticketReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/v1/grants/ticket", bytes.NewReader(ticketBody))
+	ticketReq.Header.Set("Authorization", "Bearer "+bobTok)
+	ticketReq.Header.Set("Content-Type", "application/json")
+	ticketResp, err := http.DefaultClient.Do(ticketReq)
+	if err != nil || ticketResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /v1/grants/ticket for Bob failed: resp=%v err=%v", ticketResp, err)
 	}
-	simDenyTerm, err := adminClient.SimulatePolicy(ctx, controlv1.PolicySimulateRequest{
-		Principal:  &controlv1.PolicySimulatePrincipal{TenantID: "acme", UserID: "bob", Groups: []string{"team-eng"}},
-		ExternalID: "cmdb-gpu-01",
-		Capability: "terminal.exec",
-	})
-	if err != nil || simDenyTerm.Allowed {
-		t.Fatalf("SimulatePolicy terminal.exec should be denied for collaborator: %+v err=%v", simDenyTerm, err)
+	var bobTicket struct {
+		Ticket string `json:"ticket"`
+	}
+	_ = json.NewDecoder(ticketResp.Body).Decode(&bobTicket)
+	ticketResp.Body.Close()
+	bobClaims, err := signer.Verify(bobTicket.Ticket)
+	if err != nil || bobClaims.Preset != grant.PresetCollaborator || bobClaims.AllowTerminal {
+		t.Fatalf("unexpected Bob collaborator ticket claims: %+v err=%v", bobClaims, err)
 	}
 
-	// 5. Sub-2s Kill Switch revokes Bob's unexpired JWT immediately!
+	// 4. Sub-2s Kill Switch revokes Bob's unexpired JWT immediately!
 	revRes, err := adminClient.RevokePrincipal(ctx, "bob", controlv1.PrincipalRevokeRequest{
 		TenantID: "acme",
 		JTI:      "jti-bob-1",

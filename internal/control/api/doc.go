@@ -1,6 +1,7 @@
 // Package api serves the harness-control northbound HTTP surface:
 // pkg/sdk/controlv1 routes (/v1/intents, /v1/sandboxes*, /v1/nodes*,
-// /v1/tunnel/*, /v1/scaler/metrics, /v1/metrics, health) and the
+// /v1/grants*, /v1/principals*, /v1/supervisors*, /v1/scaler/metrics,
+// /v1/autoscale/deletion-costs, /v1/metrics, health) and the
 // pkg/sdk/meshv1 routes under /v1/mesh (whose handler is reused by compat).
 // Layer L5.
 //

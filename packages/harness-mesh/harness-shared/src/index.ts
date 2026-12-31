@@ -28,9 +28,6 @@ export type {
   SessionBootstrapped,
   SignalRequest,
   SignalResponse,
-  TerminalReportHeartbeat,
-  TerminalReportRegister,
-  TerminalReportRegistered,
 } from './contracts'
 
 export * from './cordis'

@@ -13,21 +13,18 @@ const (
 
 // Sub-paths appended to a prefix (all POST).
 const (
-	PathChallenge       = "/devicenet/challenge"
-	PathRegister        = "/devicenet/register"
-	PathEndpoints       = "/devicenet/endpoints"
-	PathReady           = "/devicenet/ready"
-	PathToken           = "/devicenet/token"
-	PathICEServers      = "/devicenet/ice_servers"
-	PathDevices         = "/devicenet/devices"
-	PathSignal          = "/devicenet/signal"
-	PathClose           = "/devicenet/close"
-	PathAuditReport     = "/devicenet/audit/report"
-	PathTerminalDetail  = "/terminal/detail"
-	PathTerminalUpdate  = "/terminal/update"
-	PathReportRegister  = "/terminal/report/register"
-	PathReportHeartbeat = "/terminal/report/heartbeat"
-	PathReportClose     = "/terminal/report/close"
+	PathChallenge      = "/devicenet/challenge"
+	PathRegister       = "/devicenet/register"
+	PathEndpoints      = "/devicenet/endpoints"
+	PathReady          = "/devicenet/ready"
+	PathToken          = "/devicenet/token"
+	PathICEServers     = "/devicenet/ice_servers"
+	PathDevices        = "/devicenet/devices"
+	PathSignal         = "/devicenet/signal"
+	PathClose          = "/devicenet/close"
+	PathAuditReport    = "/devicenet/audit/report"
+	PathTerminalDetail = "/terminal/detail"
+	PathTerminalUpdate = "/terminal/update"
 )
 
 // ChallengeRequest asks for a nonce to prove possession of the device key.
@@ -178,36 +175,4 @@ type TerminalUpdateRequest struct {
 	TerminalID        string  `json:"terminal_id"`
 	AllowRemoteAccess *bool   `json:"allow_remote_access,omitempty"`
 	DisplayName       *string `json:"display_name,omitempty"`
-}
-
-// ReportRegisterRequest registers a terminal for heartbeat reporting.
-type ReportRegisterRequest struct {
-	BootID   string          `json:"boot_id"`
-	Hostname string          `json:"hostname,omitempty"`
-	Platform string          `json:"platform,omitempty"`
-	Version  string          `json:"version,omitempty"`
-	Extra    json.RawMessage `json:"extra,omitempty"`
-}
-
-// ReportRegisterResponse returns the assigned terminal id.
-type ReportRegisterResponse struct {
-	TerminalID               string `json:"terminal_id"`
-	HeartbeatIntervalSeconds int    `json:"heartbeat_interval_seconds,omitempty"`
-}
-
-// ReportHeartbeatRequest is a periodic heartbeat. HTTP 409 means the boot
-// generation is stale and the client MUST re-register.
-type ReportHeartbeatRequest struct {
-	TerminalID string `json:"terminal_id"`
-	BootID     string `json:"boot_id"`
-}
-
-// ReportHeartbeatResponse may adjust the heartbeat interval (default 60s).
-type ReportHeartbeatResponse struct {
-	HeartbeatIntervalSeconds int `json:"heartbeat_interval_seconds,omitempty"`
-}
-
-// ReportCloseRequest ends a boot generation.
-type ReportCloseRequest struct {
-	BootID string `json:"boot_id"`
 }

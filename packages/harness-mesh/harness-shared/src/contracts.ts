@@ -89,9 +89,6 @@ export interface SignalRequest {
   kind: string; payload: unknown; signature?: string
 }
 export interface SignalResponse { ok: boolean; waking?: boolean; retry_after_ms?: number }
-export interface TerminalReportRegister { boot_id: string; hostname?: string; platform?: string; version?: string; extra?: unknown }
-export interface TerminalReportRegistered { terminal_id: string; heartbeat_interval_seconds?: number }
-export interface TerminalReportHeartbeat { terminal_id: string; boot_id: string }
 
 /** The 13 device-network methods. */
 export interface DeviceNetPlatformApi {
@@ -110,12 +107,8 @@ export interface DeviceNetPlatformApi {
   updateTerminalDisplayName(req: { terminal_id: string; display_name: string }): Promise<void>
 }
 
-/** Service `ctx.meshControlPlane` = 13 device-network methods + 3 terminal-report methods. */
-export interface ControlPlaneAdapter extends DeviceNetPlatformApi {
-  reportRegister(req: TerminalReportRegister): Promise<TerminalReportRegistered>
-  reportHeartbeat(req: TerminalReportHeartbeat): Promise<{ heartbeat_interval_seconds?: number }>
-  reportClose(req: { boot_id: string }): Promise<void>
-}
+/** Service `ctx.meshControlPlane` = 13 DeviceNet control-plane methods. */
+export type ControlPlaneAdapter = DeviceNetPlatformApi
 
 /** `/v1/mesh` = native harness-control; `/client` = byte-compatible legacy prefix. */
 export type ControlPlanePathPrefix = '/v1/mesh' | '/client'

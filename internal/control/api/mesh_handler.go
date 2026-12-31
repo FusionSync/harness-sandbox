@@ -31,9 +31,6 @@ func (s *HTTPServer) buildMeshMux() *http.ServeMux {
 	mux.Handle(meshv1.PathAuditReport, s.withAuth(http.HandlerFunc(s.handleMeshAuditReport)))
 	mux.Handle(meshv1.PathTerminalDetail, s.withAuth(http.HandlerFunc(s.handleTerminalDetail)))
 	mux.Handle(meshv1.PathTerminalUpdate, s.withAuth(http.HandlerFunc(s.handleTerminalUpdate)))
-	mux.Handle(meshv1.PathReportRegister, s.withAuth(http.HandlerFunc(s.handleReportRegister)))
-	mux.Handle(meshv1.PathReportHeartbeat, s.withAuth(http.HandlerFunc(s.handleReportHeartbeat)))
-	mux.Handle(meshv1.PathReportClose, s.withAuth(http.HandlerFunc(s.handleReportClose)))
 	return mux
 }
 
@@ -362,74 +359,6 @@ func (s *HTTPServer) handleTerminalUpdate(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, toMeshDevice(node))
 }
 
-func (s *HTTPServer) handleReportRegister(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "POST required")
-		return
-	}
-	p, _ := auth.FromContext(r.Context())
-	var req meshv1.ReportRegisterRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", "invalid json")
-		return
-	}
-	reporter, ok := s.deps.Mesh.(mesh.LegacyReporter)
-	if !ok {
-		writeError(w, http.StatusNotImplemented, "not_supported", "report register unsupported by registry implementation")
-		return
-	}
-	node, interval, err := reporter.ReportRegister(r.Context(), p, ids.BootID(req.BootID), req.Hostname)
-	if err != nil {
-		mapDomainError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, meshv1.ReportRegisterResponse{
-		TerminalID:               string(node.Key.NodeID),
-		HeartbeatIntervalSeconds: int(interval / time.Second),
-	})
-}
-
-func (s *HTTPServer) handleReportHeartbeat(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "POST required")
-		return
-	}
-	p, _ := auth.FromContext(r.Context())
-	var req meshv1.ReportHeartbeatRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", "invalid json")
-		return
-	}
-	interval, err := s.deps.Mesh.Heartbeat(r.Context(), p, ids.NodeID(req.TerminalID), ids.BootID(req.BootID))
-	if err != nil {
-		mapDomainError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, meshv1.ReportHeartbeatResponse{
-		HeartbeatIntervalSeconds: int(interval / time.Second),
-	})
-}
-
-func (s *HTTPServer) handleReportClose(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "POST required")
-		return
-	}
-	p, _ := auth.FromContext(r.Context())
-	var req meshv1.ReportCloseRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", "invalid json")
-		return
-	}
-	if reporter, ok := s.deps.Mesh.(mesh.LegacyReporter); ok {
-		if err := reporter.CloseByBoot(r.Context(), p, ids.BootID(req.BootID)); err != nil {
-			mapDomainError(w, err)
-			return
-		}
-	}
-	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
-}
-
 // Northbound /v1/nodes handlers (camelCase controlv1.NodeView).
 func (s *HTTPServer) handleListNodes(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
@@ -654,62 +583,6 @@ func (s *HTTPServer) dispatchNodeAction(w http.ResponseWriter, r *http.Request, 
 	default:
 		writeError(w, http.StatusNotFound, "not_found", "unknown node action")
 	}
-}
-
-func (s *HTTPServer) handleTopology(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "GET required")
-		return
-	}
-	p, _ := auth.FromContext(r.Context())
-	allUsers := p.HasRole(auth.RoleAdmin) || p.HasRole(auth.RoleService)
-	nodes, err := s.deps.Mesh.List(r.Context(), p, mesh.ListFilter{
-		IncludeShared: true,
-		AllUsers:      allUsers,
-	})
-	if err != nil {
-		mapDomainError(w, err)
-		return
-	}
-	visible := make(map[ids.NodeKey]struct{}, len(nodes))
-	views := make([]controlv1.NodeView, 0, len(nodes))
-	for _, n := range nodes {
-		visible[n.Key] = struct{}{}
-		views = append(views, toNodeView(n))
-	}
-
-	edges := make([]controlv1.TopologyEdge, 0)
-	if dr, ok := s.deps.Signal.(*signal.DefaultRouter); ok {
-		for _, e := range dr.ActiveEdges(30 * time.Minute) {
-			_, fromOK := visible[e.From]
-			_, toOK := visible[e.To]
-			if fromOK || toOK {
-				edges = append(edges, controlv1.TopologyEdge{
-					FromNodeID: string(e.From.NodeID),
-					ToNodeID:   string(e.To.NodeID),
-					Kind:       e.LastKind,
-					LastAt:     e.LastAt,
-					Count:      e.Count,
-				})
-			}
-		}
-	}
-
-	var connected []string
-	if wsHub, ok := s.deps.Hub.(*signal.EmbeddedWSHub); ok {
-		for _, nk := range wsHub.ConnectedNodes() {
-			if _, ok := visible[nk]; ok {
-				connected = append(connected, string(nk.NodeID))
-			}
-		}
-	}
-
-	writeJSON(w, http.StatusOK, controlv1.TopologyResponse{
-		Nodes:          views,
-		Edges:          edges,
-		ConnectedNodes: connected,
-		GeneratedAt:    time.Now().UTC(),
-	})
 }
 
 func (s *HTTPServer) buildICEAndRelays(r *http.Request, nodeID ids.NodeID) ([]meshv1.ICEServer, []string, []meshv1.RelayService, int64, error) {

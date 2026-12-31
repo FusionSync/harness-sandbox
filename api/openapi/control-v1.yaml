@@ -25,15 +25,15 @@ tags:
   - name: Pairing
     description: Builtin `--pair` edge node enrollment
   - name: Sandboxes
-    description: Sandbox business intents, lifecycle actions, and sticky data-plane proxy/tunnel
+    description: Sandbox business intents, lifecycle actions, and sticky data-plane proxy
   - name: Nodes
     description: Unified MeshNode projection (camelCase northbound API)
   - name: Grants
-    description: Cross-user node sharing grants and signed Ed25519 role tickets
+    description: Cross-user node sharing grants, L2 bindings, principal revocation, and signed Ed25519 role tickets
   - name: Supervisors
     description: Supervisor pool registration and capacity heartbeats
   - name: Autoscale
-    description: KEDA metrics-api payload, warm-slot deficit summary, and pod-deletion-cost
+    description: KEDA metrics-api payload and pod-deletion-cost
   - name: Signaling
     description: Real-time WebSocket signaling channel
   - name: MeshV1
@@ -83,20 +83,6 @@ paths:
                     type: string
                     const: ready
 
-  /metrics:
-    get:
-      tags: [Health]
-      operationId: getRootMetrics
-      summary: Prometheus text exposition metrics (root alias)
-      security: []
-      responses:
-        "200":
-          description: Prometheus exposition format
-          content:
-            text/plain:
-              schema:
-                type: string
-
   /v1/metrics:
     get:
       tags: [Health]
@@ -126,24 +112,6 @@ paths:
           in: query
           required: false
           description: "Signed signaling channel token (also accepted via Authorization Bearer header)"
-          schema:
-            type: string
-      responses:
-        "101":
-          description: Switching Protocols (WebSocket established)
-        "401":
-          $ref: "#/components/responses/Error"
-
-  /v1/mesh/signal/ws:
-    get:
-      tags: [Signaling]
-      operationId: connectMeshSignalWS
-      summary: Connect to embedded WebSocket signaling hub (mesh prefix alias)
-      security: []
-      parameters:
-        - name: token
-          in: query
-          required: false
           schema:
             type: string
       responses:
@@ -436,25 +404,6 @@ paths:
     options:
       $ref: "#/components/pathItems/ControlProxyOps/options"
 
-  /v1/tunnel/{id}/{path}:
-    parameters:
-      - $ref: "#/components/parameters/SandboxId"
-      - $ref: "#/components/parameters/ProxySubPath"
-    get:
-      $ref: "#/components/pathItems/ControlProxyOps/get"
-    post:
-      $ref: "#/components/pathItems/ControlProxyOps/post"
-    put:
-      $ref: "#/components/pathItems/ControlProxyOps/put"
-    patch:
-      $ref: "#/components/pathItems/ControlProxyOps/patch"
-    delete:
-      $ref: "#/components/pathItems/ControlProxyOps/delete"
-    head:
-      $ref: "#/components/pathItems/ControlProxyOps/head"
-    options:
-      $ref: "#/components/pathItems/ControlProxyOps/options"
-
   # ---------------------------------------------------------------------------
   # Unified MeshNode Projection (camelCase)
   # ---------------------------------------------------------------------------
@@ -504,6 +453,21 @@ paths:
               schema:
                 $ref: "#/components/schemas/NodeView"
         "401":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+    delete:
+      tags: [Nodes]
+      operationId: deleteNode
+      summary: Cascade-delete a MeshNode by ID (kick WS, revoke grants, delete node)
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          $ref: "#/components/responses/OkResponse"
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
           $ref: "#/components/responses/Error"
         "404":
           $ref: "#/components/responses/Error"
@@ -717,20 +681,6 @@ paths:
               schema:
                 $ref: "#/components/schemas/ScalerMetrics"
 
-  /v1/autoscale/metrics:
-    get:
-      tags: [Autoscale]
-      operationId: getAutoscaleSummary
-      summary: Detailed cluster autoscale summary including warm-slot deficit and deletion costs
-      security: []
-      responses:
-        "200":
-          description: Autoscale pool summary
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/PoolSummary"
-
   /v1/autoscale/deletion-costs:
     get:
       tags: [Autoscale]
@@ -827,15 +777,6 @@ paths:
   /v1/mesh/terminal/update:
     post:
       $ref: "#/components/pathItems/MeshTerminalUpdate/post"
-  /v1/mesh/terminal/report/register:
-    post:
-      $ref: "#/components/pathItems/MeshReportRegister/post"
-  /v1/mesh/terminal/report/heartbeat:
-    post:
-      $ref: "#/components/pathItems/MeshReportHeartbeat/post"
-  /v1/mesh/terminal/report/close:
-    post:
-      $ref: "#/components/pathItems/MeshReportClose/post"
 
   # ---------------------------------------------------------------------------
   # Legacy Wire-Compatible Prefix (/client/*, mounted by internal/control/compat)
@@ -1025,48 +966,9 @@ paths:
         $ref: "#/components/pathItems/MeshTerminalUpdate/post/requestBody"
       responses:
         $ref: "#/components/pathItems/MeshTerminalUpdate/post/responses"
-  /client/terminal/report/register:
-    post:
-      tags: [Compat]
-      operationId: compatReportRegister
-      summary: Legacy compat alias for `/v1/mesh/terminal/report/register`
-      security:
-        - bearerAuth: []
-        - legacyAccessToken: []
-        - legacyAuthToken: []
-      requestBody:
-        $ref: "#/components/pathItems/MeshReportRegister/post/requestBody"
-      responses:
-        $ref: "#/components/pathItems/MeshReportRegister/post/responses"
-  /client/terminal/report/heartbeat:
-    post:
-      tags: [Compat]
-      operationId: compatReportHeartbeat
-      summary: Legacy compat alias for `/v1/mesh/terminal/report/heartbeat`
-      security:
-        - bearerAuth: []
-        - legacyAccessToken: []
-        - legacyAuthToken: []
-      requestBody:
-        $ref: "#/components/pathItems/MeshReportHeartbeat/post/requestBody"
-      responses:
-        $ref: "#/components/pathItems/MeshReportHeartbeat/post/responses"
-  /client/terminal/report/close:
-    post:
-      tags: [Compat]
-      operationId: compatReportClose
-      summary: Legacy compat alias for `/v1/mesh/terminal/report/close`
-      security:
-        - bearerAuth: []
-        - legacyAccessToken: []
-        - legacyAuthToken: []
-      requestBody:
-        $ref: "#/components/pathItems/MeshReportClose/post/requestBody"
-      responses:
-        $ref: "#/components/pathItems/MeshReportClose/post/responses"
 
   # ---------------------------------------------------------------------------
-  # Stage 5: Dual-Anchor Device Mapping, Topology, 4-Tier Policy & Console
+  # Stage 5: Dual-Anchor Device Mapping & 4-Tier Policy Bindings
   # ---------------------------------------------------------------------------
   /v1/nodes/batch-status:
     post:
@@ -1225,23 +1127,6 @@ paths:
         "403":
           $ref: "#/components/responses/Error"
 
-  /v1/topology:
-    get:
-      tags: [Nodes]
-      operationId: getTopology
-      summary: Get visible MeshNodes and active live interconnect edges
-      security:
-        - bearerAuth: []
-      responses:
-        "200":
-          description: Live topology graph
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/TopologyResponse"
-        "401":
-          $ref: "#/components/responses/Error"
-
   /v1/grants/by-ref/{externalRef}:
     put:
       tags: [Grants]
@@ -1316,67 +1201,6 @@ paths:
                 $ref: "#/components/schemas/PrincipalRevokeResponse"
         "403":
           $ref: "#/components/responses/Error"
-
-  /v1/policy/simulate:
-    post:
-      tags: [Grants]
-      operationId: simulatePolicy
-      summary: Real-time policy decision simulator across L0/L1/L2/L3 with Deny-Overrides breakdown
-      security:
-        - bearerAuth: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/PolicySimulateRequest"
-      responses:
-        "200":
-          description: Policy simulation verdict
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/PolicySimulateResponse"
-        "401":
-          $ref: "#/components/responses/Error"
-
-  /v1/policy/presets:
-    get:
-      tags: [Grants]
-      operationId: listPolicyPresets
-      summary: List the 4 built-in one-click permission presets and 7 atomic capabilities
-      security:
-        - bearerAuth: []
-      responses:
-        "200":
-          description: Built-in presets and capabilities
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  presets:
-                    type: array
-                    items:
-                      type: object
-                  capabilities:
-                    type: array
-                    items:
-                      type: string
-
-  /console:
-    get:
-      tags: [Health]
-      operationId: getEmbeddedConsole
-      summary: Embedded single-binary open-source web console (static HTML/CSS/JS; consumes /v1/* APIs)
-      security: []
-      responses:
-        "200":
-          description: Embedded HTML5 console page
-          content:
-            text/html:
-              schema:
-                type: string
 
 webhooks:
   harnessEvent:
@@ -1782,71 +1606,6 @@ components:
           "404":
             $ref: "#/components/responses/Error"
 
-    MeshReportRegister:
-      post:
-        tags: [MeshV1]
-        operationId: meshV1ReportRegister
-        summary: Register a terminal boot generation for heartbeat reporting
-        security:
-          - bearerAuth: []
-        requestBody:
-          required: true
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/MeshReportRegisterRequest"
-        responses:
-          "200":
-            description: Assigned terminal_id and heartbeat interval
-            content:
-              application/json:
-                schema:
-                  $ref: "#/components/schemas/MeshReportRegisterResponse"
-
-    MeshReportHeartbeat:
-      post:
-        tags: [MeshV1]
-        operationId: meshV1ReportHeartbeat
-        summary: Periodic terminal heartbeat (HTTP 409 indicates stale boot_id)
-        security:
-          - bearerAuth: []
-        requestBody:
-          required: true
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/MeshReportHeartbeatRequest"
-        responses:
-          "200":
-            description: Heartbeat accepted
-            content:
-              application/json:
-                schema:
-                  $ref: "#/components/schemas/MeshReportHeartbeatResponse"
-          "409":
-            description: Stale boot_id; client MUST re-register
-            content:
-              application/json:
-                schema:
-                  $ref: "#/components/schemas/Error"
-
-    MeshReportClose:
-      post:
-        tags: [MeshV1]
-        operationId: meshV1ReportClose
-        summary: Close a terminal boot generation
-        security:
-          - bearerAuth: []
-        requestBody:
-          required: true
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/MeshReportCloseRequest"
-        responses:
-          "200":
-            $ref: "#/components/responses/OkResponse"
-
   schemas:
     # -------------------------------------------------------------------------
     # Northbound controlv1 schemas (camelCase)
@@ -2185,37 +1944,6 @@ components:
         desiredReplicas:
           type: integer
 
-    PoolSummary:
-      type: object
-      required:
-        - totalSlots
-        - usedSlots
-        - freeWarmSlots
-        - activeTurns
-        - pendingWakes
-        - desiredReplicas
-        - scaleDeficit
-        - deletionCosts
-      properties:
-        totalSlots:
-          type: integer
-        usedSlots:
-          type: integer
-        freeWarmSlots:
-          type: integer
-        activeTurns:
-          type: integer
-        pendingWakes:
-          type: integer
-        desiredReplicas:
-          type: integer
-        scaleDeficit:
-          type: integer
-        deletionCosts:
-          type: object
-          additionalProperties:
-            type: integer
-
     WebhookEventType:
       type: string
       enum:
@@ -2529,52 +2257,6 @@ components:
         display_name:
           type: string
 
-    MeshReportRegisterRequest:
-      type: object
-      required: [boot_id]
-      properties:
-        boot_id:
-          type: string
-        hostname:
-          type: string
-        platform:
-          type: string
-        version:
-          type: string
-        extra:
-          description: Optional opaque metadata
-
-    MeshReportRegisterResponse:
-      type: object
-      required: [terminal_id]
-      properties:
-        terminal_id:
-          type: string
-        heartbeat_interval_seconds:
-          type: integer
-
-    MeshReportHeartbeatRequest:
-      type: object
-      required: [terminal_id, boot_id]
-      properties:
-        terminal_id:
-          type: string
-        boot_id:
-          type: string
-
-    MeshReportHeartbeatResponse:
-      type: object
-      properties:
-        heartbeat_interval_seconds:
-          type: integer
-
-    MeshReportCloseRequest:
-      type: object
-      required: [boot_id]
-      properties:
-        boot_id:
-          type: string
-
     BatchNodeStatusRequest:
       type: object
       properties:
@@ -2606,43 +2288,6 @@ components:
           items:
             type: string
 
-    TopologyEdge:
-      type: object
-      required: [fromNodeId, toNodeId, kind, lastAt, count]
-      properties:
-        fromNodeId:
-          type: string
-        toNodeId:
-          type: string
-        kind:
-          type: string
-        lastAt:
-          type: string
-          format: date-time
-        count:
-          type: integer
-          format: int64
-
-    TopologyResponse:
-      type: object
-      required: [nodes, edges, generatedAt]
-      properties:
-        nodes:
-          type: array
-          items:
-            $ref: "#/components/schemas/NodeView"
-        edges:
-          type: array
-          items:
-            $ref: "#/components/schemas/TopologyEdge"
-        connectedNodes:
-          type: array
-          items:
-            type: string
-        generatedAt:
-          type: string
-          format: date-time
-
     PrincipalRevokeRequest:
       type: object
       properties:
@@ -2672,89 +2317,3 @@ components:
           type: integer
         closedProxies:
           type: integer
-
-    PolicySimulatePrincipal:
-      type: object
-      properties:
-        tenantId:
-          type: string
-        userId:
-          type: string
-        roles:
-          type: array
-          items:
-            type: string
-        groups:
-          type: array
-          items:
-            type: string
-        tokenId:
-          type: string
-        issuedAt:
-          type: string
-          format: date-time
-        embeddedGrants:
-          type: array
-          items:
-            type: object
-
-    PolicySimulateRequest:
-      type: object
-      properties:
-        principal:
-          $ref: "#/components/schemas/PolicySimulatePrincipal"
-        nodeId:
-          type: string
-        ownerUserId:
-          type: string
-        externalId:
-          type: string
-        labels:
-          type: object
-          additionalProperties:
-            type: string
-        capability:
-          type: string
-        protocol:
-          type: string
-        sessionId:
-          type: string
-
-    PolicySimulateResponse:
-      type: object
-      required: [allowed, outcome, decisionId, allowTerminal, source, reason]
-      properties:
-        allowed:
-          type: boolean
-        outcome:
-          type: string
-        decisionId:
-          type: string
-        preset:
-          type: string
-        role:
-          type: string
-        capabilities:
-          type: array
-          items:
-            type: string
-        protocols:
-          type: array
-          items:
-            type: string
-        allowedRoots:
-          type: array
-          items:
-            type: string
-        allowedSessions:
-          type: array
-          items:
-            type: string
-        allowTerminal:
-          type: boolean
-        matchedRule:
-          type: string
-        source:
-          type: string
-        reason:
-          type: string

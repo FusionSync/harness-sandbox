@@ -50,7 +50,6 @@ func Defaults() Config {
 			Namespace:              "default",
 		},
 		CompatPrefixes: []string{"/client"},
-		ConsoleEnabled: true,
 		Policy: PolicyConfig{
 			WebhookTimeout:   1500 * time.Millisecond,
 			WebhookSWRWindow: 60 * time.Second,
@@ -103,13 +102,6 @@ func LoadFrom(lookup func(string) (string, bool)) (Config, error) {
 	}
 	if v, ok := lookup("HARNESS_CONTROL_AUTH_DEFAULT_TENANT"); ok && strings.TrimSpace(v) != "" {
 		cfg.Auth.DefaultTenant = strings.TrimSpace(v)
-	}
-	if v, ok := lookup("HARNESS_CONTROL_CONSOLE_ENABLED"); ok && strings.TrimSpace(v) != "" {
-		b, err := strconv.ParseBool(strings.TrimSpace(v))
-		if err != nil {
-			return Config{}, fmt.Errorf("%w: HARNESS_CONTROL_CONSOLE_ENABLED: %v", ErrInvalidConfig, err)
-		}
-		cfg.ConsoleEnabled = b
 	}
 	if v, ok := lookup("HARNESS_CONTROL_POLICY_WEBHOOK_URL"); ok && strings.TrimSpace(v) != "" {
 		cfg.Policy.WebhookURL = strings.TrimSpace(v)

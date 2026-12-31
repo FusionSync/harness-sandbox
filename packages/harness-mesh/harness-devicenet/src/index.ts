@@ -18,7 +18,6 @@ import type { HarnessDeviceNetConfig } from './host/types'
 import { HarnessDeviceNetRpc } from './shared/rpc'
 
 export * from './host/types'
-export * from './host/mesh-reporter'
 export * from './host/signal-client'
 export * from './host/service'
 export { HarnessDeviceNetRpc, type HarnessDeviceNetRpcSchema } from './shared/rpc'

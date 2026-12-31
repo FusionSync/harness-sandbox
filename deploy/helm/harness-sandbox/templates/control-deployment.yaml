@@ -19,7 +19,7 @@ spec:
         {{- include "harness-sandbox.controlSelectorLabels" . | nindent 8 }}
       annotations:
         prometheus.io/scrape: "true"
-        prometheus.io/path: "/metrics"
+        prometheus.io/path: "/v1/metrics"
         prometheus.io/port: {{ (.Values.control.service.port | default 8080) | quote }}
     spec:
       serviceAccountName: {{ include "harness-sandbox.controlServiceAccountName" . }}

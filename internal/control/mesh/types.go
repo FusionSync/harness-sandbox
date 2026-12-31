@@ -162,13 +162,6 @@ type Registry interface {
 	ReadyEvents() <-chan ReadyEvent
 }
 
-// LegacyReporter isolates deprecated `/terminal/report/register` and `/terminal/report/close`
-// compatibility paths from core mesh registration logic.
-type LegacyReporter interface {
-	ReportRegister(ctx context.Context, p auth.Principal, bootID ids.BootID, hostname string) (Node, time.Duration, error)
-	CloseByBoot(ctx context.Context, p auth.Principal, boot ids.BootID) error
-}
-
 // ReadyEvent is emitted after Ready.
 type ReadyEvent struct {
 	Key    ids.NodeKey

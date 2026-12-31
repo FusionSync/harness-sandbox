@@ -199,23 +199,6 @@ func (s *HTTPServer) handleSandboxSubroute(w http.ResponseWriter, r *http.Reques
 	}
 }
 
-func (s *HTTPServer) handleTunnelProxy(w http.ResponseWriter, r *http.Request) {
-	rest := strings.TrimPrefix(r.URL.Path, "/v1/tunnel/")
-	if rest == "" {
-		writeError(w, http.StatusNotFound, "not_found", "missing sandbox id")
-		return
-	}
-	var sandboxID, subPath string
-	if idx := strings.IndexByte(rest, '/'); idx < 0 {
-		sandboxID = rest
-		subPath = "/"
-	} else {
-		sandboxID = rest[:idx]
-		subPath = rest[idx:]
-	}
-	s.proxy.ServeProxy(w, r, ids.SandboxID(sandboxID), subPath)
-}
-
 func (s *HTTPServer) writeSandboxView(w http.ResponseWriter, r *http.Request, id ids.SandboxID) {
 	obs, err := s.deps.Scheduler.Status(r.Context(), id)
 	if err != nil {

@@ -5,7 +5,7 @@ Components:
   - harness-control:    http://{{ include "harness-sandbox.controlFullname" . }}.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.control.service.port | default 8080 }}
       Health:           /healthz, /readyz
       KEDA Metrics API: /v1/scaler/metrics
-      Prometheus:       /metrics
+      Prometheus:       /v1/metrics
 {{- end }}
 {{- if .Values.supervisor.enabled }}
   - harness-supervisor: {{ include "harness-sandbox.supervisorFullname" . }}.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.supervisor.service.port | default 8443 }} (headless)

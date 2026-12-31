@@ -18,7 +18,7 @@ func TestMeshV1HTTPClientDualPrefix(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(DevicesResponse{
 				Devices: []Device{{TerminalID: "d1", Kind: "desktop", Online: true, Presence: "online"}},
 			})
-		case PrefixCompat + PathReportHeartbeat:
+		case PrefixCompat + PathReady:
 			w.WriteHeader(http.StatusConflict)
 			_, _ = w.Write([]byte(`{"code":"stale_boot"}`))
 		}
@@ -32,7 +32,7 @@ func TestMeshV1HTTPClientDualPrefix(t *testing.T) {
 	}
 
 	c2 := NewHTTPClient(srv.URL, PrefixCompat, WithBearerToken("tok"))
-	if _, err := c2.ReportHeartbeat(context.Background(), ReportHeartbeatRequest{TerminalID: "d1", BootID: "old"}); err == nil {
+	if err := c2.Ready(context.Background(), ReadyRequest{TerminalID: "d1", BootID: "old"}); err == nil {
 		t.Fatal("expected 409 error on stale boot")
 	} else if apiErr, ok := err.(*APIError); !ok || apiErr.StatusCode != http.StatusConflict {
 		t.Fatalf("expected APIError 409, got %v", err)

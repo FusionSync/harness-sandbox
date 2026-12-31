@@ -11,7 +11,6 @@ import (
 	"testing"
 	"text/template"
 
-	"github.com/harness-sandbox/harness-sandbox/internal/control/autoscale"
 	"github.com/harness-sandbox/harness-sandbox/internal/control/scheduler"
 	"github.com/harness-sandbox/harness-sandbox/pkg/sdk/controlv1"
 	"github.com/harness-sandbox/harness-sandbox/pkg/sdk/meshv1"
@@ -363,10 +362,8 @@ func TestOpenAPIControlV1Alignment(t *testing.T) {
 	expectedRoutes := []string{
 		controlv1.RouteHealthz,
 		controlv1.RouteReadyz,
-		"/metrics",
 		controlv1.RouteMetrics,
 		"/v1/signal/ws",
-		meshv1.PrefixV1 + "/signal/ws",
 		"/v1/pair/start",
 		"/v1/pair/exchange",
 		controlv1.RouteIntents,
@@ -377,7 +374,6 @@ func TestOpenAPIControlV1Alignment(t *testing.T) {
 		controlv1.RouteSandboxStop,
 		controlv1.RouteSandboxRevoke,
 		"/v1/sandboxes/{id}/proxy/{path}",
-		"/v1/tunnel/{id}/{path}",
 		controlv1.RouteNodes,
 		controlv1.RouteNodesBatchStatus,
 		controlv1.RouteNode,
@@ -386,20 +382,15 @@ func TestOpenAPIControlV1Alignment(t *testing.T) {
 		controlv1.RouteNodeUnban,
 		controlv1.RouteNodeByExternalBan,
 		controlv1.RouteNodeByExternalUnban,
-		controlv1.RouteTopology,
 		"/v1/grants",
 		"/v1/grants/{id}",
 		controlv1.RouteGrantsByRef,
 		"/v1/grants/ticket",
 		controlv1.RoutePrincipalRevoke,
-		controlv1.RoutePolicySimulate,
-		controlv1.RoutePolicyPresets,
-		controlv1.RouteConsole,
 		"/v1/supervisors",
 		"/v1/supervisors/register",
 		"/v1/supervisors/heartbeat",
 		controlv1.RouteScalerMetrics,
-		"/v1/autoscale/metrics",
 		"/v1/autoscale/deletion-costs",
 	}
 
@@ -416,67 +407,60 @@ func TestOpenAPIControlV1Alignment(t *testing.T) {
 		meshv1.PathAuditReport,
 		meshv1.PathTerminalDetail,
 		meshv1.PathTerminalUpdate,
-		meshv1.PathReportRegister,
-		meshv1.PathReportHeartbeat,
-		meshv1.PathReportClose,
 	}
 	for _, sub := range meshSubpaths {
 		expectedRoutes = append(expectedRoutes, meshv1.PrefixV1+sub)
 		expectedRoutes = append(expectedRoutes, meshv1.PrefixCompat+sub)
 	}
 
+	expectedSet := make(map[string]bool, len(expectedRoutes))
 	for _, route := range expectedRoutes {
+		expectedSet[route] = true
 		if !paths[route] {
 			t.Errorf("control-v1.yaml missing route %q", route)
+		}
+	}
+	for route := range paths {
+		if !expectedSet[route] {
+			t.Errorf("control-v1.yaml contains unexpected/stale route %q", route)
 		}
 	}
 
 	verifyInternalRefs(t, "control-v1.yaml", spec)
 
 	dtoTypes := map[string]reflect.Type{
-		"Owner":                       reflect.TypeOf(controlv1.Owner{}),
-		"SandboxIntent":               reflect.TypeOf(controlv1.SandboxIntent{}),
-		"SandboxView":                 reflect.TypeOf(controlv1.SandboxView{}),
-		"SandboxRef":                  reflect.TypeOf(controlv1.SandboxRef{}),
-		"NodeView":                    reflect.TypeOf(controlv1.NodeView{}),
-		"WebhookEvent":                reflect.TypeOf(controlv1.WebhookEvent{}),
-		"ScalerMetrics":               reflect.TypeOf(controlv1.ScalerMetrics{}),
-		"PoolSummary":                 reflect.TypeOf(autoscale.PoolSummary{}),
-		"SupervisorNode":              reflect.TypeOf(scheduler.SupervisorNode{}),
-		"Error":                       reflect.TypeOf(controlv1.Error{}),
-		"MeshChallengeRequest":        reflect.TypeOf(meshv1.ChallengeRequest{}),
-		"MeshChallengeResponse":       reflect.TypeOf(meshv1.ChallengeResponse{}),
-		"MeshRegisterRequest":         reflect.TypeOf(meshv1.RegisterRequest{}),
-		"MeshControlPlane":            reflect.TypeOf(meshv1.ControlPlane{}),
-		"MeshICEServer":               reflect.TypeOf(meshv1.ICEServer{}),
-		"MeshRelayService":            reflect.TypeOf(meshv1.RelayService{}),
-		"MeshRegisterResponse":        reflect.TypeOf(meshv1.RegisterResponse{}),
-		"MeshEndpointsRequest":        reflect.TypeOf(meshv1.EndpointsRequest{}),
-		"MeshReadyRequest":            reflect.TypeOf(meshv1.ReadyRequest{}),
-		"MeshTokenResponse":           reflect.TypeOf(meshv1.TokenResponse{}),
-		"MeshICEServersResponse":      reflect.TypeOf(meshv1.ICEServersResponse{}),
-		"MeshDevice":                  reflect.TypeOf(meshv1.Device{}),
-		"MeshDevicesResponse":         reflect.TypeOf(meshv1.DevicesResponse{}),
-		"MeshSignalRequest":           reflect.TypeOf(meshv1.SignalRequest{}),
-		"MeshSignalResponse":          reflect.TypeOf(meshv1.SignalResponse{}),
-		"MeshCloseRequest":            reflect.TypeOf(meshv1.CloseRequest{}),
-		"MeshAuditReport":             reflect.TypeOf(meshv1.AuditReport{}),
-		"MeshTerminalDetailRequest":   reflect.TypeOf(meshv1.TerminalDetailRequest{}),
-		"MeshTerminalUpdateRequest":   reflect.TypeOf(meshv1.TerminalUpdateRequest{}),
-		"MeshReportRegisterRequest":   reflect.TypeOf(meshv1.ReportRegisterRequest{}),
-		"MeshReportRegisterResponse":  reflect.TypeOf(meshv1.ReportRegisterResponse{}),
-		"MeshReportHeartbeatRequest":  reflect.TypeOf(meshv1.ReportHeartbeatRequest{}),
-		"MeshReportHeartbeatResponse": reflect.TypeOf(meshv1.ReportHeartbeatResponse{}),
-		"MeshReportCloseRequest":      reflect.TypeOf(meshv1.ReportCloseRequest{}),
-		"BatchNodeStatusRequest":      reflect.TypeOf(controlv1.BatchNodeStatusRequest{}),
-		"BatchNodeStatusResponse":     reflect.TypeOf(controlv1.BatchNodeStatusResponse{}),
-		"TopologyEdge":                reflect.TypeOf(controlv1.TopologyEdge{}),
-		"TopologyResponse":            reflect.TypeOf(controlv1.TopologyResponse{}),
-		"PrincipalRevokeRequest":      reflect.TypeOf(controlv1.PrincipalRevokeRequest{}),
-		"PrincipalRevokeResponse":     reflect.TypeOf(controlv1.PrincipalRevokeResponse{}),
-		"PolicySimulatePrincipal":     reflect.TypeOf(controlv1.PolicySimulatePrincipal{}),
-		"PolicySimulateRequest":       reflect.TypeOf(controlv1.PolicySimulateRequest{}),
-		"PolicySimulateResponse":      reflect.TypeOf(controlv1.PolicySimulateResponse{}),
+		"Owner":                     reflect.TypeOf(controlv1.Owner{}),
+		"SandboxIntent":             reflect.TypeOf(controlv1.SandboxIntent{}),
+		"SandboxView":               reflect.TypeOf(controlv1.SandboxView{}),
+		"SandboxRef":                reflect.TypeOf(controlv1.SandboxRef{}),
+		"NodeView":                  reflect.TypeOf(controlv1.NodeView{}),
+		"WebhookEvent":              reflect.TypeOf(controlv1.WebhookEvent{}),
+		"ScalerMetrics":             reflect.TypeOf(controlv1.ScalerMetrics{}),
+		"SupervisorNode":            reflect.TypeOf(scheduler.SupervisorNode{}),
+		"Error":                     reflect.TypeOf(controlv1.Error{}),
+		"MeshChallengeRequest":      reflect.TypeOf(meshv1.ChallengeRequest{}),
+		"MeshChallengeResponse":     reflect.TypeOf(meshv1.ChallengeResponse{}),
+		"MeshRegisterRequest":       reflect.TypeOf(meshv1.RegisterRequest{}),
+		"MeshControlPlane":          reflect.TypeOf(meshv1.ControlPlane{}),
+		"MeshICEServer":             reflect.TypeOf(meshv1.ICEServer{}),
+		"MeshRelayService":          reflect.TypeOf(meshv1.RelayService{}),
+		"MeshRegisterResponse":      reflect.TypeOf(meshv1.RegisterResponse{}),
+		"MeshEndpointsRequest":      reflect.TypeOf(meshv1.EndpointsRequest{}),
+		"MeshReadyRequest":          reflect.TypeOf(meshv1.ReadyRequest{}),
+		"MeshTokenResponse":         reflect.TypeOf(meshv1.TokenResponse{}),
+		"MeshICEServersResponse":    reflect.TypeOf(meshv1.ICEServersResponse{}),
+		"MeshDevice":                reflect.TypeOf(meshv1.Device{}),
+		"MeshDevicesResponse":       reflect.TypeOf(meshv1.DevicesResponse{}),
+		"MeshSignalRequest":         reflect.TypeOf(meshv1.SignalRequest{}),
+		"MeshSignalResponse":        reflect.TypeOf(meshv1.SignalResponse{}),
+		"MeshCloseRequest":          reflect.TypeOf(meshv1.CloseRequest{}),
+		"MeshAuditReport":           reflect.TypeOf(meshv1.AuditReport{}),
+		"MeshTerminalDetailRequest": reflect.TypeOf(meshv1.TerminalDetailRequest{}),
+		"MeshTerminalUpdateRequest": reflect.TypeOf(meshv1.TerminalUpdateRequest{}),
+		"BatchNodeStatusRequest":    reflect.TypeOf(controlv1.BatchNodeStatusRequest{}),
+		"BatchNodeStatusResponse":   reflect.TypeOf(controlv1.BatchNodeStatusResponse{}),
+		"PrincipalRevokeRequest":    reflect.TypeOf(controlv1.PrincipalRevokeRequest{}),
+		"PrincipalRevokeResponse":   reflect.TypeOf(controlv1.PrincipalRevokeResponse{}),
 	}
 	verifyGoDTOFieldsInOpenAPI(t, "control-v1.yaml", spec, dtoTypes)
 }

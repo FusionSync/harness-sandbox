@@ -37,7 +37,6 @@ import (
 	"github.com/harness-sandbox/harness-sandbox/internal/control/autoscale"
 	"github.com/harness-sandbox/harness-sandbox/internal/control/compat"
 	"github.com/harness-sandbox/harness-sandbox/internal/control/config"
-	"github.com/harness-sandbox/harness-sandbox/internal/control/console"
 	"github.com/harness-sandbox/harness-sandbox/internal/control/grant"
 	"github.com/harness-sandbox/harness-sandbox/internal/control/ice"
 	"github.com/harness-sandbox/harness-sandbox/internal/control/lease"
@@ -270,9 +269,6 @@ func run(logger *slog.Logger) error {
 		api.WithSupervisorBearer(supBearer, rev),
 		api.WithPairing(pairingSvc),
 		api.WithPublicBaseURL(cfg.PublicBaseURL),
-	}
-	if cfg.ConsoleEnabled {
-		apiOpts = append(apiOpts, api.WithConsole(console.Handler()))
 	}
 	apiSrv := api.NewServer(api.Deps{
 		Auth:      authProvider,

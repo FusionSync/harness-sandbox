@@ -4,7 +4,7 @@
 //   - supervisorv1: harness-supervisor northbound HTTP API (/v1/sandboxes, /v1/capacity).
 //     Consumed by harness-control's SharedPool RuntimeBackend or by direct local callers.
 //   - controlv1:    harness-control northbound HTTP API (/v1/sandboxes, /v1/intents,
-//     /v1/nodes, /v1/tunnel) and signed webhook events. Consumed by any upstream platform.
+//     /v1/nodes, /v1/grants) and signed webhook events. Consumed by any upstream platform.
 //   - meshv1:       device-mesh wire protocol (snake_case) served under /v1/mesh and,
 //     byte-for-byte identical, under legacy compat prefixes. Consumed by edge plugins.
 //

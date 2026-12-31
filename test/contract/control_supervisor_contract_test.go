@@ -399,24 +399,31 @@ func TestControlSupervisorC3_1_BinPackingAndDeletionCost(t *testing.T) {
 		}
 	}
 
-	// Verify autoscale summary & deletion costs: sup-1 = 200, sup-2 = 0 (tail pod empty).
-	resp, err := http.Get(rig.controlSrv.URL + "/v1/autoscale/metrics")
+	// Verify KEDA scaler metrics & pod deletion costs: sup-1 = 200, sup-2 = 0 (tail pod empty).
+	scalerMetrics, err := ctlClient.ScalerMetrics(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer resp.Body.Close()
-	var summary autoscale.PoolSummary
-	if err := json.NewDecoder(resp.Body).Decode(&summary); err != nil {
+	if scalerMetrics.SlotsTotal != 4 || scalerMetrics.SlotsUsed != 2 || scalerMetrics.SlotsWarm != 2 {
+		t.Fatalf("unexpected scaler metrics: %+v", scalerMetrics)
+	}
+
+	costResp, err := http.Get(rig.controlSrv.URL + "/v1/autoscale/deletion-costs")
+	if err != nil {
 		t.Fatal(err)
 	}
-	if summary.TotalSlots != 4 || summary.UsedSlots != 2 || summary.FreeWarmSlots != 2 {
-		t.Fatalf("unexpected pool summary: %+v", summary)
+	defer costResp.Body.Close()
+	var costOut struct {
+		DeletionCosts map[string]int `json:"deletionCosts"`
 	}
-	if summary.DeletionCosts["sup-1"] != 200 {
-		t.Fatalf("expected sup-1 deletion cost 200, got %d", summary.DeletionCosts["sup-1"])
+	if err := json.NewDecoder(costResp.Body).Decode(&costOut); err != nil {
+		t.Fatal(err)
 	}
-	if summary.DeletionCosts["sup-2"] != 0 {
-		t.Fatalf("expected empty tail pod sup-2 deletion cost 0, got %d", summary.DeletionCosts["sup-2"])
+	if costOut.DeletionCosts["sup-1"] != 200 {
+		t.Fatalf("expected sup-1 deletion cost 200, got %d", costOut.DeletionCosts["sup-1"])
+	}
+	if costOut.DeletionCosts["sup-2"] != 0 {
+		t.Fatalf("expected empty tail pod sup-2 deletion cost 0, got %d", costOut.DeletionCosts["sup-2"])
 	}
 
 	// 3rd sandbox spills cleanly to sup-2.
@@ -523,36 +530,8 @@ func TestControlSupervisorC3_3_MeshCompatWSTurnAndGrants(t *testing.T) {
 	aliceMesh := meshv1.NewHTTPClient(rig.controlSrv.URL, meshv1.PrefixCompat, meshv1.WithBearerToken(aliceTok))
 	bobMesh := meshv1.NewHTTPClient(rig.controlSrv.URL, meshv1.PrefixCompat, meshv1.WithBearerToken(bobTok))
 
-	// 1. Alice boots terminal via /client/terminal/report/register.
-	repReg, err := aliceMesh.ReportRegister(ctx, meshv1.ReportRegisterRequest{
-		BootID:   "alice-boot-1",
-		Hostname: "alice-laptop",
-	})
-	if err != nil {
-		t.Fatalf("ReportRegister: %v", err)
-	}
-	if repReg.TerminalID == "" || repReg.HeartbeatIntervalSeconds != 60 {
-		t.Fatalf("unexpected ReportRegisterResponse: %+v", repReg)
-	}
-	aliceTermID := repReg.TerminalID
-
-	// 2. Heartbeat matches current boot_id; stale boot_id returns 409 Conflict.
-	if _, err := aliceMesh.ReportHeartbeat(ctx, meshv1.ReportHeartbeatRequest{
-		TerminalID: aliceTermID,
-		BootID:     "alice-boot-1",
-	}); err != nil {
-		t.Fatalf("ReportHeartbeat: %v", err)
-	}
-	if _, err := aliceMesh.ReportHeartbeat(ctx, meshv1.ReportHeartbeatRequest{
-		TerminalID: aliceTermID,
-		BootID:     "stale-boot",
-	}); err == nil {
-		t.Fatal("expected 409 Conflict for stale boot_id")
-	} else if apiErr, ok := err.(*meshv1.APIError); !ok || apiErr.StatusCode != http.StatusConflict {
-		t.Fatalf("expected 409 APIError, got %v", err)
-	}
-
-	// 3. Alice completes DeviceNet challenge + Ed25519 signature proof + register.
+	// 1. Alice completes DeviceNet challenge + Ed25519 signature proof + register directly.
+	aliceTermID := "alice-desk"
 	alicePub, alicePriv, _ := ed25519.GenerateKey(rand.Reader)
 	aliceDN, err := mesh.DeriveDeviceNetID(alicePub)
 	if err != nil {
@@ -580,12 +559,29 @@ func TestControlSupervisorC3_3_MeshCompatWSTurnAndGrants(t *testing.T) {
 		BootID:      "alice-boot-1",
 		Kind:        "desktop",
 		DisplayName: "Alice MacBook",
+		Hostname:    "alice-laptop",
 	})
 	if err != nil {
 		t.Fatalf("Register: %v", err)
 	}
 	if regResp.ControlPlane.Token == "" || regResp.ControlPlane.WebsocketURL == "" {
 		t.Fatalf("missing control_plane WS credentials: %+v", regResp.ControlPlane)
+	}
+
+	// 2. Ready matches current boot_id; stale boot_id returns 409 Conflict.
+	if err := aliceMesh.Ready(ctx, meshv1.ReadyRequest{
+		TerminalID: aliceTermID,
+		BootID:     "alice-boot-1",
+	}); err != nil {
+		t.Fatalf("Ready: %v", err)
+	}
+	if err := aliceMesh.Ready(ctx, meshv1.ReadyRequest{
+		TerminalID: aliceTermID,
+		BootID:     "stale-boot",
+	}); err == nil {
+		t.Fatal("expected 409 Conflict for stale boot_id")
+	} else if apiErr, ok := err.(*meshv1.APIError); !ok || apiErr.StatusCode != http.StatusConflict {
+		t.Fatalf("expected 409 APIError, got %v", err)
 	}
 
 	// Verify TURN HMAC-SHA1 credential matches coturn `use-auth-secret`.

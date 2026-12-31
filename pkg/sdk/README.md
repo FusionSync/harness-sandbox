@@ -5,7 +5,7 @@
 | 子包 | 服务方 | 典型调用方 | 路由前缀 | JSON 风格 |
 |---|---|---|---|---|
 | `supervisorv1` | `harness-supervisor` | `harness-control`（SharedPool 后端）、本地直调 | `/v1/sandboxes`、`/v1/capacity` | camelCase |
-| `controlv1` | `harness-control` | 任意上游业务平台、运维工具 | `/v1/sandboxes`、`/v1/intents`、`/v1/nodes`、`/v1/tunnel` | camelCase |
+| `controlv1` | `harness-control` | 任意上游业务平台、运维工具 | `/v1/sandboxes`、`/v1/intents`、`/v1/nodes`、`/v1/grants` | camelCase |
 | `meshv1` | `harness-control`（`internal/control/api` + `compat`） | `harness-mesh` 端侧插件（`ControlPlaneAdapter`） | `/v1/mesh/...` 与兼容前缀 | snake_case（与既有线协议逐字节一致） |
 
 ## 规则

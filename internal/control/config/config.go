@@ -15,7 +15,6 @@ type Config struct {
 	Autoscale      AutoscaleConfig
 	Webhooks       []WebhookTarget
 	CompatPrefixes []string      // e.g. ["/client"]; empty disables compat
-	ConsoleEnabled bool          // mount embedded /console web UI (default true)
 	WakeHoldTTL    time.Duration // default 30s
 	WakeRetryAfter time.Duration // default 1500ms
 }

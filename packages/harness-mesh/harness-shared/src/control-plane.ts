@@ -122,8 +122,5 @@ export function createHttpControlPlaneAdapter(
     terminalDetail: (req) => post('/terminal/detail', req),
     updateTerminalRemoteAccess: (req) => post('/terminal/update', req).then(() => undefined),
     updateTerminalDisplayName: (req) => post('/terminal/update', req).then(() => undefined),
-    reportRegister: (req) => post('/terminal/report/register', req),
-    reportHeartbeat: (req) => post('/terminal/report/heartbeat', req),
-    reportClose: (req) => post('/terminal/report/close', req).then(() => undefined),
   }
 }

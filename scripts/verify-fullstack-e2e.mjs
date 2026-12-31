@@ -646,11 +646,11 @@ async function main() {
     })
     assert.equal(regSupRes.status, 200, `register supervisor failed: ${await regSupRes.text()}`)
 
-    const autoRes = await fetch(`${controlUrl}/v1/autoscale/metrics`)
-    assert.equal(autoRes.status, 200)
-    const autoSummary = await autoRes.json()
-    assert.equal(autoSummary.totalSlots, 4, `expected 4 total slots, got ${JSON.stringify(autoSummary)}`)
-    assert.equal(autoSummary.freeWarmSlots, 4)
+    const scalerRes = await fetch(`${controlUrl}/v1/scaler/metrics`)
+    assert.equal(scalerRes.status, 200)
+    const scalerMetrics = await scalerRes.json()
+    assert.equal(scalerMetrics.slotsTotal, 4, `expected 4 total slots, got ${JSON.stringify(scalerMetrics)}`)
+    assert.equal(scalerMetrics.slotsWarm, 4)
     console.log('[E2E Step 1] PASS: harness-supervisor registered on harness-control (4 warm slots ready)')
 
     // ───────────────────────────────────────────────────────────────────────────

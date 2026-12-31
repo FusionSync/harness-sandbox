@@ -46,7 +46,7 @@ spec:
         url: {{ printf "http://%s.%s.svc.cluster.local:%v%s" (include "harness-sandbox.controlFullname" .) .Release.Namespace (.Values.control.service.port | default 8080) (.Values.keda.metricsApiPath | default "/v1/scaler/metrics") | quote }}
         valueLocation: {{ .Values.keda.valueLocation | default "value" | quote }}
     {{- if .Values.keda.prometheus.enabled }}
-    # Optional Prometheus trigger against harness-control /metrics warm-slot deficit gauge.
+    # Optional Prometheus trigger against harness-control /v1/metrics warm-slot deficit gauge.
     - type: prometheus
       metadata:
         serverAddress: {{ .Values.keda.prometheus.serverAddress | quote }}

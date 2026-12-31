@@ -40,7 +40,7 @@ func WithBearerToken(token string) ClientOption {
 	}
 }
 
-// HTTPClient is a standard-library client for all 15 meshv1 endpoints,
+// HTTPClient is a standard-library client for all 12 meshv1 endpoints,
 // supporting both PrefixV1 ("/v1/mesh") and PrefixCompat ("/client").
 type HTTPClient struct {
 	baseURL     string
@@ -134,23 +134,6 @@ func (c *HTTPClient) TerminalUpdate(ctx context.Context, req TerminalUpdateReque
 	var out Device
 	_, err := c.post(ctx, PathTerminalUpdate, req, &out)
 	return out, err
-}
-
-func (c *HTTPClient) ReportRegister(ctx context.Context, req ReportRegisterRequest) (ReportRegisterResponse, error) {
-	var out ReportRegisterResponse
-	_, err := c.post(ctx, PathReportRegister, req, &out)
-	return out, err
-}
-
-func (c *HTTPClient) ReportHeartbeat(ctx context.Context, req ReportHeartbeatRequest) (ReportHeartbeatResponse, error) {
-	var out ReportHeartbeatResponse
-	_, err := c.post(ctx, PathReportHeartbeat, req, &out)
-	return out, err
-}
-
-func (c *HTTPClient) ReportClose(ctx context.Context, req ReportCloseRequest) error {
-	_, err := c.post(ctx, PathReportClose, req, nil)
-	return err
 }
 
 func (c *HTTPClient) post(ctx context.Context, subPath string, in, out any) (int, error) {

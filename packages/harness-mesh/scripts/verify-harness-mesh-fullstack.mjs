@@ -995,9 +995,9 @@ async function main() {
       await nodeA.start()
       await nodeB.start()
 
-      // 3. Verify heartbeat via MeshReporter
-      const hbA = await nodeA.reporter.heartbeatNow()
-      assert.equal(hbA.reregistered, false, 'Healthy heartbeat must succeed without re-register')
+      // 3. Verify presence keepalive via DeviceNet /ready
+      const kaA = await nodeA.keepaliveNow()
+      assert.equal(kaA.reregistered, false, 'Healthy keepalive must succeed without re-register')
 
       // 4. Verify device list contains BOTH nodes online
       const dirA = await nodeA.refreshDirectory()

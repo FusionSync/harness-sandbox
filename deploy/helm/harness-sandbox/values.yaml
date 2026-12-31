@@ -144,7 +144,7 @@ keda:
     enabled: false
     serverAddress: ""   # e.g. http://prometheus-operated.monitoring.svc.cluster.local:9090
     metricName: harness_warm_slots_deficit
-    query: ""           # defaults to warm-slot deficit query over /metrics
+    query: ""           # defaults to warm-slot deficit query over /v1/metrics
     threshold: "1"
 
 podDeletionCost:

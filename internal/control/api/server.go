@@ -76,13 +76,6 @@ func WithPublicBaseURL(u string) Option {
 	}
 }
 
-// WithConsole mounts the embedded open-source /console web UI handler.
-func WithConsole(h http.Handler) Option {
-	return func(s *HTTPServer) {
-		s.console = h
-	}
-}
-
 // HTTPServer implements Server.
 type HTTPServer struct {
 	deps          Deps
@@ -92,7 +85,6 @@ type HTTPServer struct {
 	supBearer     secret.Secret
 	revealer      secret.Revealer
 	publicBaseURL string
-	console       http.Handler
 	proxy         *dataPlaneProxy
 
 	rootMux *http.ServeMux
@@ -153,45 +145,32 @@ func (s *HTTPServer) buildRootMux() *http.ServeMux {
 	})
 	if s.deps.Metrics != nil {
 		mux.Handle(controlv1.RouteMetrics, s.deps.Metrics)
-		mux.Handle("/metrics", s.deps.Metrics)
 	}
 
 	// Built-in WebSocket signaling hub (authenticates via channel token).
 	if s.deps.Hub != nil && s.deps.Hub.Handler() != nil {
 		mux.Handle("/v1/signal/ws", s.deps.Hub.Handler())
-		mux.Handle(meshv1.PrefixV1+"/signal/ws", s.deps.Hub.Handler())
 	}
 
 	// Unauthenticated pairing code exchange (`--pair`).
 	mux.HandleFunc("/v1/pair/exchange", s.handlePairExchange)
-
-	// Embedded open-source /console web UI (static assets only; consumes public /v1/* APIs).
-	if s.console != nil {
-		mux.Handle("/console", s.console)
-		mux.Handle("/console/", s.console)
-	}
 
 	// Authenticated routes.
 	mux.Handle("/v1/pair/start", s.withAuth(http.HandlerFunc(s.handlePairStart)))
 	mux.Handle(controlv1.RouteIntents, s.withAuth(http.HandlerFunc(s.handleUpsertIntent)))
 	mux.Handle(controlv1.RouteSandboxes, s.withAuth(http.HandlerFunc(s.handleListSandboxes)))
 	mux.Handle("/v1/sandboxes/", s.withAuth(http.HandlerFunc(s.handleSandboxSubroute)))
-	mux.Handle("/v1/tunnel/", s.withAuth(http.HandlerFunc(s.handleTunnelProxy)))
 	mux.Handle(controlv1.RouteNodes, s.withAuth(http.HandlerFunc(s.handleListNodes)))
 	mux.Handle(controlv1.RouteNodesBatchStatus, s.withAuth(http.HandlerFunc(s.handleNodesBatchStatus)))
 	mux.Handle("/v1/nodes/", s.withAuth(http.HandlerFunc(s.handleNodeSubroute)))
-	mux.Handle(controlv1.RouteTopology, s.withAuth(http.HandlerFunc(s.handleTopology)))
 	mux.Handle("/v1/grants", s.withAuth(http.HandlerFunc(s.handleGrants)))
 	mux.Handle("/v1/grants/", s.withAuth(http.HandlerFunc(s.handleGrantSubroute)))
 	mux.Handle("/v1/principals/", s.withAuth(http.HandlerFunc(s.handlePrincipalSubroute)))
-	mux.Handle(controlv1.RoutePolicySimulate, s.withAuth(http.HandlerFunc(s.handlePolicySimulate)))
-	mux.Handle(controlv1.RoutePolicyPresets, s.withAuth(http.HandlerFunc(s.handlePolicyPresets)))
 	mux.Handle("/v1/supervisors", s.withAuth(http.HandlerFunc(s.handleSupervisors)))
 	mux.Handle("/v1/supervisors/", s.withAuth(http.HandlerFunc(s.handleSupervisorSubroute)))
 
 	// Autoscale / KEDA metrics-api endpoints.
 	mux.Handle(controlv1.RouteScalerMetrics, http.HandlerFunc(s.handleScalerMetrics))
-	mux.Handle("/v1/autoscale/metrics", http.HandlerFunc(s.handleAutoscaleSummary))
 	mux.Handle("/v1/autoscale/deletion-costs", http.HandlerFunc(s.handleDeletionCosts))
 
 	// Mount /v1/mesh/* using the shared MeshHandler.
@@ -309,24 +288,6 @@ func (s *HTTPServer) handleScalerMetrics(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	writeJSON(w, http.StatusOK, calc.Metrics(snap, s.deps.Watermark))
-}
-
-func (s *HTTPServer) handleAutoscaleSummary(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "GET required")
-		return
-	}
-	snap, err := s.collectAutoscaleSnapshot(r.Context())
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal", err.Error())
-		return
-	}
-	pending := 0
-	if s.wake != nil {
-		pending = s.wake.PendingWakes()
-	}
-	calc := autoscale.NewCalculator()
-	writeJSON(w, http.StatusOK, calc.Summarize(snap, s.deps.Watermark, pending))
 }
 
 func (s *HTTPServer) handleDeletionCosts(w http.ResponseWriter, r *http.Request) {

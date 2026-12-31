@@ -1,6 +1,7 @@
 /**
  * HarnessDeviceNetService (`ctx.meshDeviceNetwork`) — open-source DeviceNet runtime
- * connecting to `harness-control` via `ControlPlaneAdapter` + `MeshReporter` +
+ * connecting directly to `harness-control` via `ControlPlaneAdapter`
+ * (`/devicenet/challenge` + `/devicenet/register` + `/devicenet/ready`) +
  * embedded WebSocket signaling + optional MIT `devicenet` P2P SDK.
  */
 
@@ -20,7 +21,6 @@ import {
   type RegisterResponse,
   type RelayService,
 } from '../../../harness-shared/src/index'
-import { MeshReporter } from './mesh-reporter'
 import { MeshSignalWsClient } from './signal-client'
 import type {
   HarnessDeviceNetConfig,
@@ -36,12 +36,12 @@ import type {
 
 export class HarnessDeviceNetService {
   readonly controlPlane: ControlPlaneAdapter
-  readonly reporter: MeshReporter
   private readonly account?: MeshAccountProvider
   private readonly stateDir: string
   private readonly kind: NonNullable<HarnessDeviceNetConfig['kind']>
   private readonly capabilities: readonly string[]
   private readonly advertisedEndpoints: string[]
+  private readonly heartbeatIntervalSeconds: number
   private readonly logger: MeshLogger
 
   private terminalId: string
@@ -56,6 +56,7 @@ export class HarnessDeviceNetService {
   private relayUrls: string[] = []
 
   private signalClient: MeshSignalWsClient | null = null
+  private keepaliveTimer: ReturnType<typeof setTimeout> | null = null
   private ready = false
   private stopped = false
   private startPromise: Promise<void> | null = null
@@ -92,15 +93,7 @@ export class HarnessDeviceNetService {
     this.deviceNetId = keyPair.deviceNetId
     this.hostname = config.hostname?.trim() || os.hostname()
     this.displayName = config.displayName?.trim() || this.hostname
-
-    this.reporter = new MeshReporter({
-      controlPlane: this.controlPlane,
-      stateDir: this.stateDir,
-      terminalId: this.terminalId,
-      hostname: this.hostname,
-      defaultHeartbeatSeconds: config.heartbeatIntervalSeconds ?? 60,
-      logger: this.logger,
-    })
+    this.heartbeatIntervalSeconds = config.heartbeatIntervalSeconds ?? 60
   }
 
   get localTerminalId(): string {
@@ -149,13 +142,52 @@ export class HarnessDeviceNetService {
 
     const keyPair = loadOrCreateNodeKeyPair({ stateDir: this.stateDir })
     this.deviceNetId = keyPair.deviceNetId
+    this.bootId = randomUUID()
 
-    // 1. Register boot generation via MeshReporter (reportRegister)
-    const regInfo = await this.reporter.start()
-    this.terminalId = regInfo.terminalId || this.terminalId
-    this.bootId = regInfo.bootId || randomUUID()
+    // 1. Challenge + Ed25519 signature proof -> register node directly on harness-control
+    const registered = await this.registerNode(keyPair)
 
-    // 2. Challenge + Ed25519 signature proof -> register node on harness-control
+    // 2. Connect embedded WebSocket signaling channel when advertised
+    if (registered.control_plane?.websocket_url && registered.control_plane?.token) {
+      const wsClient = new MeshSignalWsClient({
+        websocketUrl: registered.control_plane.websocket_url,
+        token: registered.control_plane.token,
+        onSignal: (envelope) => this.handleIncomingSignal(envelope),
+        onConnected: () => this.notifyDirectory({ type: 'signaling_connected' }),
+        onDisconnected: (reason) => this.notifyDirectory({ type: 'signaling_disconnected', reason }),
+        refreshToken: async () => {
+          const refreshed = await this.controlPlane.token({ terminal_id: this.terminalId })
+          return {
+            websocketUrl: refreshed.control_plane.websocket_url,
+            token: refreshed.control_plane.token,
+          }
+        },
+        logger: this.logger,
+      })
+      this.signalClient = wsClient
+      await wsClient.connect()
+    }
+
+    // 3. Mark node ready for inbound connections and pull initial device directory
+    if (this.advertisedEndpoints.length > 0) {
+      await this.controlPlane.updateEndpoints({
+        terminal_id: this.terminalId,
+        boot_id: this.bootId,
+        endpoints: [...this.advertisedEndpoints],
+      })
+    }
+    await this.controlPlane.ready({
+      terminal_id: this.terminalId,
+      boot_id: this.bootId,
+    })
+
+    await this.refreshDirectory()
+    this.ready = true
+    this.scheduleNextKeepalive()
+    this.notifyDirectory({ type: 'engine_ready', bootId: this.bootId })
+  }
+
+  private async registerNode(keyPair = loadOrCreateNodeKeyPair({ stateDir: this.stateDir })): Promise<RegisterResponse> {
     const challenge = await this.controlPlane.challenge({
       terminal_id: this.terminalId,
       device_net_id: this.deviceNetId,
@@ -181,44 +213,61 @@ export class HarnessDeviceNetService {
     this.relayServices = Array.isArray(registered.relay_services) ? registered.relay_services : []
     this.relayUrls = Array.isArray(registered.relay_urls) ? registered.relay_urls : []
     this.configVersion = registered.config_version ?? 0
+    return registered
+  }
 
-    // 3. Connect embedded WebSocket signaling channel when advertised
-    if (registered.control_plane?.websocket_url && registered.control_plane?.token) {
-      const wsClient = new MeshSignalWsClient({
-        websocketUrl: registered.control_plane.websocket_url,
-        token: registered.control_plane.token,
-        onSignal: (envelope) => this.handleIncomingSignal(envelope),
-        onConnected: () => this.notifyDirectory({ type: 'signaling_connected' }),
-        onDisconnected: (reason) => this.notifyDirectory({ type: 'signaling_disconnected', reason }),
-        refreshToken: async () => {
-          const refreshed = await this.controlPlane.token({ terminal_id: this.terminalId })
-          return {
-            websocketUrl: refreshed.control_plane.websocket_url,
-            token: refreshed.control_plane.token,
-          }
-        },
-        logger: this.logger,
-      })
-      this.signalClient = wsClient
-      await wsClient.connect()
+  async keepaliveNow(): Promise<{ bootId: string; reregistered: boolean }> {
+    if (!this.bootId) {
+      await this.start()
+      return { bootId: this.bootId, reregistered: true }
     }
-
-    // 4. Mark node ready for inbound connections and pull initial device directory
-    if (this.advertisedEndpoints.length > 0) {
-      await this.controlPlane.updateEndpoints({
+    try {
+      await this.controlPlane.ready({
         terminal_id: this.terminalId,
         boot_id: this.bootId,
-        endpoints: [...this.advertisedEndpoints],
       })
+      return { bootId: this.bootId, reregistered: false }
+    } catch (err) {
+      const rec = err && typeof err === 'object' ? (err as { status?: unknown; httpStatus?: unknown; code?: unknown }) : undefined
+      if (rec?.status === 409 || rec?.httpStatus === 409 || rec?.code === 'stale_boot') {
+        this.logger.warn('harness-devicenet: keepalive received 409 stale_boot, rotating bootId and re-registering')
+        this.bootId = randomUUID()
+        await this.registerNode()
+        await this.controlPlane.ready({
+          terminal_id: this.terminalId,
+          boot_id: this.bootId,
+        })
+        return { bootId: this.bootId, reregistered: true }
+      }
+      throw err
     }
-    await this.controlPlane.ready({
-      terminal_id: this.terminalId,
-      boot_id: this.bootId,
-    })
+  }
 
-    await this.refreshDirectory()
-    this.ready = true
-    this.notifyDirectory({ type: 'engine_ready', bootId: this.bootId })
+  private scheduleNextKeepalive(): void {
+    this.clearKeepaliveTimer()
+    if (this.stopped) return
+    const delayMs = Math.max(1_000, this.heartbeatIntervalSeconds * 1000)
+    this.keepaliveTimer = setTimeout(() => {
+      this.keepaliveTimer = null
+      if (this.stopped) return
+      void this.keepaliveNow()
+        .catch((err) => {
+          this.logger.warn('harness-devicenet: keepalive error', {
+            error: err instanceof Error ? err.message : String(err),
+          })
+        })
+        .finally(() => {
+          if (!this.stopped) this.scheduleNextKeepalive()
+        })
+    }, delayMs)
+    this.keepaliveTimer.unref?.()
+  }
+
+  private clearKeepaliveTimer(): void {
+    if (this.keepaliveTimer) {
+      clearTimeout(this.keepaliveTimer)
+      this.keepaliveTimer = null
+    }
   }
 
   async refreshDirectory(): Promise<MeshDirectorySnapshot> {
@@ -483,9 +532,19 @@ export class HarnessDeviceNetService {
   async stop(): Promise<void> {
     this.stopped = true
     this.ready = false
+    this.clearKeepaliveTimer()
     this.signalClient?.close()
     this.signalClient = null
-    await this.reporter.stop()
+    if (this.bootId) {
+      try {
+        await this.controlPlane.close({
+          terminal_id: this.terminalId,
+          reason: 'shutdown',
+        })
+      } catch {
+        // best effort close notification
+      }
+    }
     this.peerConnections.clear()
     this.directoryListeners.clear()
     this.inboundRevokedListeners.clear()

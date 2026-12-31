@@ -200,30 +200,12 @@ func (c *HTTPClient) UnbanNode(ctx context.Context, nodeID string) (NodeView, er
 	return out, nil
 }
 
-// Topology calls GET /v1/topology.
-func (c *HTTPClient) Topology(ctx context.Context) (TopologyResponse, error) {
-	var out TopologyResponse
-	if err := c.doJSON(ctx, http.MethodGet, RouteTopology, nil, &out); err != nil {
-		return TopologyResponse{}, err
-	}
-	return out, nil
-}
-
 // RevokePrincipal calls POST /v1/principals/{userId}/revoke.
 func (c *HTTPClient) RevokePrincipal(ctx context.Context, userID string, req PrincipalRevokeRequest) (PrincipalRevokeResponse, error) {
 	var out PrincipalRevokeResponse
 	path := fmt.Sprintf("/v1/principals/%s/revoke", url.PathEscape(userID))
 	if err := c.doJSON(ctx, http.MethodPost, path, req, &out); err != nil {
 		return PrincipalRevokeResponse{}, err
-	}
-	return out, nil
-}
-
-// SimulatePolicy calls POST /v1/policy/simulate.
-func (c *HTTPClient) SimulatePolicy(ctx context.Context, req PolicySimulateRequest) (PolicySimulateResponse, error) {
-	var out PolicySimulateResponse
-	if err := c.doJSON(ctx, http.MethodPost, RoutePolicySimulate, req, &out); err != nil {
-		return PolicySimulateResponse{}, err
 	}
 	return out, nil
 }

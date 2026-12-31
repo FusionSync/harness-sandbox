@@ -24,13 +24,8 @@ const (
 	RouteNodeUnban           = "/v1/nodes/{nodeId}/unban"                 // POST
 	RouteNodeByExternalBan   = "/v1/nodes/by-external/{externalId}/ban"   // POST
 	RouteNodeByExternalUnban = "/v1/nodes/by-external/{externalId}/unban" // POST
-	RouteTopology            = "/v1/topology"                             // GET nodes + live interconnect edges
 	RouteGrantsByRef         = "/v1/grants/by-ref/{externalRef}"          // PUT / DELETE idempotent L2 binding
 	RoutePrincipalRevoke     = "/v1/principals/{userId}/revoke"           // POST sub-2s Kill Switch
-	RoutePolicySimulate      = "/v1/policy/simulate"                      // POST policy decision simulator
-	RoutePolicyPresets       = "/v1/policy/presets"                       // GET 4 built-in permission presets
-	RouteConsole             = "/console"                                 // GET embedded open-source web console
-	RouteTunnel              = "/v1/tunnel/{id}/"                         // ANY sticky data-plane tunnel
 	RouteScalerMetrics       = "/v1/scaler/metrics"                       // GET KEDA metrics-api payload
 	RouteMetrics             = "/v1/metrics"                              // GET Prometheus
 	RouteHealthz             = "/healthz"
@@ -155,23 +150,6 @@ type BatchNodeStatusResponse struct {
 	NotFoundExternalIDs []string   `json:"notFoundExternalIds,omitempty"`
 }
 
-// TopologyEdge represents a live signaling or interconnect edge between two nodes.
-type TopologyEdge struct {
-	FromNodeID string    `json:"fromNodeId"`
-	ToNodeID   string    `json:"toNodeId"`
-	Kind       string    `json:"kind"`
-	LastAt     time.Time `json:"lastAt"`
-	Count      int64     `json:"count"`
-}
-
-// TopologyResponse is returned by GET /v1/topology.
-type TopologyResponse struct {
-	Nodes          []NodeView     `json:"nodes"`
-	Edges          []TopologyEdge `json:"edges"`
-	ConnectedNodes []string       `json:"connectedNodes,omitempty"`
-	GeneratedAt    time.Time      `json:"generatedAt"`
-}
-
 // PrincipalRevokeRequest triggers the sub-2s principal Kill Switch.
 type PrincipalRevokeRequest struct {
 	TenantID      string `json:"tenantId,omitempty"`
@@ -188,46 +166,6 @@ type PrincipalRevokeResponse struct {
 	RevokedBefore       time.Time `json:"revokedBefore"`
 	DisconnectedSignals int       `json:"disconnectedSignals"`
 	ClosedProxies       int       `json:"closedProxies"`
-}
-
-// PolicySimulateRequest evaluates a principal's effective access to a node/resource.
-type PolicySimulateRequest struct {
-	Principal   *PolicySimulatePrincipal `json:"principal,omitempty"`
-	NodeID      string                   `json:"nodeId,omitempty"`
-	OwnerUserID string                   `json:"ownerUserId,omitempty"`
-	ExternalID  string                   `json:"externalId,omitempty"`
-	Labels      map[string]string        `json:"labels,omitempty"`
-	Capability  string                   `json:"capability,omitempty"`
-	Protocol    string                   `json:"protocol,omitempty"`
-	SessionID   string                   `json:"sessionId,omitempty"`
-}
-
-// PolicySimulatePrincipal specifies a target principal for policy simulation.
-type PolicySimulatePrincipal struct {
-	TenantID       string          `json:"tenantId,omitempty"`
-	UserID         string          `json:"userId,omitempty"`
-	Roles          []string        `json:"roles,omitempty"`
-	Groups         []string        `json:"groups,omitempty"`
-	TokenID        string          `json:"tokenId,omitempty"`
-	IssuedAt       time.Time       `json:"issuedAt,omitempty"`
-	EmbeddedGrants json.RawMessage `json:"embeddedGrants,omitempty"`
-}
-
-// PolicySimulateResponse returns the full policy engine decision breakdown.
-type PolicySimulateResponse struct {
-	Allowed         bool     `json:"allowed"`
-	Outcome         string   `json:"outcome"`
-	DecisionID      string   `json:"decisionId"`
-	Preset          string   `json:"preset,omitempty"`
-	Role            string   `json:"role,omitempty"`
-	Capabilities    []string `json:"capabilities,omitempty"`
-	Protocols       []string `json:"protocols,omitempty"`
-	AllowedRoots    []string `json:"allowedRoots,omitempty"`
-	AllowedSessions []string `json:"allowedSessions,omitempty"`
-	AllowTerminal   bool     `json:"allowTerminal"`
-	MatchedRule     string   `json:"matchedRule,omitempty"`
-	Source          string   `json:"source"`
-	Reason          string   `json:"reason"`
 }
 
 // WebhookEventType enumerates outbound webhook events.
