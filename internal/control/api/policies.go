@@ -1,6 +1,8 @@
 package api
 
 import (
+	"bytes"
+	"encoding/json"
 	"net/http"
 	"strings"
 	"time"
@@ -8,6 +10,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 
+	"github.com/harness-sandbox/harness-sandbox/internal/control/auth"
 	"github.com/harness-sandbox/harness-sandbox/internal/control/policy"
 	"github.com/harness-sandbox/harness-sandbox/internal/control/store"
 )
@@ -118,6 +121,161 @@ func (s *Server) handleUpsertPolicy(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, rule)
+}
+
+type nullableTime struct {
+	Set   bool
+	Value *time.Time
+}
+
+func (nt *nullableTime) UnmarshalJSON(data []byte) error {
+	nt.Set = true
+	trimmed := bytes.TrimSpace(data)
+	if bytes.Equal(trimmed, []byte("null")) || bytes.Equal(trimmed, []byte(`""`)) {
+		nt.Value = nil
+		return nil
+	}
+	var t time.Time
+	if err := json.Unmarshal(trimmed, &t); err != nil {
+		return err
+	}
+	nt.Value = &t
+	return nil
+}
+
+type nullableJSONMap struct {
+	Set   bool
+	Value map[string]any
+}
+
+func (nm *nullableJSONMap) UnmarshalJSON(data []byte) error {
+	nm.Set = true
+	trimmed := bytes.TrimSpace(data)
+	if bytes.Equal(trimmed, []byte("null")) {
+		nm.Value = nil
+		return nil
+	}
+	var m map[string]any
+	if err := json.Unmarshal(trimmed, &m); err != nil {
+		return err
+	}
+	nm.Value = m
+	return nil
+}
+
+type updatePolicyRequest struct {
+	Source       *string         `json:"source" validate:"omitempty,oneof=admin external owner"`
+	Domain       *string         `json:"domain" validate:"omitempty,min=1,max=64"`
+	SubjectType  *string         `json:"subjectType" validate:"omitempty,oneof=user any"`
+	SubjectID    *string         `json:"subjectId" validate:"omitempty,min=1,max=128"`
+	ResourceType *string         `json:"resourceType" validate:"omitempty,oneof=node instance *"`
+	ResourceID   *string         `json:"resourceId" validate:"omitempty,min=1,max=128"`
+	Action       *string         `json:"action" validate:"omitempty,min=1,max=128"`
+	Effect       *string         `json:"effect" validate:"omitempty,oneof=allow deny"`
+	Conditions   nullableJSONMap `json:"conditions"`
+	ExpiresAt    nullableTime    `json:"expiresAt"`
+	Extra        nullableJSONMap `json:"extra"`
+}
+
+func (s *Server) verifyOwnerPolicyResource(c *gin.Context, p auth.Principal, resourceType, resourceID string) bool {
+	if p.IsAdmin() {
+		return true
+	}
+	if resourceID == "*" || resourceType == "*" {
+		writeErr(c, http.StatusForbidden, "forbidden", "only admin can modify wildcard resource policies")
+		return false
+	}
+	resUUID, err := uuid.Parse(resourceID)
+	if err != nil {
+		writeErr(c, http.StatusBadRequest, "bad_request", "resourceId must be a valid UUID")
+		return false
+	}
+	switch resourceType {
+	case store.PolicyResourceNode:
+		nv, err := s.deps.Mesh.GetNode(c.Request.Context(), p, resUUID)
+		if err != nil || nv.OwnerID != p.UserID {
+			writeErr(c, http.StatusForbidden, "forbidden", "caller does not own target node")
+			return false
+		}
+	case store.PolicyResourceInstance:
+		iv, err := s.deps.Instances.Get(c.Request.Context(), p, resUUID)
+		if err != nil || iv.OwnerID != p.UserID {
+			writeErr(c, http.StatusForbidden, "forbidden", "caller does not own target instance")
+			return false
+		}
+	default:
+		writeErr(c, http.StatusForbidden, "forbidden", "unsupported resourceType for non-admin caller")
+		return false
+	}
+	return true
+}
+
+func (s *Server) handleUpdatePolicy(c *gin.Context) {
+	p := mustPrincipal(c)
+	id, ok := parseUUIDParam(c, "id")
+	if !ok {
+		return
+	}
+	var req updatePolicyRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		writeErr(c, http.StatusBadRequest, "bad_request", "invalid json")
+		return
+	}
+	if err := s.validate.Struct(req); err != nil {
+		writeErr(c, http.StatusBadRequest, "validation_error", err.Error())
+		return
+	}
+
+	existing, err := s.deps.Policy.Get(c.Request.Context(), id)
+	if err != nil {
+		mapDomainErr(c, err)
+		return
+	}
+
+	callerMax := callerMaxPolicySource(p)
+	if store.PolicySourceWeight(callerMax) < store.PolicySourceWeight(existing.Source) {
+		writeErr(c, http.StatusForbidden, "forbidden", policy.ErrSourcePriorityError.Error())
+		return
+	}
+	if !p.IsAdmin() {
+		if existing.CreatedBy == nil || *existing.CreatedBy != p.UserID {
+			writeErr(c, http.StatusForbidden, "forbidden", "cannot modify another user's policy rule")
+			return
+		}
+		targetResType := existing.ResourceType
+		if req.ResourceType != nil {
+			targetResType = strings.TrimSpace(*req.ResourceType)
+		}
+		targetResID := existing.ResourceID
+		if req.ResourceID != nil {
+			targetResID = strings.TrimSpace(*req.ResourceID)
+		}
+		if !s.verifyOwnerPolicyResource(c, p, targetResType, targetResID) {
+			return
+		}
+	}
+
+	updated, err := s.deps.Policy.Update(c.Request.Context(), p.UserID, callerMax, id, policy.UpdateInput{
+		Source:        req.Source,
+		Domain:        req.Domain,
+		SubjectType:   req.SubjectType,
+		SubjectID:     req.SubjectID,
+		ResourceType:  req.ResourceType,
+		ResourceID:    req.ResourceID,
+		Action:        req.Action,
+		Effect:        req.Effect,
+		Conditions:    req.Conditions.Value,
+		SetConditions: req.Conditions.Set,
+		ExpiresAt:     req.ExpiresAt.Value,
+		SetExpiresAt:  req.ExpiresAt.Set,
+		Extra:         req.Extra.Value,
+		SetExtra:      req.Extra.Set,
+	})
+	if err != nil {
+		mapDomainErr(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, updated)
 }
 
 func (s *Server) handleDeletePolicy(c *gin.Context) {

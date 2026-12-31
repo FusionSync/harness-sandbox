@@ -1,31 +1,26 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActionIcon,
-  Alert,
   Badge,
   Box,
   Button,
   Code,
-  Divider,
-  Drawer,
   Group,
   Loader,
-  Paper,
   Select,
   Stack,
   Table,
   Text,
-  TextInput,
   Title,
   Tooltip,
 } from '@mantine/core';
 import { modals } from '@mantine/modals';
 import { notifications } from '@mantine/notifications';
-import { AlertCircle, BookOpen, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import { Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { api } from '../api';
+import { useAuth } from '../auth';
 import { PolicyRuleModal } from '../components/PolicyRuleModal';
 import type {
-  CapabilityDefinition,
   DomainCapabilities,
   InstanceView,
   NodeView,
@@ -70,13 +65,10 @@ function summarizeConditions(rule: PolicyRuleView): string {
   return parts.length > 0 ? parts.join(' · ') : '-';
 }
 
-interface NewCapRow {
-  action: string;
-  description: string;
-  conditionsText: string;
-}
-
 export function PoliciesPage() {
+  const { user } = useAuth();
+  const isAdmin = user?.platformRole === 'admin';
+
   const [loading, setLoading] = useState(true);
   const [policies, setPolicies] = useState<PolicyRuleView[]>([]);
   const [capabilities, setCapabilities] = useState<DomainCapabilities[]>([]);
@@ -86,17 +78,8 @@ export function PoliciesPage() {
 
   const [domainFilter, setDomainFilter] = useState<string>('all');
   const [sourceFilter, setSourceFilter] = useState<string>('all');
-  const [addRuleOpen, setAddRuleOpen] = useState(false);
-
-  // Capabilities drawer
-  const [capsOpen, setCapsOpen] = useState(false);
-  const [newDomain, setNewDomain] = useState('');
-  const [newDomainDesc, setNewDomainDesc] = useState('');
-  const [newCapRows, setNewCapRows] = useState<NewCapRow[]>([
-    { action: '', description: '', conditionsText: '' },
-  ]);
-  const [registeringCap, setRegisteringCap] = useState(false);
-  const [capError, setCapError] = useState<string | null>(null);
+  const [modalOpen, setModalOpen] = useState(false);
+  const [editingRule, setEditingRule] = useState<PolicyRuleView | null>(null);
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -107,7 +90,7 @@ export function PoliciesPage() {
           source: sourceFilter === 'all' ? undefined : sourceFilter,
         }),
         api.listCapabilities(),
-        api.listUsers(),
+        isAdmin ? api.listUsers() : Promise.resolve([]),
         api.listNodes(),
         api.listInstances(),
       ]);
@@ -118,14 +101,14 @@ export function PoliciesPage() {
       setInstances(instRes);
     } catch (err) {
       notifications.show({
-        title: 'Failed to load policies',
+        title: 'Failed to load policy rules',
         message: getErrorMessage(err),
         color: 'red',
       });
     } finally {
       setLoading(false);
     }
-  }, [domainFilter, sourceFilter]);
+  }, [domainFilter, sourceFilter, isAdmin]);
 
   useEffect(() => {
     void loadData();
@@ -155,6 +138,33 @@ export function PoliciesPage() {
       return `node:${nodeNameMap.get(rule.resourceId) || shortId(rule.resourceId)}`;
     }
     return `${rule.resourceType}:${shortId(rule.resourceId)}`;
+  };
+
+  const canModifyRule = (rule: PolicyRuleView): { allowed: boolean; reason?: string } => {
+    if (isAdmin) return { allowed: true };
+    if (rule.source !== 'owner') {
+      return {
+        allowed: false,
+        reason: `Protected by higher source priority (${rule.source}). Only an admin can modify this rule.`,
+      };
+    }
+    if (rule.createdBy && user && rule.createdBy !== user.id) {
+      return {
+        allowed: false,
+        reason: 'You can only modify policy rules that you created.',
+      };
+    }
+    return { allowed: true };
+  };
+
+  const openCreateModal = () => {
+    setEditingRule(null);
+    setModalOpen(true);
+  };
+
+  const openEditModal = (rule: PolicyRuleView) => {
+    setEditingRule(rule);
+    setModalOpen(true);
   };
 
   const confirmDeleteRule = (rule: PolicyRuleView) => {
@@ -191,69 +201,20 @@ export function PoliciesPage() {
     });
   };
 
-  const handleRegisterCapability = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setCapError(null);
-    const domain = newDomain.trim();
-    if (!domain) {
-      setCapError('Domain name is required.');
-      return;
-    }
-    const defs: CapabilityDefinition[] = newCapRows
-      .filter((r) => r.action.trim())
-      .map((r) => {
-        const conds = r.conditionsText
-          .split(',')
-          .map((c) => c.trim())
-          .filter(Boolean);
-        return {
-          action: r.action.trim(),
-          description: r.description.trim() || undefined,
-          conditions: conds.length > 0 ? conds : undefined,
-        };
-      });
-    if (defs.length === 0) {
-      setCapError('Add at least one capability action.');
-      return;
-    }
-
-    setRegisteringCap(true);
-    try {
-      await api.registerCapabilities({
-        domain,
-        description: newDomainDesc.trim() || undefined,
-        capabilities: defs,
-      });
-      notifications.show({
-        title: 'Capabilities registered',
-        message: `Registered ${defs.length} capability ${defs.length === 1 ? 'action' : 'actions'} under "${domain}".`,
-        color: 'teal',
-      });
-      setNewDomain('');
-      setNewDomainDesc('');
-      setNewCapRows([{ action: '', description: '', conditionsText: '' }]);
-      await loadData();
-    } catch (err) {
-      setCapError(getErrorMessage(err));
-    } finally {
-      setRegisteringCap(false);
-    }
-  };
-
-  const domainFilterOptions = useMemo(() => {
-    const opts = [
+  const domainFilterOptions = useMemo(
+    () => [
       { value: 'all', label: 'All domains' },
       ...capabilities.map((d) => ({ value: d.domain, label: d.domain })),
       { value: '*', label: '* (wildcard)' },
-    ];
-    return opts;
-  }, [capabilities]);
+    ],
+    [capabilities],
+  );
 
   return (
     <Stack gap="md">
       <Group justify="space-between" align="center">
         <Title order={3} c="#0f172a">
-          Access Policies
+          Policy Rules
         </Title>
         <Group gap="xs">
           <Button
@@ -264,14 +225,7 @@ export function PoliciesPage() {
           >
             Refresh
           </Button>
-          <Button
-            variant="default"
-            leftSection={<BookOpen size={13} />}
-            onClick={() => setCapsOpen(true)}
-          >
-            Capabilities ({capabilities.length})
-          </Button>
-          <Button leftSection={<Plus size={13} />} onClick={() => setAddRuleOpen(true)}>
+          <Button leftSection={<Plus size={13} />} onClick={openCreateModal}>
             + Add Rule
           </Button>
         </Group>
@@ -326,12 +280,13 @@ export function PoliciesPage() {
                 <Table.Th>Effect</Table.Th>
                 <Table.Th>Conditions</Table.Th>
                 <Table.Th>Expires</Table.Th>
-                <Table.Th w={52}></Table.Th>
+                <Table.Th w={84}>Actions</Table.Th>
               </Table.Tr>
             </Table.Thead>
             <Table.Tbody>
               {policies.map((rule) => {
                 const sb = sourceBadge(rule.source);
+                const perm = canModifyRule(rule);
                 return (
                   <Table.Tr key={rule.id}>
                     <Table.Td>
@@ -375,16 +330,34 @@ export function PoliciesPage() {
                       </Text>
                     </Table.Td>
                     <Table.Td>
-                      <Tooltip label="Delete rule">
-                        <ActionIcon
-                          variant="subtle"
-                          color="red"
-                          size="sm"
-                          onClick={() => confirmDeleteRule(rule)}
-                        >
-                          <Trash2 size={13} />
-                        </ActionIcon>
-                      </Tooltip>
+                      <Group gap={4} wrap="nowrap">
+                        <Tooltip label={perm.allowed ? 'Edit rule' : perm.reason}>
+                          <span>
+                            <ActionIcon
+                              variant="subtle"
+                              color="gray"
+                              size="sm"
+                              disabled={!perm.allowed}
+                              onClick={() => openEditModal(rule)}
+                            >
+                              <Pencil size={13} />
+                            </ActionIcon>
+                          </span>
+                        </Tooltip>
+                        <Tooltip label={perm.allowed ? 'Delete rule' : perm.reason}>
+                          <span>
+                            <ActionIcon
+                              variant="subtle"
+                              color="red"
+                              size="sm"
+                              disabled={!perm.allowed}
+                              onClick={() => confirmDeleteRule(rule)}
+                            >
+                              <Trash2 size={13} />
+                            </ActionIcon>
+                          </span>
+                        </Tooltip>
+                      </Group>
                     </Table.Td>
                   </Table.Tr>
                 );
@@ -395,180 +368,19 @@ export function PoliciesPage() {
       </Box>
 
       <PolicyRuleModal
-        opened={addRuleOpen}
-        onClose={() => setAddRuleOpen(false)}
+        opened={modalOpen}
+        onClose={() => {
+          setModalOpen(false);
+          setEditingRule(null);
+        }}
         onSaved={() => void loadData()}
-        isAdmin={true}
+        isAdmin={isAdmin}
         capabilities={capabilities}
         users={users}
         nodes={nodes}
         instances={instances}
+        editingRule={editingRule}
       />
-
-      <Drawer
-        opened={capsOpen}
-        onClose={() => setCapsOpen(false)}
-        title="Registered Policy Capabilities"
-        size="lg"
-      >
-        <Stack gap="md">
-          <Stack gap="xs">
-            {capabilities.map((dom) => (
-              <Paper
-                key={dom.domain}
-                withBorder
-                p="sm"
-                radius="sm"
-                style={{ borderColor: '#e2e8f0' }}
-              >
-                <Group justify="space-between" mb={4}>
-                  <Code fw={600} fz="xs">
-                    {dom.domain}
-                  </Code>
-                  <Badge size="xs" variant="outline" color="gray">
-                    {dom.capabilities.length} actions
-                  </Badge>
-                </Group>
-                {dom.description && (
-                  <Text size="xs" c="#64748b" mb="xs">
-                    {dom.description}
-                  </Text>
-                )}
-                <Stack gap={4}>
-                  {dom.capabilities.map((c) => (
-                    <Group key={c.action} justify="space-between" gap="xs" wrap="nowrap">
-                      <Group gap={6} wrap="nowrap">
-                        <Code fz="xs">{c.action}</Code>
-                        {c.description && (
-                          <Text size="xs" c="#475569">
-                            {c.description}
-                          </Text>
-                        )}
-                      </Group>
-                      {c.conditions && c.conditions.length > 0 && (
-                        <Group gap={4} wrap="nowrap">
-                          {c.conditions.map((cond) => (
-                            <Badge key={cond} size="xs" variant="light" color="gray">
-                              {cond}
-                            </Badge>
-                          ))}
-                        </Group>
-                      )}
-                    </Group>
-                  ))}
-                </Stack>
-              </Paper>
-            ))}
-          </Stack>
-
-          <Divider label="Register or Extend Domain" labelPosition="left" color="#e2e8f0" />
-
-          <form onSubmit={handleRegisterCapability}>
-            <Stack gap="xs">
-              {capError && (
-                <Alert color="red" variant="light" icon={<AlertCircle size={16} />}>
-                  {capError}
-                </Alert>
-              )}
-
-              <Group grow>
-                <TextInput
-                  size="xs"
-                  label="Domain"
-                  placeholder="e.g. notebook"
-                  required
-                  value={newDomain}
-                  onChange={(e) => setNewDomain(e.currentTarget.value)}
-                />
-                <TextInput
-                  size="xs"
-                  label="Description"
-                  placeholder="Optional summary"
-                  value={newDomainDesc}
-                  onChange={(e) => setNewDomainDesc(e.currentTarget.value)}
-                />
-              </Group>
-
-              {newCapRows.map((row, idx) => (
-                <Group key={idx} gap="xs" align="flex-end" wrap="nowrap">
-                  <TextInput
-                    size="xs"
-                    label={idx === 0 ? 'Action' : undefined}
-                    placeholder="kernel:execute"
-                    value={row.action}
-                    onChange={(e) =>
-                      setNewCapRows((prev) =>
-                        prev.map((r, i) =>
-                          i === idx ? { ...r, action: e.currentTarget.value } : r,
-                        ),
-                      )
-                    }
-                    style={{ flex: 1 }}
-                  />
-                  <TextInput
-                    size="xs"
-                    label={idx === 0 ? 'Description' : undefined}
-                    placeholder="Action description"
-                    value={row.description}
-                    onChange={(e) =>
-                      setNewCapRows((prev) =>
-                        prev.map((r, i) =>
-                          i === idx ? { ...r, description: e.currentTarget.value } : r,
-                        ),
-                      )
-                    }
-                    style={{ flex: 1 }}
-                  />
-                  <TextInput
-                    size="xs"
-                    label={idx === 0 ? 'Conditions (csv)' : undefined}
-                    placeholder="paths, readonly"
-                    value={row.conditionsText}
-                    onChange={(e) =>
-                      setNewCapRows((prev) =>
-                        prev.map((r, i) =>
-                          i === idx ? { ...r, conditionsText: e.currentTarget.value } : r,
-                        ),
-                      )
-                    }
-                    w={140}
-                  />
-                  {newCapRows.length > 1 && (
-                    <ActionIcon
-                      variant="subtle"
-                      color="red"
-                      size="sm"
-                      mb={2}
-                      onClick={() => setNewCapRows((prev) => prev.filter((_, i) => i !== idx))}
-                    >
-                      <Trash2 size={13} />
-                    </ActionIcon>
-                  )}
-                </Group>
-              ))}
-
-              <Group justify="space-between" mt={4}>
-                <Button
-                  variant="default"
-                  size="xs"
-                  leftSection={<Plus size={12} />}
-                  onClick={() =>
-                    setNewCapRows((prev) => [
-                      ...prev,
-                      { action: '', description: '', conditionsText: '' },
-                    ])
-                  }
-                >
-                  Add Action Row
-                </Button>
-                <Button type="submit" size="xs" loading={registeringCap}>
-                  Register Capabilities
-                </Button>
-              </Group>
-            </Stack>
-          </form>
-        </Stack>
-      </Drawer>
     </Stack>
   );
 }

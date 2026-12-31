@@ -21,6 +21,7 @@ import type {
   NodeView,
   PolicyEffect,
   PolicyResourceType,
+  PolicyRuleView,
   PolicySource,
   PolicySubjectType,
   UserView,
@@ -49,7 +50,16 @@ interface PolicyRuleModalProps {
   nodes?: NodeView[];
   instances?: InstanceView[];
   prefill?: PolicyRuleModalPrefill;
+  editingRule?: PolicyRuleView | null;
   title?: string;
+}
+
+function toDatetimeLocalValue(iso?: string): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
 export function PolicyRuleModal({
@@ -62,8 +72,12 @@ export function PolicyRuleModal({
   nodes = [],
   instances = [],
   prefill,
-  title = 'Add Policy Rule',
+  editingRule = null,
+  title,
 }: PolicyRuleModalProps) {
+  const isEditing = Boolean(editingRule);
+  const modalTitle = title ?? (isEditing ? 'Edit Policy Rule' : 'Add Policy Rule');
+
   const [source, setSource] = useState<PolicySource>(isAdmin ? 'admin' : 'owner');
   const [domain, setDomain] = useState<string>('mesh');
   const [subjectType, setSubjectType] = useState<PolicySubjectType>('user');
@@ -83,6 +97,30 @@ export function PolicyRuleModal({
   useEffect(() => {
     if (!opened) return;
     setError(null);
+
+    if (editingRule) {
+      setSource(editingRule.source);
+      setDomain(editingRule.domain);
+      setSubjectType(editingRule.subjectType);
+      setSubjectId(editingRule.subjectId);
+      setResourceType(editingRule.resourceType);
+      setResourceId(editingRule.resourceId);
+      setAction(editingRule.action);
+      setEffect(editingRule.effect);
+
+      const cond = editingRule.conditions ?? {};
+      const paths = Array.isArray(cond.paths)
+        ? cond.paths.filter((p): p is string => typeof p === 'string').join('\n')
+        : '';
+      setPathsInput(paths);
+      setReadOnly(cond.readonly === true);
+      setSessionId(typeof cond.session_id === 'string' ? cond.session_id : '');
+      setExpiresAtLocal(toDatetimeLocalValue(editingRule.expiresAt));
+      const existingReason = editingRule.extra?.reason;
+      setReason(typeof existingReason === 'string' ? existingReason : '');
+      return;
+    }
+
     setSource(prefill?.source ?? (isAdmin ? 'admin' : 'owner'));
     const nextDomain = prefill?.domain ?? capabilities[0]?.domain ?? 'mesh';
     setDomain(nextDomain);
@@ -98,7 +136,7 @@ export function PolicyRuleModal({
     setSessionId('');
     setExpiresAtLocal('');
     setReason('');
-  }, [opened, prefill, isAdmin, capabilities]);
+  }, [opened, editingRule, prefill, isAdmin, capabilities]);
 
   const domainOptions = useMemo(() => {
     const opts = capabilities.map((d) => ({
@@ -121,7 +159,11 @@ export function PolicyRuleModal({
 
   const actionOptions = useMemo(() => {
     if (!selectedDomainDef) {
-      return [{ value: '*', label: '* — All actions' }];
+      const fallback = [{ value: '*', label: '* — All actions' }];
+      if (action && action !== '*') {
+        fallback.push({ value: action, label: action });
+      }
+      return fallback;
     }
     const opts = selectedDomainDef.capabilities.map((c) => ({
       value: c.action,
@@ -167,14 +209,16 @@ export function PolicyRuleModal({
     }
   };
 
-  const userOptions = useMemo(
-    () =>
-      users.map((u) => ({
-        value: u.id,
-        label: `${u.displayName || u.username || u.authSubject} (${u.id.slice(0, 8)})`,
-      })),
-    [users],
-  );
+  const userOptions = useMemo(() => {
+    const opts = users.map((u) => ({
+      value: u.id,
+      label: `${u.displayName || u.username || u.authSubject} (${u.id.slice(0, 8)})`,
+    }));
+    if (subjectType === 'user' && subjectId && !opts.some((o) => o.value === subjectId)) {
+      opts.push({ value: subjectId, label: subjectId });
+    }
+    return opts;
+  }, [users, subjectType, subjectId]);
 
   const resourceOptions = useMemo(() => {
     if (resourceType === 'node') {
@@ -184,6 +228,9 @@ export function PolicyRuleModal({
       }));
       if (isAdmin && !prefill?.lockResource) {
         opts.unshift({ value: '*', label: '* — Any node' });
+      }
+      if (resourceId && !opts.some((o) => o.value === resourceId)) {
+        opts.push({ value: resourceId, label: resourceId });
       }
       return opts;
     }
@@ -195,10 +242,13 @@ export function PolicyRuleModal({
       if (isAdmin && !prefill?.lockResource) {
         opts.unshift({ value: '*', label: '* — Any instance' });
       }
+      if (resourceId && !opts.some((o) => o.value === resourceId)) {
+        opts.push({ value: resourceId, label: resourceId });
+      }
       return opts;
     }
     return [{ value: '*', label: '* — All resources' }];
-  }, [resourceType, nodes, instances, isAdmin, prefill?.lockResource]);
+  }, [resourceType, nodes, instances, isAdmin, prefill?.lockResource, resourceId]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -239,30 +289,56 @@ export function PolicyRuleModal({
       expiresAt = d.toISOString();
     }
 
-    const extra: Record<string, unknown> | undefined = reason.trim()
-      ? { reason: reason.trim() }
-      : undefined;
+    const nextExtra: Record<string, unknown> = editingRule?.extra ? { ...editingRule.extra } : {};
+    if (effect === 'deny' && reason.trim()) {
+      nextExtra.reason = reason.trim();
+    } else if (reason.trim()) {
+      nextExtra.reason = reason.trim();
+    } else {
+      delete nextExtra.reason;
+    }
 
     setSubmitting(true);
     try {
-      await api.upsertPolicy({
-        source: isAdmin ? source : 'owner',
-        domain: domain.trim(),
-        subjectType,
-        subjectId: finalSubjectId,
-        resourceType,
-        resourceId: finalResourceId,
-        action: action.trim(),
-        effect,
-        conditions: Object.keys(conditions).length > 0 ? conditions : undefined,
-        expiresAt,
-        extra,
-      });
-      notifications.show({
-        title: 'Policy rule saved',
-        message: `${effect.toUpperCase()} ${domain}:${action} applied.`,
-        color: 'teal',
-      });
+      if (editingRule) {
+        await api.updatePolicy(editingRule.id, {
+          source: isAdmin ? source : 'owner',
+          domain: domain.trim(),
+          subjectType,
+          subjectId: finalSubjectId,
+          resourceType,
+          resourceId: finalResourceId,
+          action: action.trim(),
+          effect,
+          conditions,
+          expiresAt,
+          extra: nextExtra,
+        });
+        notifications.show({
+          title: 'Policy rule updated',
+          message: `${effect.toUpperCase()} ${domain}:${action} updated.`,
+          color: 'teal',
+        });
+      } else {
+        await api.upsertPolicy({
+          source: isAdmin ? source : 'owner',
+          domain: domain.trim(),
+          subjectType,
+          subjectId: finalSubjectId,
+          resourceType,
+          resourceId: finalResourceId,
+          action: action.trim(),
+          effect,
+          conditions: Object.keys(conditions).length > 0 ? conditions : undefined,
+          expiresAt,
+          extra: Object.keys(nextExtra).length > 0 ? nextExtra : undefined,
+        });
+        notifications.show({
+          title: 'Policy rule saved',
+          message: `${effect.toUpperCase()} ${domain}:${action} applied.`,
+          color: 'teal',
+        });
+      }
       onSaved();
       onClose();
     } catch (err) {
@@ -273,7 +349,7 @@ export function PolicyRuleModal({
   };
 
   return (
-    <Modal opened={opened} onClose={onClose} title={title} size="lg">
+    <Modal opened={opened} onClose={onClose} title={modalTitle} size="lg">
       <form onSubmit={handleSubmit}>
         <Stack gap="sm">
           {error && (
@@ -424,13 +500,21 @@ export function PolicyRuleModal({
             </>
           )}
 
-          <Group grow>
-            <TextInput
-              label="Expires At (optional)"
-              type="datetime-local"
-              value={expiresAtLocal}
-              onChange={(e) => setExpiresAtLocal(e.currentTarget.value)}
-            />
+          <Group grow align="flex-end">
+            <Group gap="xs" align="flex-end" wrap="nowrap">
+              <TextInput
+                label="Expires At (optional)"
+                type="datetime-local"
+                style={{ flex: 1 }}
+                value={expiresAtLocal}
+                onChange={(e) => setExpiresAtLocal(e.currentTarget.value)}
+              />
+              {expiresAtLocal && (
+                <Button variant="default" size="xs" mb={1} onClick={() => setExpiresAtLocal('')}>
+                  Clear
+                </Button>
+              )}
+            </Group>
             {effect === 'deny' && (
               <TextInput
                 label="Deny Reason (extra.reason)"
@@ -442,7 +526,9 @@ export function PolicyRuleModal({
           </Group>
 
           <Text size="xs" c="#64748b">
-            Rules upsert idempotently on (source, domain, subject, resource, action).
+            {isEditing
+              ? 'Updates enforce source priority and 7-column key uniqueness.'
+              : 'Rules upsert idempotently on (source, domain, subject, resource, action).'}
           </Text>
 
           <Group justify="flex-end" mt="xs">
@@ -450,7 +536,7 @@ export function PolicyRuleModal({
               Cancel
             </Button>
             <Button type="submit" loading={submitting}>
-              Save Rule
+              {isEditing ? 'Save Changes' : 'Save Rule'}
             </Button>
           </Group>
         </Stack>

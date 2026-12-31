@@ -33,10 +33,13 @@ export function TopologyGraph({
       return;
     }
 
+    const initialWidth = container.clientWidth || 960;
+    const initialHeight = container.clientHeight || 580;
+
     const graph = new Graph({
       container,
-      width: container.clientWidth || 900,
-      height: 540,
+      width: initialWidth,
+      height: initialHeight,
       background: {
         color: '#fafbfc',
       },
@@ -81,11 +84,11 @@ export function TopologyGraph({
     const peerList = Array.from(peerIds);
     const relayList = Array.from(relayEndpoints);
 
-    const width = container.clientWidth || 900;
-    const height = 540;
+    const width = initialWidth;
+    const height = initialHeight;
     const cx = width / 2;
     const cy = height / 2;
-    const radius = Math.max(150, Math.min(width, height) * 0.34);
+    const radius = Math.max(160, Math.min(width, height) * 0.34);
 
     // Place relays neatly across the center row if present.
     relayList.forEach((ep, idx) => {
@@ -225,7 +228,10 @@ export function TopologyGraph({
 
     const observer = new ResizeObserver(() => {
       if (containerRef.current && graphRef.current) {
-        graphRef.current.resize(containerRef.current.clientWidth, 540);
+        graphRef.current.resize(
+          containerRef.current.clientWidth,
+          containerRef.current.clientHeight || 540,
+        );
       }
     });
     observer.observe(container);
@@ -298,7 +304,13 @@ export function TopologyGraph({
           p="xl"
           radius="sm"
           bg="#fafbfc"
-          style={{ borderColor: '#e2e8f0', minHeight: 360, display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+          style={{
+            borderColor: '#e2e8f0',
+            minHeight: 'calc(100vh - 156px)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+          }}
         >
           <Stack align="center" gap={6} maw={420} ta="center">
             <Text size="sm" fw={600} c="#0f172a">

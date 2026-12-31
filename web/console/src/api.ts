@@ -427,6 +427,28 @@ export const api = {
     });
   },
 
+  updatePolicy(
+    id: string,
+    input: {
+      source?: PolicySource;
+      domain?: string;
+      subjectType?: PolicySubjectType;
+      subjectId?: string;
+      resourceType?: PolicyResourceType;
+      resourceId?: string;
+      action?: string;
+      effect?: PolicyEffect;
+      conditions?: Record<string, unknown>;
+      expiresAt?: string | null;
+      extra?: Record<string, unknown>;
+    },
+  ): Promise<PolicyRuleView> {
+    return request<PolicyRuleView>(`/v1/policies/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: input,
+    });
+  },
+
   deletePolicy(id: string): Promise<{ ok: boolean }> {
     return request<{ ok: boolean }>(`/v1/policies/${encodeURIComponent(id)}`, {
       method: 'DELETE',

@@ -419,6 +419,21 @@ paths:
               schema:
                 $ref: "#/components/schemas/PolicyRuleView"
   /v1/policies/{id}:
+    patch:
+      summary: Update policy rule by UUID (enforcing source priority hierarchy and 7-column uniqueness)
+      responses:
+        "200":
+          description: Policy rule updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PolicyRuleView"
+        "403":
+          description: Forbidden by source priority or ownership guard
+        "404":
+          description: Policy rule not found
+        "409":
+          description: Updated rule collides with an existing 7-column unique key
     delete:
       summary: Delete policy rule (lower source cannot delete higher source)
       responses:

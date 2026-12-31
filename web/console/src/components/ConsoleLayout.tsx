@@ -1,34 +1,68 @@
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { AppShell, Badge, Box, Button, Divider, Group, NavLink, Stack, Text } from '@mantine/core';
 import {
+  Activity,
+  BookOpen,
   Box as BoxIcon,
+  Cpu,
+  GitBranch,
+  HardDrive,
   LogOut,
   Network,
+  Radio,
   Server,
   Shield,
+  ShieldCheck,
   Terminal,
   User as UserIcon,
   Users,
 } from 'lucide-react';
 import { useAuth } from '../auth';
 
-interface NavItem {
+interface NavChild {
   label: string;
   path: string;
   icon: typeof Server;
 }
 
-const ADMIN_NAV: NavItem[] = [
-  { label: 'Nodes', path: '/nodes', icon: Server },
-  { label: 'Network', path: '/network', icon: Network },
-  { label: 'Instances', path: '/instances', icon: BoxIcon },
-  { label: 'Access Policies', path: '/policies', icon: Shield },
-  { label: 'Users', path: '/users', icon: Users },
+interface NavGroup {
+  label: string;
+  icon: typeof Server;
+  children: NavChild[];
+}
+
+const ADMIN_GROUPS: NavGroup[] = [
+  {
+    label: 'Mesh',
+    icon: Network,
+    children: [
+      { label: 'Nodes', path: '/nodes', icon: Server },
+      { label: 'Connections', path: '/mesh/connections', icon: Activity },
+      { label: 'Topology', path: '/mesh/topology', icon: GitBranch },
+      { label: 'Relays', path: '/mesh/relays', icon: Radio },
+    ],
+  },
+  {
+    label: 'Compute',
+    icon: Cpu,
+    children: [
+      { label: 'Instances', path: '/compute/instances', icon: BoxIcon },
+      { label: 'Hosts', path: '/compute/hosts', icon: HardDrive },
+    ],
+  },
+  {
+    label: 'Access',
+    icon: Shield,
+    children: [
+      { label: 'Policy Rules', path: '/access/policies', icon: ShieldCheck },
+      { label: 'Capabilities', path: '/access/capabilities', icon: BookOpen },
+    ],
+  },
 ];
 
-const MEMBER_NAV: NavItem[] = [
+const MEMBER_NAV: NavChild[] = [
   { label: 'My Nodes', path: '/nodes', icon: Server },
-  { label: 'My Instances', path: '/instances', icon: BoxIcon },
+  { label: 'My Instances', path: '/compute/instances', icon: BoxIcon },
   { label: 'Account', path: '/account', icon: UserIcon },
 ];
 
@@ -38,16 +72,29 @@ export function ConsoleLayout() {
   const navigate = useNavigate();
 
   const isAdmin = user?.platformRole === 'admin';
-  const navItems = isAdmin ? ADMIN_NAV : MEMBER_NAV;
+
+  const isPathActive = (path: string) =>
+    location.pathname === path || location.pathname.startsWith(`${path}/`);
 
   const handleSignOut = () => {
     signOut();
     navigate('/login', { replace: true });
   };
 
+  const leafStyles = (active: boolean) => ({
+    root: {
+      borderRadius: 6,
+      padding: '6px 10px',
+      fontWeight: active ? 600 : 500,
+      fontSize: 13,
+      color: active ? '#0f172a' : '#475569',
+      backgroundColor: active ? '#e2e8f0' : 'transparent',
+    },
+  });
+
   return (
     <AppShell
-      navbar={{ width: 220, breakpoint: 'xs' }}
+      navbar={{ width: 232, breakpoint: 'xs' }}
       padding="lg"
       styles={{
         main: {
@@ -84,33 +131,80 @@ export function ConsoleLayout() {
           <Divider my="xs" color="#e2e8f0" />
         </AppShell.Section>
 
-        <AppShell.Section grow>
-          <Stack gap={2}>
-            {navItems.map((item) => {
-              const Icon = item.icon;
-              const active =
-                location.pathname === item.path || location.pathname.startsWith(`${item.path}/`);
-              return (
-                <NavLink
-                  key={item.path}
-                  label={item.label}
-                  leftSection={<Icon size={15} strokeWidth={1.8} />}
-                  active={active}
-                  onClick={() => navigate(item.path)}
-                  styles={{
-                    root: {
-                      borderRadius: 6,
-                      padding: '7px 10px',
-                      fontWeight: active ? 600 : 500,
-                      fontSize: 13,
-                      color: active ? '#0f172a' : '#475569',
-                      backgroundColor: active ? '#e2e8f0' : 'transparent',
-                    },
-                  }}
-                />
-              );
-            })}
-          </Stack>
+        <AppShell.Section grow style={{ overflowY: 'auto' }}>
+          {isAdmin ? (
+            <Stack gap={4}>
+              {ADMIN_GROUPS.map((group) => {
+                const GroupIcon = group.icon;
+                return (
+                  <NavLink
+                    key={group.label}
+                    label={group.label}
+                    leftSection={<GroupIcon size={14} strokeWidth={1.8} color="#64748b" />}
+                    defaultOpened
+                    childrenOffset={16}
+                    styles={{
+                      root: {
+                        borderRadius: 6,
+                        padding: '6px 10px',
+                        fontWeight: 600,
+                        fontSize: 12,
+                        color: '#334155',
+                      },
+                      children: {
+                        paddingTop: 2,
+                        paddingBottom: 4,
+                      },
+                    }}
+                  >
+                    <Stack gap={2}>
+                      {group.children.map((child) => {
+                        const ChildIcon = child.icon;
+                        const active = isPathActive(child.path);
+                        return (
+                          <NavLink
+                            key={child.path}
+                            label={child.label}
+                            leftSection={<ChildIcon size={14} strokeWidth={1.8} />}
+                            active={active}
+                            onClick={() => navigate(child.path)}
+                            styles={leafStyles(active)}
+                          />
+                        );
+                      })}
+                    </Stack>
+                  </NavLink>
+                );
+              })}
+
+              <Divider my={4} color="#e2e8f0" />
+
+              <NavLink
+                label="Users"
+                leftSection={<Users size={15} strokeWidth={1.8} />}
+                active={isPathActive('/users')}
+                onClick={() => navigate('/users')}
+                styles={leafStyles(isPathActive('/users'))}
+              />
+            </Stack>
+          ) : (
+            <Stack gap={2}>
+              {MEMBER_NAV.map((item) => {
+                const Icon = item.icon;
+                const active = isPathActive(item.path);
+                return (
+                  <NavLink
+                    key={item.path}
+                    label={item.label}
+                    leftSection={<Icon size={15} strokeWidth={1.8} />}
+                    active={active}
+                    onClick={() => navigate(item.path)}
+                    styles={leafStyles(active)}
+                  />
+                );
+              })}
+            </Stack>
+          )}
         </AppShell.Section>
 
         <AppShell.Section>

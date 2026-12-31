@@ -28,6 +28,7 @@ import {
   Ban,
   KeyRound,
   PauseCircle,
+  Pencil,
   PlayCircle,
   RefreshCw,
   Search,
@@ -117,6 +118,7 @@ export function NodesPage() {
   const [actionBusy, setActionBusy] = useState(false);
 
   const [shareOpen, setShareOpen] = useState(false);
+  const [editingDrawerRule, setEditingDrawerRule] = useState<PolicyRuleView | null>(null);
   const [banOpen, setBanOpen] = useState(false);
   const [banReason, setBanReason] = useState('');
 
@@ -817,8 +819,13 @@ export function NodesPage() {
                 <Stack gap="xs">
                   {drawerPolicies.map((rule) => {
                     const ruleReason = extractReason(rule);
-                    const canDelete =
+                    const canModify =
                       isAdmin || (rule.source === 'owner' && rule.createdBy === user?.id);
+                    const lockReason = !canModify
+                      ? rule.source !== 'owner'
+                        ? `Protected by higher source priority (${rule.source}). Only an admin can modify this rule.`
+                        : 'You can only modify rules that you created.'
+                      : undefined;
                     return (
                       <Paper
                         key={rule.id}
@@ -862,18 +869,37 @@ export function NodesPage() {
                               {ruleReason ? ` · Reason: ${ruleReason}` : ''}
                             </Text>
                           </Stack>
-                          {canDelete && (
-                            <Tooltip label="Delete rule">
-                              <ActionIcon
-                                variant="subtle"
-                                color="red"
-                                size="sm"
-                                onClick={() => void handleDeleteDrawerRule(rule)}
-                              >
-                                <Trash2 size={13} />
-                              </ActionIcon>
+                          <Group gap={4} wrap="nowrap">
+                            <Tooltip label={canModify ? 'Edit rule' : lockReason}>
+                              <span>
+                                <ActionIcon
+                                  variant="subtle"
+                                  color="gray"
+                                  size="sm"
+                                  disabled={!canModify}
+                                  onClick={() => {
+                                    setEditingDrawerRule(rule);
+                                    setShareOpen(true);
+                                  }}
+                                >
+                                  <Pencil size={13} />
+                                </ActionIcon>
+                              </span>
                             </Tooltip>
-                          )}
+                            <Tooltip label={canModify ? 'Delete rule' : lockReason}>
+                              <span>
+                                <ActionIcon
+                                  variant="subtle"
+                                  color="red"
+                                  size="sm"
+                                  disabled={!canModify}
+                                  onClick={() => void handleDeleteDrawerRule(rule)}
+                                >
+                                  <Trash2 size={13} />
+                                </ActionIcon>
+                              </span>
+                            </Tooltip>
+                          </Group>
                         </Group>
                       </Paper>
                     );
@@ -890,7 +916,10 @@ export function NodesPage() {
       {selectedNode && (
         <PolicyRuleModal
           opened={shareOpen}
-          onClose={() => setShareOpen(false)}
+          onClose={() => {
+            setShareOpen(false);
+            setEditingDrawerRule(null);
+          }}
           onSaved={() => {
             void loadDrawerPolicies(selectedNode.id);
             void loadData();
@@ -900,17 +929,26 @@ export function NodesPage() {
           users={users}
           nodes={nodes}
           instances={instances}
-          title={`Share Access — ${selectedNode.displayName}`}
-          prefill={{
-            source: isAdmin ? 'admin' : 'owner',
-            domain: 'mesh',
-            action: 'connect',
-            subjectType: 'user',
-            resourceType: 'node',
-            resourceId: selectedNode.id,
-            effect: 'allow',
-            lockResource: true,
-          }}
+          editingRule={editingDrawerRule}
+          title={
+            editingDrawerRule
+              ? `Edit Policy Rule — ${selectedNode.displayName}`
+              : `Share Access — ${selectedNode.displayName}`
+          }
+          prefill={
+            editingDrawerRule
+              ? undefined
+              : {
+                  source: isAdmin ? 'admin' : 'owner',
+                  domain: 'mesh',
+                  action: 'connect',
+                  subjectType: 'user',
+                  resourceType: 'node',
+                  resourceId: selectedNode.id,
+                  effect: 'allow',
+                  lockResource: true,
+                }
+          }
         />
       )}
 

@@ -703,3 +703,168 @@ func TestEmbeddedConsoleServingAndAPIIsolation(t *testing.T) {
 		t.Fatalf("setup-status unexpected: %d %v", st, setupStatus)
 	}
 }
+
+func TestPolicyRulePatchLifecycleAndGuards(t *testing.T) {
+	env := newTestEnv(t)
+	base := env.ts.URL
+
+	// Setup admin + member Bob
+	st, setupResp := doJSON(t, http.MethodPost, base+"/v1/auth/setup", "", map[string]any{
+		"username":    "policyadmin",
+		"password":    "Secret123!",
+		"displayName": "Policy Admin",
+	})
+	if st != http.StatusCreated {
+		t.Fatalf("setup failed: %d %v", st, setupResp)
+	}
+	adminTok := setupResp["token"].(string)
+
+	st, bobUser := doJSON(t, http.MethodPost, base+"/v1/users", adminTok, map[string]any{
+		"username":    "policybob",
+		"password":    "BobPass123!",
+		"displayName": "Policy Bob",
+	})
+	if st != http.StatusCreated {
+		t.Fatalf("create bob failed: %d %v", st, bobUser)
+	}
+	bobID := bobUser["id"].(string)
+	_, bobLogin := doJSON(t, http.MethodPost, base+"/v1/auth/login", "", map[string]any{
+		"username": "policybob",
+		"password": "BobPass123!",
+	})
+	bobTok := bobLogin["token"].(string)
+
+	aliceNodeID, _, _ := registerTestNode(t, base, adminTok, "patch-alice-node", "")
+	bobNodeID, _, _ := registerTestNode(t, base, bobTok, "patch-bob-node", "")
+
+	// 1. Admin creates an admin rule with expiration
+	expStr := time.Now().UTC().Add(4 * time.Hour).Format(time.RFC3339)
+	st, adminRule := doJSON(t, http.MethodPost, base+"/v1/policies", adminTok, map[string]any{
+		"source":       "admin",
+		"domain":       "mesh",
+		"subjectType":  "user",
+		"subjectId":    bobID,
+		"resourceType": "node",
+		"resourceId":   aliceNodeID,
+		"action":       "connect",
+		"effect":       "allow",
+		"expiresAt":    expStr,
+	})
+	if st != http.StatusOK {
+		t.Fatalf("create admin rule failed: %d %v", st, adminRule)
+	}
+	adminRuleID := adminRule["id"].(string)
+
+	// 2. Non-admin (owner) CANNOT patch an admin rule -> 403 Forbidden
+	st, _ = doJSON(t, http.MethodPatch, base+"/v1/policies/"+adminRuleID, bobTok, map[string]any{
+		"effect": "deny",
+	})
+	if st != http.StatusForbidden {
+		t.Fatalf("expected 403 when member patches admin rule, got %d", st)
+	}
+
+	// 3. Admin creates an external rule on Bob's node -> Bob CANNOT patch external rule (50 > 10) -> 403
+	st, extRule := doJSON(t, http.MethodPost, base+"/v1/policies", adminTok, map[string]any{
+		"source":       "external",
+		"domain":       "mesh",
+		"subjectType":  "any",
+		"subjectId":    "*",
+		"resourceType": "node",
+		"resourceId":   bobNodeID,
+		"action":       "signal",
+		"effect":       "allow",
+	})
+	if st != http.StatusOK {
+		t.Fatalf("create external rule failed: %d %v", st, extRule)
+	}
+	st, _ = doJSON(t, http.MethodPatch, base+"/v1/policies/"+extRule["id"].(string), bobTok, map[string]any{
+		"effect": "deny",
+	})
+	if st != http.StatusForbidden {
+		t.Fatalf("expected 403 when member patches external rule, got %d", st)
+	}
+
+	// 4. Admin updates adminRule: changes domain/action/effect/conditions/extra and clears expiresAt=null
+	st, patched := doJSON(t, http.MethodPatch, base+"/v1/policies/"+adminRuleID, adminTok, map[string]any{
+		"domain":     "dsh",
+		"action":     "route:sidebar/files/read",
+		"effect":     "deny",
+		"conditions": map[string]any{"paths": []string{"/workspace/docs"}, "readonly": true},
+		"expiresAt":  nil,
+		"extra":      map[string]any{"reason": "updated_restriction"},
+	})
+	if st != http.StatusOK {
+		t.Fatalf("admin PATCH rule failed: %d %v", st, patched)
+	}
+	if patched["domain"] != "dsh" || patched["action"] != "route:sidebar/files/read" || patched["effect"] != "deny" {
+		t.Fatalf("unexpected patched fields: %v", patched)
+	}
+	if _, hasExp := patched["expiresAt"]; hasExp && patched["expiresAt"] != nil {
+		t.Fatalf("expected expiresAt cleared to null/omitted, got %v", patched["expiresAt"])
+	}
+	extraMap, _ := patched["extra"].(map[string]any)
+	if extraMap["reason"] != "updated_restriction" {
+		t.Fatalf("expected updated extra.reason, got %v", extraMap)
+	}
+
+	// 5. Unique 7-column key conflict returns 409 Conflict
+	st, secondRule := doJSON(t, http.MethodPost, base+"/v1/policies", adminTok, map[string]any{
+		"source":       "admin",
+		"domain":       "dsh",
+		"subjectType":  "user",
+		"subjectId":    bobID,
+		"resourceType": "node",
+		"resourceId":   aliceNodeID,
+		"action":       "route:terminal/*",
+		"effect":       "allow",
+	})
+	if st != http.StatusOK {
+		t.Fatalf("create second rule failed: %d %v", st, secondRule)
+	}
+	st, _ = doJSON(t, http.MethodPatch, base+"/v1/policies/"+secondRule["id"].(string), adminTok, map[string]any{
+		"action": "route:sidebar/files/read",
+	})
+	if st != http.StatusConflict {
+		t.Fatalf("expected 409 Conflict on 7-column key collision, got %d", st)
+	}
+
+	// 6. Member CAN create and edit their own owner rule on their own node, but CANNOT retarget it to Alice's node
+	st, bobRule := doJSON(t, http.MethodPost, base+"/v1/policies", bobTok, map[string]any{
+		"source":       "owner",
+		"domain":       "mesh",
+		"subjectType":  "any",
+		"subjectId":    "*",
+		"resourceType": "node",
+		"resourceId":   bobNodeID,
+		"action":       "connect",
+		"effect":       "deny",
+		"extra":        map[string]any{"reason": "paused"},
+	})
+	if st != http.StatusOK {
+		t.Fatalf("bob create owner rule failed: %d %v", st, bobRule)
+	}
+	bobRuleID := bobRule["id"].(string)
+
+	st, bobPatched := doJSON(t, http.MethodPatch, base+"/v1/policies/"+bobRuleID, bobTok, map[string]any{
+		"effect": "allow",
+		"extra":  map[string]any{},
+	})
+	if st != http.StatusOK || bobPatched["effect"] != "allow" {
+		t.Fatalf("bob patch own rule failed: %d %v", st, bobPatched)
+	}
+
+	st, _ = doJSON(t, http.MethodPatch, base+"/v1/policies/"+bobRuleID, bobTok, map[string]any{
+		"resourceId": aliceNodeID,
+	})
+	if st != http.StatusForbidden {
+		t.Fatalf("expected 403 when member retargets rule to another user's node, got %d", st)
+	}
+
+	// 7. Unknown rule UUID returns 404
+	st, _ = doJSON(t, http.MethodPatch, base+"/v1/policies/"+uuid.New().String(), adminTok, map[string]any{
+		"effect": "deny",
+	})
+	if st != http.StatusNotFound {
+		t.Fatalf("expected 404 for unknown policy rule id, got %d", st)
+	}
+}

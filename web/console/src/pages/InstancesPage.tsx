@@ -16,7 +16,6 @@ import {
   Stack,
   Switch,
   Table,
-  Tabs,
   Text,
   TextInput,
   Title,
@@ -24,26 +23,17 @@ import {
 } from '@mantine/core';
 import { modals } from '@mantine/modals';
 import { notifications } from '@mantine/notifications';
-import {
-  AlertCircle,
-  Pause,
-  Play,
-  Plus,
-  RefreshCw,
-  Square,
-  Trash2,
-} from 'lucide-react';
+import { AlertCircle, Pause, Play, Plus, RefreshCw, Square, Trash2 } from 'lucide-react';
 import { api } from '../api';
 import { useAuth } from '../auth';
 import type {
-  HostView,
   InstanceDesiredState,
   InstanceMount,
   InstanceProvider,
   InstanceView,
   UserView,
 } from '../types';
-import { formatBytesMiB, formatRelativeTime, getErrorMessage, shortId } from '../utils/format';
+import { getErrorMessage, shortId } from '../utils/format';
 
 function phaseBadgeColor(phase: string): string {
   switch (phase) {
@@ -64,10 +54,8 @@ export function InstancesPage() {
   const { user } = useAuth();
   const isAdmin = user?.platformRole === 'admin';
 
-  const [activeTab, setActiveTab] = useState<string>('instances');
   const [loading, setLoading] = useState(true);
   const [instances, setInstances] = useState<InstanceView[]>([]);
-  const [hosts, setHosts] = useState<HostView[]>([]);
   const [users, setUsers] = useState<UserView[]>([]);
   const [busyId, setBusyId] = useState<string | null>(null);
 
@@ -87,13 +75,11 @@ export function InstancesPage() {
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [instRes, hostsRes, usersRes] = await Promise.all([
+      const [instRes, usersRes] = await Promise.all([
         api.listInstances(),
-        isAdmin ? api.listHosts() : Promise.resolve([]),
         isAdmin ? api.listUsers() : Promise.resolve([]),
       ]);
       setInstances(instRes);
-      setHosts(hostsRes);
       setUsers(usersRes);
     } catch (err) {
       notifications.show({
@@ -253,214 +239,6 @@ export function InstancesPage() {
     });
   };
 
-  const instancesTable = (
-    <Box className="console-table-wrap">
-      {loading && instances.length === 0 ? (
-        <Group justify="center" py="xl">
-          <Loader size="sm" />
-        </Group>
-      ) : instances.length === 0 ? (
-        <Box py="xl" px="md" ta="center">
-          <Text size="sm" c="#64748b">
-            No compute instances yet. Click &quot;+ Create Instance&quot; to create one.
-          </Text>
-        </Box>
-      ) : (
-        <Table>
-          <Table.Thead>
-            <Table.Tr>
-              <Table.Th>Instance ID</Table.Th>
-              {isAdmin && <Table.Th>Owner</Table.Th>}
-              <Table.Th>Provider</Table.Th>
-              <Table.Th>Phase</Table.Th>
-              <Table.Th>Linked Node</Table.Th>
-              <Table.Th>Spec Limits</Table.Th>
-              <Table.Th>Idle / Mounts</Table.Th>
-              <Table.Th w={140}>Actions</Table.Th>
-            </Table.Tr>
-          </Table.Thead>
-          <Table.Tbody>
-            {instances.map((inst) => {
-              const isBusy = busyId === inst.id;
-              return (
-                <Table.Tr key={inst.id}>
-                  <Table.Td>
-                    <Stack gap={2}>
-                      <Code fz="xs">{shortId(inst.id)}</Code>
-                      <Text size="11px" c="#64748b">
-                        epoch {inst.leaseEpoch} · desired {inst.desiredState}
-                      </Text>
-                    </Stack>
-                  </Table.Td>
-                  {isAdmin && (
-                    <Table.Td>
-                      <Text size="xs" c="#334155">
-                        {formatOwner(inst.ownerId)}
-                      </Text>
-                    </Table.Td>
-                  )}
-                  <Table.Td>
-                    <Badge size="xs" variant="outline" color="gray">
-                      {inst.provider}
-                    </Badge>
-                  </Table.Td>
-                  <Table.Td>
-                    <Badge size="xs" variant="light" color={phaseBadgeColor(inst.phase)}>
-                      {inst.phase}
-                    </Badge>
-                  </Table.Td>
-                  <Table.Td>
-                    {inst.nodeId ? (
-                      <Code fz="xs">{shortId(inst.nodeId)}</Code>
-                    ) : (
-                      <Text size="xs" c="#94a3b8">
-                        -
-                      </Text>
-                    )}
-                  </Table.Td>
-                  <Table.Td>
-                    <Text size="xs" c="#334155">
-                      {inst.spec.limits.cpu_milli}m CPU · {inst.spec.limits.memory_mib} MiB ·{' '}
-                      {inst.spec.limits.pids} pids
-                    </Text>
-                  </Table.Td>
-                  <Table.Td>
-                    <Text size="xs" c="#475569">
-                      {inst.spec.idle_suspend_seconds}s idle · {inst.spec.mounts?.length ?? 0}{' '}
-                      mounts
-                    </Text>
-                  </Table.Td>
-                  <Table.Td>
-                    <Group gap={4} wrap="nowrap">
-                      <Tooltip label="Start / Wake">
-                        <ActionIcon
-                          variant="subtle"
-                          color="teal"
-                          size="sm"
-                          loading={isBusy}
-                          disabled={inst.phase === 'running'}
-                          onClick={() => void runLifecycle(inst.id, 'start')}
-                        >
-                          <Play size={13} />
-                        </ActionIcon>
-                      </Tooltip>
-                      <Tooltip label="Suspend">
-                        <ActionIcon
-                          variant="subtle"
-                          color="yellow"
-                          size="sm"
-                          loading={isBusy}
-                          disabled={inst.phase !== 'running'}
-                          onClick={() => void runLifecycle(inst.id, 'suspend')}
-                        >
-                          <Pause size={13} />
-                        </ActionIcon>
-                      </Tooltip>
-                      <Tooltip label="Stop">
-                        <ActionIcon
-                          variant="subtle"
-                          color="gray"
-                          size="sm"
-                          loading={isBusy}
-                          disabled={inst.phase === 'stopped'}
-                          onClick={() => void runLifecycle(inst.id, 'stop')}
-                        >
-                          <Square size={13} />
-                        </ActionIcon>
-                      </Tooltip>
-                      <Tooltip label="Delete instance">
-                        <ActionIcon
-                          variant="subtle"
-                          color="red"
-                          size="sm"
-                          loading={isBusy}
-                          onClick={() => confirmDelete(inst)}
-                        >
-                          <Trash2 size={13} />
-                        </ActionIcon>
-                      </Tooltip>
-                    </Group>
-                  </Table.Td>
-                </Table.Tr>
-              );
-            })}
-          </Table.Tbody>
-        </Table>
-      )}
-    </Box>
-  );
-
-  const hostsTable = (
-    <Box className="console-table-wrap">
-      {loading && hosts.length === 0 ? (
-        <Group justify="center" py="xl">
-          <Loader size="sm" />
-        </Group>
-      ) : hosts.length === 0 ? (
-        <Box py="xl" px="md" ta="center">
-          <Text size="sm" c="#64748b">
-            No container hosts registered yet.
-          </Text>
-        </Box>
-      ) : (
-        <Table>
-          <Table.Thead>
-            <Table.Tr>
-              <Table.Th>Host ID</Table.Th>
-              <Table.Th>Provider</Table.Th>
-              <Table.Th>Active Slots / Capacity</Table.Th>
-              <Table.Th>Memory</Table.Th>
-              <Table.Th>Status</Table.Th>
-              <Table.Th>Last Heartbeat</Table.Th>
-            </Table.Tr>
-          </Table.Thead>
-          <Table.Tbody>
-            {hosts.map((host) => (
-              <Table.Tr key={host.hostId}>
-                <Table.Td>
-                  <Stack gap={2}>
-                    <Code fz="xs">{host.hostId}</Code>
-                    <Text size="11px" c="#64748b">
-                      {host.baseUrl}
-                    </Text>
-                  </Stack>
-                </Table.Td>
-                <Table.Td>
-                  <Badge size="xs" variant="outline" color="gray">
-                    {host.provider}
-                  </Badge>
-                </Table.Td>
-                <Table.Td>
-                  <Text size="xs" c="#0f172a">
-                    {host.capacity.slotsUsed} / {host.capacity.slotsTotal} slots
-                    {host.capacity.slotsWarm > 0 ? ` (${host.capacity.slotsWarm} warm)` : ''}
-                  </Text>
-                </Table.Td>
-                <Table.Td>
-                  <Text size="xs" c="#334155">
-                    {host.memoryCapMib
-                      ? `${host.memoryUsedMib ?? 0} / ${host.memoryCapMib} MiB`
-                      : formatBytesMiB(host.capacity.memoryAvailableBytes)}
-                  </Text>
-                </Table.Td>
-                <Table.Td>
-                  <Badge size="xs" variant="light" color={host.draining ? 'yellow' : 'teal'}>
-                    {host.draining ? 'draining' : 'ready'}
-                  </Badge>
-                </Table.Td>
-                <Table.Td>
-                  <Text size="xs" c="#475569">
-                    {formatRelativeTime(host.lastHeartbeat)}
-                  </Text>
-                </Table.Td>
-              </Table.Tr>
-            ))}
-          </Table.Tbody>
-        </Table>
-      )}
-    </Box>
-  );
-
   return (
     <Stack gap="md">
       <Group justify="space-between" align="center">
@@ -482,18 +260,144 @@ export function InstancesPage() {
         </Group>
       </Group>
 
-      {isAdmin ? (
-        <Tabs value={activeTab} onChange={(v) => v && setActiveTab(v)}>
-          <Tabs.List mb="md">
-            <Tabs.Tab value="instances">Instances</Tabs.Tab>
-            <Tabs.Tab value="hosts">Hosts ({hosts.length})</Tabs.Tab>
-          </Tabs.List>
-          <Tabs.Panel value="instances">{instancesTable}</Tabs.Panel>
-          <Tabs.Panel value="hosts">{hostsTable}</Tabs.Panel>
-        </Tabs>
-      ) : (
-        instancesTable
-      )}
+      <Text size="xs" c="#64748b">
+        {instances.length} compute {instances.length === 1 ? 'instance' : 'instances'}
+      </Text>
+
+      <Box className="console-table-wrap">
+        {loading && instances.length === 0 ? (
+          <Group justify="center" py="xl">
+            <Loader size="sm" />
+          </Group>
+        ) : instances.length === 0 ? (
+          <Box py="xl" px="md" ta="center">
+            <Text size="sm" c="#64748b">
+              No compute instances yet. Click &quot;+ Create Instance&quot; to create one.
+            </Text>
+          </Box>
+        ) : (
+          <Table>
+            <Table.Thead>
+              <Table.Tr>
+                <Table.Th>Instance ID</Table.Th>
+                {isAdmin && <Table.Th>Owner</Table.Th>}
+                <Table.Th>Provider</Table.Th>
+                <Table.Th>Phase</Table.Th>
+                <Table.Th>Linked Node</Table.Th>
+                <Table.Th>Spec Limits</Table.Th>
+                <Table.Th>Idle / Mounts</Table.Th>
+                <Table.Th w={140}>Actions</Table.Th>
+              </Table.Tr>
+            </Table.Thead>
+            <Table.Tbody>
+              {instances.map((inst) => {
+                const isBusy = busyId === inst.id;
+                return (
+                  <Table.Tr key={inst.id}>
+                    <Table.Td>
+                      <Stack gap={2}>
+                        <Code fz="xs">{shortId(inst.id)}</Code>
+                        <Text size="11px" c="#64748b">
+                          epoch {inst.leaseEpoch} · desired {inst.desiredState}
+                        </Text>
+                      </Stack>
+                    </Table.Td>
+                    {isAdmin && (
+                      <Table.Td>
+                        <Text size="xs" c="#334155">
+                          {formatOwner(inst.ownerId)}
+                        </Text>
+                      </Table.Td>
+                    )}
+                    <Table.Td>
+                      <Badge size="xs" variant="outline" color="gray">
+                        {inst.provider}
+                      </Badge>
+                    </Table.Td>
+                    <Table.Td>
+                      <Badge size="xs" variant="light" color={phaseBadgeColor(inst.phase)}>
+                        {inst.phase}
+                      </Badge>
+                    </Table.Td>
+                    <Table.Td>
+                      {inst.nodeId ? (
+                        <Code fz="xs">{shortId(inst.nodeId)}</Code>
+                      ) : (
+                        <Text size="xs" c="#94a3b8">
+                          -
+                        </Text>
+                      )}
+                    </Table.Td>
+                    <Table.Td>
+                      <Text size="xs" c="#334155">
+                        {inst.spec.limits.cpu_milli}m CPU · {inst.spec.limits.memory_mib} MiB ·{' '}
+                        {inst.spec.limits.pids} pids
+                      </Text>
+                    </Table.Td>
+                    <Table.Td>
+                      <Text size="xs" c="#475569">
+                        {inst.spec.idle_suspend_seconds}s idle · {inst.spec.mounts?.length ?? 0}{' '}
+                        mounts
+                      </Text>
+                    </Table.Td>
+                    <Table.Td>
+                      <Group gap={4} wrap="nowrap">
+                        <Tooltip label="Start / Wake">
+                          <ActionIcon
+                            variant="subtle"
+                            color="teal"
+                            size="sm"
+                            loading={isBusy}
+                            disabled={inst.phase === 'running'}
+                            onClick={() => void runLifecycle(inst.id, 'start')}
+                          >
+                            <Play size={13} />
+                          </ActionIcon>
+                        </Tooltip>
+                        <Tooltip label="Suspend">
+                          <ActionIcon
+                            variant="subtle"
+                            color="yellow"
+                            size="sm"
+                            loading={isBusy}
+                            disabled={inst.phase !== 'running'}
+                            onClick={() => void runLifecycle(inst.id, 'suspend')}
+                          >
+                            <Pause size={13} />
+                          </ActionIcon>
+                        </Tooltip>
+                        <Tooltip label="Stop">
+                          <ActionIcon
+                            variant="subtle"
+                            color="gray"
+                            size="sm"
+                            loading={isBusy}
+                            disabled={inst.phase === 'stopped'}
+                            onClick={() => void runLifecycle(inst.id, 'stop')}
+                          >
+                            <Square size={13} />
+                          </ActionIcon>
+                        </Tooltip>
+                        <Tooltip label="Delete instance">
+                          <ActionIcon
+                            variant="subtle"
+                            color="red"
+                            size="sm"
+                            loading={isBusy}
+                            onClick={() => confirmDelete(inst)}
+                          >
+                            <Trash2 size={13} />
+                          </ActionIcon>
+                        </Tooltip>
+                      </Group>
+                    </Table.Td>
+                  </Table.Tr>
+                );
+              })}
+            </Table.Tbody>
+          </Table>
+        )}
+      </Box>
 
       <Modal
         opened={createOpen}
@@ -622,7 +526,12 @@ export function InstancesPage() {
                 </Paper>
               ))}
               <Box>
-                <Button variant="default" size="xs" leftSection={<Plus size={12} />} onClick={addMountRow}>
+                <Button
+                  variant="default"
+                  size="xs"
+                  leftSection={<Plus size={12} />}
+                  onClick={addMountRow}
+                >
                   Add Mount
                 </Button>
               </Box>

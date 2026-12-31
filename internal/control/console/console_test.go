@@ -45,8 +45,19 @@ func TestConsoleMountAndSPAFallback(t *testing.T) {
 		t.Fatalf("GET /console/ expected no-cache Cache-Control, got %q", cc)
 	}
 
-	// 4. SPA fallback for client-side routes (/console/nodes, /console/network, /console/policies)
-	for _, route := range []string{"/console/nodes", "/console/network", "/console/instances", "/console/policies", "/console/users", "/console/login"} {
+	// 4. SPA fallback for single- and multi-segment client-side routes
+	for _, route := range []string{
+		"/console/nodes",
+		"/console/mesh/connections",
+		"/console/mesh/topology",
+		"/console/mesh/relays",
+		"/console/compute/instances",
+		"/console/compute/hosts",
+		"/console/access/policies",
+		"/console/access/capabilities",
+		"/console/users",
+		"/console/login",
+	} {
 		w = httptest.NewRecorder()
 		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, route, nil))
 		if w.Code != http.StatusOK {

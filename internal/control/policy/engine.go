@@ -21,6 +21,7 @@ import (
 // Sentinel errors for Policy Engine operations.
 var (
 	ErrRuleNotFound        = errors.New("policy: rule not found")
+	ErrRuleConflict        = errors.New("policy: updated rule conflicts with an existing policy rule")
 	ErrSourcePriorityError = errors.New("policy: lower source cannot modify or delete higher-source rule")
 	ErrInvalidRule         = errors.New("policy: invalid policy rule")
 )
@@ -65,6 +66,24 @@ type UpsertInput struct {
 	Conditions   map[string]any
 	ExpiresAt    *time.Time
 	Extra        map[string]any
+}
+
+// UpdateInput defines mutable fields for PATCH /v1/policies/:id.
+type UpdateInput struct {
+	Source        *string
+	Domain        *string
+	SubjectType   *string
+	SubjectID     *string
+	ResourceType  *string
+	ResourceID    *string
+	Action        *string
+	Effect        *string
+	Conditions    map[string]any
+	SetConditions bool
+	ExpiresAt     *time.Time
+	SetExpiresAt  bool
+	Extra         map[string]any
+	SetExtra      bool
 }
 
 // ListFilter filters GET /v1/policies.
@@ -222,6 +241,132 @@ func (e *Engine) Get(ctx context.Context, id uuid.UUID) (store.PolicyRule, error
 		return store.PolicyRule{}, err
 	}
 	return r, nil
+}
+
+// Update modifies an existing policy rule by UUID, enforcing source priority
+// (callerMaxSource >= existing.Source and >= next.Source) and rejecting
+// 7-column unique key collisions with ErrRuleConflict.
+func (e *Engine) Update(ctx context.Context, actorID uuid.UUID, callerMaxSource string, id uuid.UUID, in UpdateInput) (store.PolicyRule, error) {
+	existing, err := e.Get(ctx, id)
+	if err != nil {
+		return store.PolicyRule{}, err
+	}
+	if store.PolicySourceWeight(callerMaxSource) < store.PolicySourceWeight(existing.Source) {
+		return store.PolicyRule{}, ErrSourcePriorityError
+	}
+
+	nextSource := existing.Source
+	if in.Source != nil {
+		nextSource = strings.TrimSpace(*in.Source)
+	}
+	nextDomain := existing.Domain
+	if in.Domain != nil {
+		nextDomain = strings.TrimSpace(*in.Domain)
+	}
+	nextSubjectType := existing.SubjectType
+	if in.SubjectType != nil {
+		nextSubjectType = strings.TrimSpace(*in.SubjectType)
+	}
+	nextSubjectID := existing.SubjectID
+	if in.SubjectID != nil {
+		nextSubjectID = strings.TrimSpace(*in.SubjectID)
+	}
+	nextResourceType := existing.ResourceType
+	if in.ResourceType != nil {
+		nextResourceType = strings.TrimSpace(*in.ResourceType)
+	}
+	nextResourceID := existing.ResourceID
+	if in.ResourceID != nil {
+		nextResourceID = strings.TrimSpace(*in.ResourceID)
+	}
+	nextAction := existing.Action
+	if in.Action != nil {
+		nextAction = strings.TrimSpace(*in.Action)
+	}
+	nextEffect := existing.Effect
+	if in.Effect != nil {
+		nextEffect = strings.TrimSpace(*in.Effect)
+	}
+
+	if store.PolicySourceWeight(nextSource) == 0 {
+		return store.PolicyRule{}, fmt.Errorf("%w: invalid source %q", ErrInvalidRule, nextSource)
+	}
+	if store.PolicySourceWeight(callerMaxSource) < store.PolicySourceWeight(nextSource) {
+		return store.PolicyRule{}, ErrSourcePriorityError
+	}
+	if nextDomain == "" || nextAction == "" || nextSubjectID == "" || nextResourceID == "" {
+		return store.PolicyRule{}, fmt.Errorf("%w: domain, subject_id, resource_id, action are required", ErrInvalidRule)
+	}
+	if nextSubjectType != store.PolicySubjectUser && nextSubjectType != store.PolicySubjectAny {
+		return store.PolicyRule{}, fmt.Errorf("%w: invalid subject_type %q", ErrInvalidRule, nextSubjectType)
+	}
+	if nextResourceType != store.PolicyResourceNode && nextResourceType != store.PolicyResourceInstance && nextResourceType != store.PolicyResourceAny {
+		return store.PolicyRule{}, fmt.Errorf("%w: invalid resource_type %q", ErrInvalidRule, nextResourceType)
+	}
+	if nextEffect != store.PolicyEffectAllow && nextEffect != store.PolicyEffectDeny {
+		return store.PolicyRule{}, fmt.Errorf("%w: invalid effect %q", ErrInvalidRule, nextEffect)
+	}
+
+	// Reject edits that would collide with another existing rule on the 7-column unique key.
+	var conflictCount int64
+	if err := e.db.WithContext(ctx).Model(&store.PolicyRule{}).
+		Where(
+			"id <> ? AND source = ? AND domain = ? AND subject_type = ? AND subject_id = ? AND resource_type = ? AND resource_id = ? AND action = ?",
+			existing.ID, nextSource, nextDomain, nextSubjectType, nextSubjectID, nextResourceType, nextResourceID, nextAction,
+		).
+		Count(&conflictCount).Error; err != nil {
+		return store.PolicyRule{}, err
+	}
+	if conflictCount > 0 {
+		return store.PolicyRule{}, ErrRuleConflict
+	}
+
+	updates := map[string]any{
+		"source":        nextSource,
+		"domain":        nextDomain,
+		"subject_type":  nextSubjectType,
+		"subject_id":    nextSubjectID,
+		"resource_type": nextResourceType,
+		"resource_id":   nextResourceID,
+		"action":        nextAction,
+		"effect":        nextEffect,
+		"updated_by":    actorID,
+		"updated_at":    e.clk.Now().UTC(),
+	}
+
+	if in.SetConditions {
+		condJSON := datatypes.JSON([]byte("{}"))
+		if len(in.Conditions) > 0 {
+			raw, merr := json.Marshal(in.Conditions)
+			if merr != nil {
+				return store.PolicyRule{}, fmt.Errorf("%w: conditions json: %v", ErrInvalidRule, merr)
+			}
+			condJSON = datatypes.JSON(raw)
+		}
+		updates["conditions"] = condJSON
+	}
+	if in.SetExpiresAt {
+		updates["expires_at"] = in.ExpiresAt
+	}
+	if in.SetExtra {
+		extraJSON := datatypes.JSON([]byte("{}"))
+		if len(in.Extra) > 0 {
+			raw, merr := json.Marshal(in.Extra)
+			if merr != nil {
+				return store.PolicyRule{}, fmt.Errorf("%w: extra json: %v", ErrInvalidRule, merr)
+			}
+			extraJSON = datatypes.JSON(raw)
+		}
+		updates["extra"] = extraJSON
+	}
+
+	if err := e.db.WithContext(ctx).Model(&existing).Updates(updates).Error; err != nil {
+		return store.PolicyRule{}, err
+	}
+	if err := e.db.WithContext(ctx).First(&existing, "id = ?", existing.ID).Error; err != nil {
+		return store.PolicyRule{}, err
+	}
+	return existing, nil
 }
 
 // Delete removes a policy rule, strictly enforcing that callerMaxSource >= rule.Source.

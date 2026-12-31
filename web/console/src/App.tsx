@@ -3,12 +3,16 @@ import { Center, Loader } from '@mantine/core';
 import { useAuth } from './auth';
 import { ConsoleLayout } from './components/ConsoleLayout';
 import { AccountPage } from './pages/AccountPage';
+import { CapabilitiesPage } from './pages/CapabilitiesPage';
+import { ConnectionsPage } from './pages/ConnectionsPage';
+import { HostsPage } from './pages/HostsPage';
 import { InstancesPage } from './pages/InstancesPage';
 import { LoginPage } from './pages/LoginPage';
-import { NetworkPage } from './pages/NetworkPage';
 import { NodesPage } from './pages/NodesPage';
 import { PoliciesPage } from './pages/PoliciesPage';
+import { RelaysPage } from './pages/RelaysPage';
 import { SetupPage } from './pages/SetupPage';
+import { TopologyPage } from './pages/TopologyPage';
 import { UsersPage } from './pages/UsersPage';
 
 export function App() {
@@ -46,12 +50,19 @@ export function App() {
     <Routes>
       <Route element={<ConsoleLayout />}>
         <Route path="/nodes" element={<NodesPage />} />
-        <Route path="/instances" element={<InstancesPage />} />
+        <Route path="/compute/instances" element={<InstancesPage />} />
+        <Route path="/instances" element={<Navigate to="/compute/instances" replace />} />
         {isAdmin ? (
           <>
-            <Route path="/network" element={<NetworkPage />} />
-            <Route path="/policies" element={<PoliciesPage />} />
+            <Route path="/mesh/connections" element={<ConnectionsPage />} />
+            <Route path="/mesh/topology" element={<TopologyPage />} />
+            <Route path="/mesh/relays" element={<RelaysPage />} />
+            <Route path="/compute/hosts" element={<HostsPage />} />
+            <Route path="/access/policies" element={<PoliciesPage />} />
+            <Route path="/access/capabilities" element={<CapabilitiesPage />} />
             <Route path="/users" element={<UsersPage />} />
+            <Route path="/network" element={<Navigate to="/mesh/connections" replace />} />
+            <Route path="/policies" element={<Navigate to="/access/policies" replace />} />
           </>
         ) : (
           <Route path="/account" element={<AccountPage />} />

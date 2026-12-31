@@ -167,6 +167,7 @@ func (s *Server) registerRoutes() {
 		// 7. Extensible Policy Center
 		authed.GET("/policies", s.handleListPolicies)
 		authed.POST("/policies", s.handleUpsertPolicy)
+		authed.PATCH("/policies/:id", s.handleUpdatePolicy)
 		authed.DELETE("/policies/:id", s.handleDeletePolicy)
 		authed.GET("/policy/capabilities", s.handleListCapabilities)
 		authed.POST("/policy/capabilities", s.requireAdmin(), s.handleRegisterCapabilities)
@@ -292,7 +293,7 @@ func mapDomainErr(c *gin.Context, err error) {
 		writeErr(c, http.StatusForbidden, "forbidden", err.Error())
 	case errors.Is(err, auth.ErrUserNotFound), errors.Is(err, mesh.ErrNodeNotFound), errors.Is(err, ice.ErrRelayNotFound), errors.Is(err, instance.ErrNotFound), errors.Is(err, policy.ErrRuleNotFound):
 		writeErr(c, http.StatusNotFound, "not_found", err.Error())
-	case errors.Is(err, mesh.ErrStaleBoot), errors.Is(err, instance.ErrConflict), errors.Is(err, auth.ErrConflict):
+	case errors.Is(err, mesh.ErrStaleBoot), errors.Is(err, instance.ErrConflict), errors.Is(err, auth.ErrConflict), errors.Is(err, policy.ErrRuleConflict):
 		writeErr(c, http.StatusConflict, "conflict", err.Error())
 	case errors.Is(err, instance.ErrNoCapacity):
 		writeErr(c, http.StatusServiceUnavailable, "no_capacity", err.Error())
