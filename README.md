@@ -6,7 +6,7 @@
 
 | 能力 | 组件 | 说明 |
 |---|---|---|
-| **DeviceNet 设备互联控制面与中继** | `harness-control`（mesh / signal / ice / grant）+ circuit-relay-v2 / coturn 配置 | 四类节点（desktop / byo_server / cloud_sandbox / agent_sandbox）统一为 `MeshNode`；Ed25519 challenge 签名注册、内置 WS 信令、TURN REST 凭据、Relay 下发；兼容 `/v1/mesh` 与 `/client` 线协议 |
+| **DeviceNet 设备互联控制面与中继** | `harness-control`（mesh / signal / ice / grant / console）+ circuit-relay-v2 / coturn 配置 | 四类节点（desktop / byo_server / cloud_sandbox / agent_sandbox）统一为 `MeshNode`；双锚点映射（`external_id` + `device_net_id == derive(public_key)`）、4 档渐进式权限引擎 + 4 套一键预设、内嵌 `/console` 开源控制台、内置 WS 信令、TURN REST 凭据、Relay 下发；兼容 `/v1/mesh` 与 `/client` 线协议 |
 | **多实例 Sandbox 楼管** | `harness-supervisor`（每 Pod PID 1）+ `harness-inner-bwrap` + `bootstrap.mjs` | 单容器多槽：外层 bwrap（user/pid/ipc/uts/mnt ns）、内层 DSH 沙箱遮蔽主密钥、Gatekeeper 0600 UDS 唯一入口、fd3 内存交付密钥、零误杀休眠、撤权 < 2s |
 | **K8s 自动弹性扩缩容** | `harness-control`（scheduler / lease / wake / autoscale）+ Helm Chart | Bin-Packing 调度、零依赖 Redis RESP2 分布式单写租约 + 存储锁双锁漂移零脑裂、信令拦截 < 1.5s 点击唤醒、KEDA 水位扩缩容与 `pod-deletion-cost` |
 | **四层乐高开源 DSH 插件套件** | `packages/harness-mesh/*` | L0 原版 DSH → **L1 harness-mesh（9 个开源插件包）** → L2 企业叠加包（外部）→ L3 桌面壳 / 云镜像 |
@@ -31,13 +31,14 @@ printf 'dev-admin-key=default:admin:admin,service,user\n' > /tmp/harness-dev/api
 printf 'dev-supervisor-secret\n' > /tmp/harness-dev/sup-key.txt
 chmod 0600 /tmp/harness-dev/api-keys.txt /tmp/harness-dev/sup-key.txt
 
-# 启动 harness-control（单副本默认内存租约；多副本配置 REDIS_ADDR 自动启用纯 stdlib RESP2 分布式租约与在线表）
+# 启动 harness-control（单副本默认内存租约；自动挂载内嵌 /console 控制台，可通过 HARNESS_CONTROL_CONSOLE_ENABLED=false 关闭）
 HARNESS_CONTROL_LISTEN_ADDR=":8080" \
 HARNESS_CONTROL_AUTH_KIND="builtin" \
 HARNESS_CONTROL_AUTH_API_KEYS_FILE="/tmp/harness-dev/api-keys.txt" \
 HARNESS_CONTROL_SUPERVISOR_TOKEN_FILE="/tmp/harness-dev/sup-key.txt" \
 HARNESS_CONTROL_COMPAT_PREFIXES="/client" \
 ./bin/harness-control
+# 浏览器打开 http://127.0.0.1:8080/console 粘贴 API Key 或 JWT 即可查看总览 / 拓扑 / 节点与沙箱 / 权限模拟器 / 配对向导
 # 如需多副本 Redis 分布式租约：追加 REDIS_ADDR="127.0.0.1:6379"（或 redis://:pass@host:6379/0）
 
 # 另开终端启动 harness-supervisor 并注册到 harness-control
@@ -108,6 +109,32 @@ dsh web --patch /opt/harness/overlay/harness-mesh/cordis.harness-mesh.yml
 
 ---
 
+## 4 档渐进式权限接入与内嵌 `/console` 控制台
+
+`harness-control` 内建统一 `ChainAuthorizer`（严格遵守 **Deny-Overrides：`Revocation / Banned / Deny > Push > JWT > Local`**），并提供 `viewer` / `collaborator` / `agent_locked` / `owner` 4 套一键预设与 7 项原子能力：
+
+- **L0 Local**：本地内建 API Key、`--pair` 配对码与 `/v1/grants` 个人/群组/标签授权；
+- **L1 零回调 JWT（推荐，~10 行接入）**：客户后端用自有 JWKS/OIDC 私钥签发短 TTL JWT 携带 `groups` 与 `peer_grants`，`harness-control` 零回调本地验签授权：
+
+```js
+// L1 Zero-Callback JWT (10 lines, Node.js)
+import jwt from 'jsonwebtoken';
+const token = jwt.sign({
+  tenant_id: 'acme',
+  user_id: 'bob',
+  roles: ['user'],
+  groups: ['team-eng'],
+  peer_grants: [{ externalId: 'asset-gpu-01', preset: 'collaborator', protocols: ['dsh.v2'] }],
+}, PRIVATE_KEY, { algorithm: 'RS256', keyid: 'k1', expiresIn: '15m' });
+// 直接携带 Authorization: Bearer <token> 调用 harness-control，零回调客户后端
+```
+
+- **L2 事件推送 + `<2s` 秒撤**：通过 `PUT/DELETE /v1/grants/by-ref/{externalRef}` 幂等推送策略绑定（带单调 `revision`），并通过 `POST /v1/principals/{userId}/revoke` 瞬间压倒未过期 JWT 并踢断活跃 WS/代理会话；
+- **L3 政企可选实时 Policy Webhook**：配置 `HARNESS_CONTROL_POLICY_WEBHOOK_URL` 与 `HARNESS_CONTROL_POLICY_WEBHOOK_SECRET_FILE`，自动启用 `<=1.5s` 超时、singleflight 并发合并、`HMAC-SHA256(ts + "." + body)` 签名、防 SSRF（禁重定向与私网/元数据 IP）以及「仅本人连自己设备非高危 60s SWR、其余 Fail-Closed」降级策略；
+- **内嵌 `/console` 控制台**：基于 `web/console/`（React + TypeScript + Vite + Tailwind CSS + Radix UI / shadcn 风格组件 + Lucide + `@antv/x6` 拓扑画布，支持暗色/亮色主题，零外部 CDN）构建至 `internal/control/console/dist/` 并通过 Go `//go:embed all:dist` 内嵌于 `harness-control` 单二进制（`HARNESS_CONTROL_CONSOLE_ENABLED=true` 默认开启），不绕过任何鉴权，全部只消费公开 `/v1/*` API，包含 **Overview / Topology / Nodes & Sandboxes / Permissions & Simulator / Pairing & Quickstart** 5 个页面。详见 [09 规格书](docs/architecture/09-stage5-device-mapping-permissions-console.md)。
+
+---
+
 ## 验证与测试
 
 ```sh
@@ -128,6 +155,7 @@ node scripts/verify-fullstack-e2e.mjs
 | 文档 | 内容 |
 |---|---|
 | [**ARCHITECTURE_DIRECTORY.md**](ARCHITECTURE_DIRECTORY.md) | **权威施工地图**：全仓目录树、模块职责与输入输出契约、依赖红线、Stage 2~4 分批开发与测试验收清单 |
+| [09 - Stage 5 双锚点设备映射、4 档渐进式权限引擎与内嵌控制台](docs/architecture/09-stage5-device-mapping-permissions-console.md) | `devicenet` + `harness-sandbox` 一体化定位、双锚点映射（`external_id` + `device_net_id`）、L0~L3 权限梯子与 4 套预设、Deny-Overrides、秒撤与 `/console` 规格 |
 | [08 - Stage 2 楼管与全家桶开源中间件定稿规格书](docs/architecture/08-stage2-supervisor-and-fullstack-oss-spec.md) | 内核隔离实测与外层/内层 profile、UDS 拓扑、overlay 协议、Supervisor 工程规格、Mesh 控制面 + 调度 + 扩缩容、插件分层 |
 | [api/openapi/README.md](api/openapi/README.md) | OpenAPI 3.1 机器可读接口规格（`control-v1.yaml` / `supervisor-v1.yaml`） |
 | [packages/harness-mesh/README.md](packages/harness-mesh/README.md) | L1 开源 DSH 插件套件架构与包依赖图 |

@@ -23,6 +23,16 @@ func (p Principal) HasRole(role string) bool {
 	return false
 }
 
+// HasGroup reports whether p belongs to the named group.
+func (p Principal) HasGroup(group string) bool {
+	for _, g := range p.Groups {
+		if g == group {
+			return true
+		}
+	}
+	return false
+}
+
 // WithPrincipal attaches p to ctx under ContextKey.
 func WithPrincipal(ctx context.Context, p Principal) context.Context {
 	return context.WithValue(ctx, ContextKey, p)

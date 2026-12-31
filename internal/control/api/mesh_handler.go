@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/harness-sandbox/harness-sandbox/internal/control/auth"
+	"github.com/harness-sandbox/harness-sandbox/internal/control/grant"
 	"github.com/harness-sandbox/harness-sandbox/internal/control/mesh"
 	"github.com/harness-sandbox/harness-sandbox/internal/control/signal"
 	"github.com/harness-sandbox/harness-sandbox/internal/pkg/ids"
@@ -87,6 +88,7 @@ func (s *HTTPServer) handleMeshRegister(w http.ResponseWriter, r *http.Request) 
 
 	node, err := s.deps.Mesh.Register(r.Context(), p, mesh.RegisterInput{
 		NodeID:       ids.NodeID(req.TerminalID),
+		ExternalID:   ids.ExternalID(req.ExternalID),
 		DeviceNetID:  ids.DeviceNetID(req.DeviceNetID),
 		PublicKey:    pubKey,
 		Nonce:        nonce,
@@ -96,6 +98,7 @@ func (s *HTTPServer) handleMeshRegister(w http.ResponseWriter, r *http.Request) 
 		DisplayName:  req.DisplayName,
 		Hostname:     req.Hostname,
 		Capabilities: req.Capabilities,
+		Labels:       req.Labels,
 		Endpoints:    req.Endpoints,
 	})
 	if err != nil {
@@ -370,24 +373,20 @@ func (s *HTTPServer) handleReportRegister(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusBadRequest, "bad_request", "invalid json")
 		return
 	}
-	rep, ok := s.deps.Mesh.(interface {
-		ReportRegister(ctx interface{ Done() <-chan struct{} }, p auth.Principal, bootID ids.BootID, hostname string) (mesh.Node, time.Duration, error)
-	})
-	_ = rep
-	_ = ok
-	if dr, ok := s.deps.Mesh.(*mesh.DefaultRegistry); ok {
-		node, interval, err := dr.ReportRegister(r.Context(), p, ids.BootID(req.BootID), req.Hostname)
-		if err != nil {
-			mapDomainError(w, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, meshv1.ReportRegisterResponse{
-			TerminalID:               string(node.Key.NodeID),
-			HeartbeatIntervalSeconds: int(interval / time.Second),
-		})
+	reporter, ok := s.deps.Mesh.(mesh.LegacyReporter)
+	if !ok {
+		writeError(w, http.StatusNotImplemented, "not_supported", "report register unsupported by registry implementation")
 		return
 	}
-	writeError(w, http.StatusNotImplemented, "not_supported", "report register unsupported by registry implementation")
+	node, interval, err := reporter.ReportRegister(r.Context(), p, ids.BootID(req.BootID), req.Hostname)
+	if err != nil {
+		mapDomainError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, meshv1.ReportRegisterResponse{
+		TerminalID:               string(node.Key.NodeID),
+		HeartbeatIntervalSeconds: int(interval / time.Second),
+	})
 }
 
 func (s *HTTPServer) handleReportHeartbeat(w http.ResponseWriter, r *http.Request) {
@@ -422,8 +421,8 @@ func (s *HTTPServer) handleReportClose(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", "invalid json")
 		return
 	}
-	if dr, ok := s.deps.Mesh.(*mesh.DefaultRegistry); ok {
-		if err := dr.CloseByBoot(r.Context(), p, ids.BootID(req.BootID)); err != nil {
+	if reporter, ok := s.deps.Mesh.(mesh.LegacyReporter); ok {
+		if err := reporter.CloseByBoot(r.Context(), p, ids.BootID(req.BootID)); err != nil {
 			mapDomainError(w, err)
 			return
 		}
@@ -438,7 +437,31 @@ func (s *HTTPServer) handleListNodes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p, _ := auth.FromContext(r.Context())
-	nodes, err := s.deps.Mesh.List(r.Context(), p, mesh.ListFilter{IncludeShared: true})
+	q := r.URL.Query()
+	filter := mesh.ListFilter{
+		IncludeShared:  true,
+		IncludeRevoked: q.Get("includeRevoked") == "true",
+		ExternalID:     ids.ExternalID(strings.TrimSpace(q.Get("externalId"))),
+		AllUsers:       q.Get("all") == "true",
+	}
+	if rawKind := strings.TrimSpace(q.Get("kind")); rawKind != "" {
+		for _, k := range strings.Split(rawKind, ",") {
+			if k = strings.TrimSpace(k); k != "" {
+				filter.Kinds = append(filter.Kinds, mesh.Kind(k))
+			}
+		}
+	}
+	if rawLabels := q["label"]; len(rawLabels) > 0 {
+		filter.Labels = make(map[string]string, len(rawLabels))
+		for _, kv := range rawLabels {
+			if k, v, ok := strings.Cut(kv, "="); ok {
+				filter.Labels[strings.TrimSpace(k)] = strings.TrimSpace(v)
+			} else if k, v, ok := strings.Cut(kv, ":"); ok {
+				filter.Labels[strings.TrimSpace(k)] = strings.TrimSpace(v)
+			}
+		}
+	}
+	nodes, err := s.deps.Mesh.List(r.Context(), p, filter)
 	if err != nil {
 		mapDomainError(w, err)
 		return
@@ -450,23 +473,243 @@ func (s *HTTPServer) handleListNodes(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"nodes": out, "nextCursor": ""})
 }
 
-func (s *HTTPServer) handleGetNode(w http.ResponseWriter, r *http.Request) {
+func (s *HTTPServer) handleNodesBatchStatus(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "POST required")
+		return
+	}
+	p, _ := auth.FromContext(r.Context())
+	var req controlv1.BatchNodeStatusRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid json")
+		return
+	}
+	nodeIDs := make([]ids.NodeID, 0, len(req.NodeIDs))
+	for _, id := range req.NodeIDs {
+		if id = strings.TrimSpace(id); id != "" {
+			nodeIDs = append(nodeIDs, ids.NodeID(id))
+		}
+	}
+	extIDs := make([]ids.ExternalID, 0, len(req.ExternalIDs))
+	for _, id := range req.ExternalIDs {
+		if id = strings.TrimSpace(id); id != "" {
+			extIDs = append(extIDs, ids.ExternalID(id))
+		}
+	}
+	nodes, err := s.deps.Mesh.BatchGet(r.Context(), p, mesh.BatchQuery{
+		NodeIDs:     nodeIDs,
+		ExternalIDs: extIDs,
+		TenantID:    ids.TenantID(strings.TrimSpace(req.TenantID)),
+	})
+	if err != nil {
+		mapDomainError(w, err)
+		return
+	}
+	foundNodeIDs := make(map[string]struct{}, len(nodes))
+	foundExtIDs := make(map[string]struct{}, len(nodes))
+	views := make([]controlv1.NodeView, 0, len(nodes))
+	for _, n := range nodes {
+		views = append(views, toNodeView(n))
+		foundNodeIDs[string(n.Key.NodeID)] = struct{}{}
+		if n.ExternalID != "" {
+			foundExtIDs[string(n.ExternalID)] = struct{}{}
+		}
+	}
+	var missingNodes, missingExts []string
+	for _, id := range req.NodeIDs {
+		if id = strings.TrimSpace(id); id != "" {
+			if _, ok := foundNodeIDs[id]; !ok {
+				missingNodes = append(missingNodes, id)
+			}
+		}
+	}
+	for _, id := range req.ExternalIDs {
+		if id = strings.TrimSpace(id); id != "" {
+			if _, ok := foundExtIDs[id]; !ok {
+				missingExts = append(missingExts, id)
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, controlv1.BatchNodeStatusResponse{
+		Nodes:               views,
+		NotFoundNodeIDs:     missingNodes,
+		NotFoundExternalIDs: missingExts,
+	})
+}
+
+func (s *HTTPServer) handleNodeSubroute(w http.ResponseWriter, r *http.Request) {
+	p, _ := auth.FromContext(r.Context())
+	rest := strings.TrimPrefix(r.URL.Path, "/v1/nodes/")
+	if rest == "" {
+		writeError(w, http.StatusNotFound, "not_found", "invalid node path")
+		return
+	}
+
+	// Route /v1/nodes/by-external/{externalId}[/ban|/unban]
+	if strings.HasPrefix(rest, "by-external/") {
+		extRest := strings.TrimPrefix(rest, "by-external/")
+		extID, action, _ := strings.Cut(extRest, "/")
+		if extID == "" {
+			writeError(w, http.StatusNotFound, "not_found", "missing externalId")
+			return
+		}
+		node, err := s.deps.Mesh.GetByExternalID(r.Context(), p, ids.ExternalID(extID))
+		if err != nil {
+			mapDomainError(w, err)
+			return
+		}
+		s.dispatchNodeAction(w, r, p, node.Key, action)
+		return
+	}
+
+	nodeID, action, _ := strings.Cut(rest, "/")
+	if nodeID == "" || strings.Contains(action, "/") {
+		writeError(w, http.StatusNotFound, "not_found", "invalid node subroute")
+		return
+	}
+	owner := p.Owner()
+	if p.HasRole(auth.RoleAdmin) || p.HasRole(auth.RoleService) {
+		if qUser := strings.TrimSpace(r.URL.Query().Get("ownerUserId")); qUser != "" {
+			owner.UserID = ids.UserID(qUser)
+		}
+		if qTenant := strings.TrimSpace(r.URL.Query().Get("tenantId")); qTenant != "" {
+			owner.TenantID = ids.TenantID(qTenant)
+		}
+	}
+	key := ids.NodeKey{Owner: owner, NodeID: ids.NodeID(nodeID)}
+	// If admin/service omitted ownerUserId and node isn't owned by caller, locate across tenant.
+	if (p.HasRole(auth.RoleAdmin) || p.HasRole(auth.RoleService)) && r.URL.Query().Get("ownerUserId") == "" {
+		if _, err := s.deps.Mesh.Get(r.Context(), key); err != nil {
+			if batch, berr := s.deps.Mesh.BatchGet(r.Context(), p, mesh.BatchQuery{NodeIDs: []ids.NodeID{ids.NodeID(nodeID)}}); berr == nil && len(batch) > 0 {
+				key = batch[0].Key
+			}
+		}
+	}
+	s.dispatchNodeAction(w, r, p, key, action)
+}
+
+func (s *HTTPServer) dispatchNodeAction(w http.ResponseWriter, r *http.Request, p auth.Principal, key ids.NodeKey, action string) {
+	switch action {
+	case "":
+		switch r.Method {
+		case http.MethodGet:
+			node, err := s.deps.Mesh.Get(r.Context(), key)
+			if err != nil {
+				mapDomainError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, toNodeView(node))
+		case http.MethodDelete:
+			// Cascade: fetch node, kick signaling WS, close sandbox proxy, revoke grants, delete node.
+			node, err := s.deps.Mesh.Get(r.Context(), key)
+			if err != nil {
+				mapDomainError(w, err)
+				return
+			}
+			if key.Owner != p.Owner() && !p.HasRole(auth.RoleAdmin) && !p.HasRole(auth.RoleService) {
+				writeError(w, http.StatusForbidden, "forbidden", "cannot delete another user's node")
+				return
+			}
+			if wsHub, ok := s.deps.Hub.(*signal.EmbeddedWSHub); ok {
+				wsHub.Disconnect(key, 1008)
+			}
+			if node.SandboxRef != nil && node.SandboxRef.SandboxID != "" {
+				s.proxy.CloseAll(string(node.SandboxRef.SandboxID))
+			}
+			if gs, ok := s.deps.Grants.(*grant.DefaultService); ok {
+				_, _ = gs.RevokeByResource(r.Context(), key)
+			}
+			if err := s.deps.Mesh.Delete(r.Context(), p, key); err != nil {
+				mapDomainError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok":         true,
+				"nodeId":     string(node.Key.NodeID),
+				"externalId": string(node.ExternalID),
+			})
+		default:
+			writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "GET or DELETE required")
+		}
+	case "ban", "unban":
+		if r.Method != http.MethodPost {
+			writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "POST required")
+			return
+		}
+		ban := action == "ban"
+		node, err := s.deps.Mesh.SetBanned(r.Context(), p, key, ban)
+		if err != nil {
+			mapDomainError(w, err)
+			return
+		}
+		if ban {
+			if wsHub, ok := s.deps.Hub.(*signal.EmbeddedWSHub); ok {
+				wsHub.Disconnect(key, 1008)
+			}
+			if node.SandboxRef != nil && node.SandboxRef.SandboxID != "" {
+				s.proxy.CloseAll(string(node.SandboxRef.SandboxID))
+			}
+		}
+		writeJSON(w, http.StatusOK, toNodeView(node))
+	default:
+		writeError(w, http.StatusNotFound, "not_found", "unknown node action")
+	}
+}
+
+func (s *HTTPServer) handleTopology(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "GET required")
 		return
 	}
 	p, _ := auth.FromContext(r.Context())
-	nodeID := strings.TrimPrefix(r.URL.Path, "/v1/nodes/")
-	if nodeID == "" || strings.Contains(nodeID, "/") {
-		writeError(w, http.StatusNotFound, "not_found", "invalid node id")
-		return
-	}
-	node, err := s.deps.Mesh.Get(r.Context(), ids.NodeKey{Owner: p.Owner(), NodeID: ids.NodeID(nodeID)})
+	allUsers := p.HasRole(auth.RoleAdmin) || p.HasRole(auth.RoleService)
+	nodes, err := s.deps.Mesh.List(r.Context(), p, mesh.ListFilter{
+		IncludeShared: true,
+		AllUsers:      allUsers,
+	})
 	if err != nil {
 		mapDomainError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, toNodeView(node))
+	visible := make(map[ids.NodeKey]struct{}, len(nodes))
+	views := make([]controlv1.NodeView, 0, len(nodes))
+	for _, n := range nodes {
+		visible[n.Key] = struct{}{}
+		views = append(views, toNodeView(n))
+	}
+
+	edges := make([]controlv1.TopologyEdge, 0)
+	if dr, ok := s.deps.Signal.(*signal.DefaultRouter); ok {
+		for _, e := range dr.ActiveEdges(30 * time.Minute) {
+			_, fromOK := visible[e.From]
+			_, toOK := visible[e.To]
+			if fromOK || toOK {
+				edges = append(edges, controlv1.TopologyEdge{
+					FromNodeID: string(e.From.NodeID),
+					ToNodeID:   string(e.To.NodeID),
+					Kind:       e.LastKind,
+					LastAt:     e.LastAt,
+					Count:      e.Count,
+				})
+			}
+		}
+	}
+
+	var connected []string
+	if wsHub, ok := s.deps.Hub.(*signal.EmbeddedWSHub); ok {
+		for _, nk := range wsHub.ConnectedNodes() {
+			if _, ok := visible[nk]; ok {
+				connected = append(connected, string(nk.NodeID))
+			}
+		}
+	}
+
+	writeJSON(w, http.StatusOK, controlv1.TopologyResponse{
+		Nodes:          views,
+		Edges:          edges,
+		ConnectedNodes: connected,
+		GeneratedAt:    time.Now().UTC(),
+	})
 }
 
 func (s *HTTPServer) buildICEAndRelays(r *http.Request, nodeID ids.NodeID) ([]meshv1.ICEServer, []string, []meshv1.RelayService, int64, error) {
@@ -504,13 +747,17 @@ func (s *HTTPServer) buildICEAndRelays(r *http.Request, nodeID ids.NodeID) ([]me
 func toMeshDevice(n mesh.Node) meshv1.Device {
 	return meshv1.Device{
 		TerminalID:        string(n.Key.NodeID),
+		ExternalID:        string(n.ExternalID),
 		DeviceNetID:       string(n.DeviceNetID),
 		Kind:              string(n.Kind),
 		DisplayName:       n.DisplayName,
 		Hostname:          n.Hostname,
+		Capabilities:      n.Capabilities,
+		Labels:            n.Labels,
 		Online:            n.Presence == mesh.PresenceOnline,
 		Presence:          string(n.Presence),
 		AllowRemoteAccess: n.AllowRemoteAccess,
+		Banned:            n.Banned,
 		Endpoints:         n.Endpoints,
 	}
 }
@@ -518,6 +765,7 @@ func toMeshDevice(n mesh.Node) meshv1.Device {
 func toNodeView(n mesh.Node) controlv1.NodeView {
 	v := controlv1.NodeView{
 		NodeID:            string(n.Key.NodeID),
+		ExternalID:        string(n.ExternalID),
 		DeviceNetID:       string(n.DeviceNetID),
 		PublicKey:         base64.StdEncoding.EncodeToString(n.PublicKey),
 		Kind:              controlv1.NodeKind(n.Kind),
@@ -525,8 +773,10 @@ func toNodeView(n mesh.Node) controlv1.NodeView {
 		DisplayName:       n.DisplayName,
 		Hostname:          n.Hostname,
 		Capabilities:      n.Capabilities,
+		Labels:            n.Labels,
 		Endpoints:         n.Endpoints,
 		AllowRemoteAccess: n.AllowRemoteAccess,
+		Banned:            n.Banned,
 		Presence:          controlv1.Presence(n.Presence),
 		BootID:            string(n.BootID),
 		ConfigVersion:     n.ConfigVersion,

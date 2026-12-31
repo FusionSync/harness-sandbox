@@ -27,7 +27,7 @@ import (
 var (
 	_ mesh.Repository            = (*Store)(nil)
 	_ mesh.PresenceStore         = (*presenceAdapter)(nil)
-	_ grant.Repository           = (*grantAdapter)(nil)
+	_ grant.BindingRepository    = (*grantAdapter)(nil)
 	_ scheduler.IntentRepository = (*Store)(nil)
 	_ wake.PendingStore          = (*Store)(nil)
 	_ lease.PreemptingStore      = (*leaseAdapter)(nil)
@@ -150,6 +150,82 @@ func (s *Store) Delete(ctx context.Context, key ids.NodeKey) error {
 	return s.persistIfEnabled()
 }
 
+func (s *Store) GetByExternalID(ctx context.Context, tenant ids.TenantID, extID ids.ExternalID) (mesh.Node, error) {
+	if err := ctx.Err(); err != nil {
+		return mesh.Node{}, err
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for k, n := range s.nodes {
+		if k.Owner.TenantID == tenant && n.ExternalID == extID {
+			return cloneNode(n), nil
+		}
+	}
+	return mesh.Node{}, mesh.ErrNotFound
+}
+
+func (s *Store) GetByDeviceNetID(ctx context.Context, dnID ids.DeviceNetID) (mesh.Node, error) {
+	if err := ctx.Err(); err != nil {
+		return mesh.Node{}, err
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, n := range s.nodes {
+		if n.DeviceNetID == dnID {
+			return cloneNode(n), nil
+		}
+	}
+	return mesh.Node{}, mesh.ErrNotFound
+}
+
+func (s *Store) ListByTenant(ctx context.Context, tenant ids.TenantID) ([]mesh.Node, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	s.mu.RLock()
+	out := make([]mesh.Node, 0)
+	for k, n := range s.nodes {
+		if k.Owner.TenantID == tenant {
+			out = append(out, cloneNode(n))
+		}
+	}
+	s.mu.RUnlock()
+	sort.Slice(out, func(i, j int) bool { return out[i].Key.String() < out[j].Key.String() })
+	return out, nil
+}
+
+func (s *Store) BatchGet(ctx context.Context, tenant ids.TenantID, owner *ids.Owner, q mesh.BatchQuery) ([]mesh.Node, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	nodeIDSet := make(map[ids.NodeID]struct{}, len(q.NodeIDs))
+	for _, id := range q.NodeIDs {
+		nodeIDSet[id] = struct{}{}
+	}
+	extIDSet := make(map[ids.ExternalID]struct{}, len(q.ExternalIDs))
+	for _, id := range q.ExternalIDs {
+		extIDSet[id] = struct{}{}
+	}
+	s.mu.RLock()
+	out := make([]mesh.Node, 0)
+	for k, n := range s.nodes {
+		if tenant != "" && k.Owner.TenantID != tenant {
+			continue
+		}
+		if owner != nil && k.Owner != *owner {
+			continue
+		}
+		_, byNode := nodeIDSet[k.NodeID]
+		_, byExt := extIDSet[n.ExternalID]
+		if byNode || (n.ExternalID != "" && byExt) {
+			out = append(out, cloneNode(n))
+		}
+	}
+	s.mu.RUnlock()
+	sort.Slice(out, func(i, j int) bool { return out[i].Key.String() < out[j].Key.String() })
+	return out, nil
+}
+
 // --- mesh.PresenceStore ---
 
 func (s *Store) Touch(ctx context.Context, key ids.NodeKey, boot ids.BootID, ttl time.Duration) error {
@@ -225,8 +301,7 @@ func (a *grantAdapter) Put(ctx context.Context, g grant.Grant) error {
 		return err
 	}
 	a.s.mu.Lock()
-	g.Scopes = append([]string(nil), g.Scopes...)
-	a.s.grants[g.ID] = g
+	a.s.grants[g.ID] = cloneGrant(g)
 	a.s.mu.Unlock()
 	return a.s.persistIfEnabled()
 }
@@ -250,7 +325,7 @@ func (a *grantAdapter) ListByResource(ctx context.Context, res ids.NodeKey) ([]g
 	var out []grant.Grant
 	for _, g := range a.s.grants {
 		if g.Resource == res {
-			out = append(out, g)
+			out = append(out, cloneGrant(g))
 		}
 	}
 	return out, nil
@@ -265,7 +340,7 @@ func (a *grantAdapter) ListByGrantee(ctx context.Context, grantee ids.Owner) ([]
 	var out []grant.Grant
 	for _, g := range a.s.grants {
 		if g.Grantee == grantee {
-			out = append(out, g)
+			out = append(out, cloneGrant(g))
 		}
 	}
 	return out, nil
@@ -280,10 +355,105 @@ func (a *grantAdapter) ListByOwner(ctx context.Context, owner ids.Owner) ([]gran
 	var out []grant.Grant
 	for _, g := range a.s.grants {
 		if g.Resource.Owner == owner {
-			out = append(out, g)
+			out = append(out, cloneGrant(g))
 		}
 	}
 	return out, nil
+}
+
+func (a *grantAdapter) ListAll(ctx context.Context) ([]grant.Grant, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	a.s.mu.RLock()
+	out := make([]grant.Grant, 0, len(a.s.grants))
+	for _, g := range a.s.grants {
+		out = append(out, cloneGrant(g))
+	}
+	a.s.mu.RUnlock()
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, nil
+}
+
+func (a *grantAdapter) GetByExternalRef(ctx context.Context, tenant ids.TenantID, externalRef string) (grant.Grant, error) {
+	if err := ctx.Err(); err != nil {
+		return grant.Grant{}, err
+	}
+	a.s.mu.RLock()
+	defer a.s.mu.RUnlock()
+	for _, g := range a.s.grants {
+		if g.ExternalRef != externalRef || externalRef == "" {
+			continue
+		}
+		if grantMatchesTenant(g, tenant) {
+			return cloneGrant(g), nil
+		}
+	}
+	return grant.Grant{}, grant.ErrNotFound
+}
+
+func (a *grantAdapter) DeleteByExternalRef(ctx context.Context, tenant ids.TenantID, externalRef string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	a.s.mu.Lock()
+	for id, g := range a.s.grants {
+		if g.ExternalRef == externalRef && externalRef != "" && grantMatchesTenant(g, tenant) {
+			delete(a.s.grants, id)
+		}
+	}
+	a.s.mu.Unlock()
+	return a.s.persistIfEnabled()
+}
+
+func (a *grantAdapter) DeleteByResource(ctx context.Context, res ids.NodeKey) (int, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	a.s.mu.Lock()
+	removed := 0
+	for id, g := range a.s.grants {
+		if g.Resource == res || (g.Selector != nil && g.Selector.NodeKey == res) {
+			delete(a.s.grants, id)
+			removed++
+		}
+	}
+	a.s.mu.Unlock()
+	if err := a.s.persistIfEnabled(); err != nil {
+		return removed, err
+	}
+	return removed, nil
+}
+
+func grantMatchesTenant(g grant.Grant, tenant ids.TenantID) bool {
+	if tenant == "" {
+		return true
+	}
+	return g.CreatedBy.TenantID == tenant ||
+		g.Resource.Owner.TenantID == tenant ||
+		g.Grantee.TenantID == tenant ||
+		(g.Subject != nil && g.Subject.TenantID == tenant)
+}
+
+func cloneGrant(g grant.Grant) grant.Grant {
+	g.Capabilities = append([]string(nil), g.Capabilities...)
+	g.Protocols = append([]string(nil), g.Protocols...)
+	g.Scopes = append([]string(nil), g.Scopes...)
+	if g.Subject != nil {
+		cp := *g.Subject
+		g.Subject = &cp
+	}
+	if g.Selector != nil {
+		cp := *g.Selector
+		if len(g.Selector.Labels) > 0 {
+			cp.Labels = make(map[string]string, len(g.Selector.Labels))
+			for k, v := range g.Selector.Labels {
+				cp.Labels[k] = v
+			}
+		}
+		g.Selector = &cp
+	}
+	return g
 }
 
 // --- scheduler.IntentRepository ---
@@ -466,6 +636,13 @@ func cloneNode(n mesh.Node) mesh.Node {
 	n.PublicKey = append([]byte(nil), n.PublicKey...)
 	n.Capabilities = append([]string(nil), n.Capabilities...)
 	n.Endpoints = append([]string(nil), n.Endpoints...)
+	if len(n.Labels) > 0 {
+		cp := make(map[string]string, len(n.Labels))
+		for k, v := range n.Labels {
+			cp[k] = v
+		}
+		n.Labels = cp
+	}
 	if n.SandboxRef != nil {
 		cp := *n.SandboxRef
 		n.SandboxRef = &cp

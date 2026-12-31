@@ -76,6 +76,13 @@ func WithPublicBaseURL(u string) Option {
 	}
 }
 
+// WithConsole mounts the embedded open-source /console web UI handler.
+func WithConsole(h http.Handler) Option {
+	return func(s *HTTPServer) {
+		s.console = h
+	}
+}
+
 // HTTPServer implements Server.
 type HTTPServer struct {
 	deps          Deps
@@ -85,6 +92,7 @@ type HTTPServer struct {
 	supBearer     secret.Secret
 	revealer      secret.Revealer
 	publicBaseURL string
+	console       http.Handler
 	proxy         *dataPlaneProxy
 
 	rootMux *http.ServeMux
@@ -115,6 +123,12 @@ func NewServer(deps Deps, opts ...Option) *HTTPServer {
 // proxy streams and WebSockets for sandboxID (sending WS close code 1008).
 func (s *HTTPServer) CloseProxyConnections(sandboxID ids.SandboxID) int {
 	return s.proxy.CloseAll(string(sandboxID))
+}
+
+// CloseProxyConnectionsByOwner immediately severs all live data-plane proxy streams
+// initiated by owner (used by the sub-2s principal revocation kill switch).
+func (s *HTTPServer) CloseProxyConnectionsByOwner(owner ids.Owner) int {
+	return s.proxy.CloseByOwner(owner)
 }
 
 // Handler returns the complete northbound /v1 HTTP handler tree.
@@ -151,6 +165,12 @@ func (s *HTTPServer) buildRootMux() *http.ServeMux {
 	// Unauthenticated pairing code exchange (`--pair`).
 	mux.HandleFunc("/v1/pair/exchange", s.handlePairExchange)
 
+	// Embedded open-source /console web UI (static assets only; consumes public /v1/* APIs).
+	if s.console != nil {
+		mux.Handle("/console", s.console)
+		mux.Handle("/console/", s.console)
+	}
+
 	// Authenticated routes.
 	mux.Handle("/v1/pair/start", s.withAuth(http.HandlerFunc(s.handlePairStart)))
 	mux.Handle(controlv1.RouteIntents, s.withAuth(http.HandlerFunc(s.handleUpsertIntent)))
@@ -158,9 +178,14 @@ func (s *HTTPServer) buildRootMux() *http.ServeMux {
 	mux.Handle("/v1/sandboxes/", s.withAuth(http.HandlerFunc(s.handleSandboxSubroute)))
 	mux.Handle("/v1/tunnel/", s.withAuth(http.HandlerFunc(s.handleTunnelProxy)))
 	mux.Handle(controlv1.RouteNodes, s.withAuth(http.HandlerFunc(s.handleListNodes)))
-	mux.Handle("/v1/nodes/", s.withAuth(http.HandlerFunc(s.handleGetNode)))
+	mux.Handle(controlv1.RouteNodesBatchStatus, s.withAuth(http.HandlerFunc(s.handleNodesBatchStatus)))
+	mux.Handle("/v1/nodes/", s.withAuth(http.HandlerFunc(s.handleNodeSubroute)))
+	mux.Handle(controlv1.RouteTopology, s.withAuth(http.HandlerFunc(s.handleTopology)))
 	mux.Handle("/v1/grants", s.withAuth(http.HandlerFunc(s.handleGrants)))
 	mux.Handle("/v1/grants/", s.withAuth(http.HandlerFunc(s.handleGrantSubroute)))
+	mux.Handle("/v1/principals/", s.withAuth(http.HandlerFunc(s.handlePrincipalSubroute)))
+	mux.Handle(controlv1.RoutePolicySimulate, s.withAuth(http.HandlerFunc(s.handlePolicySimulate)))
+	mux.Handle(controlv1.RoutePolicyPresets, s.withAuth(http.HandlerFunc(s.handlePolicyPresets)))
 	mux.Handle("/v1/supervisors", s.withAuth(http.HandlerFunc(s.handleSupervisors)))
 	mux.Handle("/v1/supervisors/", s.withAuth(http.HandlerFunc(s.handleSupervisorSubroute)))
 
@@ -179,9 +204,20 @@ func (s *HTTPServer) withAuth(next http.Handler) http.Handler {
 	if s.deps.Auth == nil {
 		return next
 	}
+	checkedNext := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if gs, ok := s.deps.Grants.(*grant.DefaultService); ok {
+			if p, ok := auth.FromContext(r.Context()); ok {
+				if revoked, reason := gs.IsPrincipalRevoked(p); revoked {
+					writeError(w, http.StatusUnauthorized, "token_revoked", reason)
+					return
+				}
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
 	return auth.Middleware(s.deps.Auth, func(w http.ResponseWriter, _ *http.Request, _ error) {
 		writeError(w, http.StatusUnauthorized, "unauthenticated", "authentication required")
-	})(next)
+	})(checkedNext)
 }
 
 func (s *HTTPServer) handlePairStart(w http.ResponseWriter, r *http.Request) {
@@ -351,12 +387,20 @@ func mapDomainError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, auth.ErrUnauthenticated):
 		writeError(w, http.StatusUnauthorized, "unauthenticated", err.Error())
+	case errors.Is(err, mesh.ErrBanned):
+		writeError(w, http.StatusForbidden, "node_banned", err.Error())
+	case errors.Is(err, mesh.ErrDeviceNetIDMismatch):
+		writeError(w, http.StatusBadRequest, "device_net_id_mismatch", err.Error())
 	case errors.Is(err, auth.ErrForbidden), errors.Is(err, mesh.ErrScopeViolation):
 		writeError(w, http.StatusForbidden, "forbidden", err.Error())
 	case errors.Is(err, mesh.ErrNotFound), errors.Is(err, scheduler.ErrNotFound), errors.Is(err, grant.ErrNotFound):
 		writeError(w, http.StatusNotFound, "not_found", err.Error())
 	case errors.Is(err, mesh.ErrStaleBoot):
 		writeError(w, http.StatusConflict, "stale_boot", err.Error())
+	case errors.Is(err, grant.ErrStaleRevision):
+		writeError(w, http.StatusConflict, "stale_revision", err.Error())
+	case errors.Is(err, grant.ErrSSRFBlocked):
+		writeError(w, http.StatusBadRequest, "ssrf_blocked", err.Error())
 	case errors.Is(err, mesh.ErrBadProof):
 		writeError(w, http.StatusUnauthorized, "bad_proof", err.Error())
 	case errors.Is(err, scheduler.ErrNoCapacity):

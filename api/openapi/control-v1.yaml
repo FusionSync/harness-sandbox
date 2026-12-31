@@ -1065,6 +1065,319 @@ paths:
       responses:
         $ref: "#/components/pathItems/MeshReportClose/post/responses"
 
+  # ---------------------------------------------------------------------------
+  # Stage 5: Dual-Anchor Device Mapping, Topology, 4-Tier Policy & Console
+  # ---------------------------------------------------------------------------
+  /v1/nodes/batch-status:
+    post:
+      tags: [Nodes]
+      operationId: batchNodeStatus
+      summary: Batch-query runtime status for nodes by nodeIds and/or externalIds
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BatchNodeStatusRequest"
+      responses:
+        "200":
+          description: Matched node views and missing IDs
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BatchNodeStatusResponse"
+        "401":
+          $ref: "#/components/responses/Error"
+
+  /v1/nodes/by-external/{externalId}:
+    get:
+      tags: [Nodes]
+      operationId: getNodeByExternalId
+      summary: Get a MeshNode by customer externalId
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: externalId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Node view
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NodeView"
+        "404":
+          $ref: "#/components/responses/Error"
+    delete:
+      tags: [Nodes]
+      operationId: deleteNodeByExternalId
+      summary: Cascade-delete a MeshNode by externalId (kick WS, revoke grants, delete node)
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: externalId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          $ref: "#/components/responses/OkResponse"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+
+  /v1/nodes/{nodeId}/ban:
+    post:
+      tags: [Nodes]
+      operationId: banNode
+      summary: Administratively ban a MeshNode and disconnect live signaling/proxy sessions
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: nodeId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Banned node view
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NodeView"
+        "403":
+          $ref: "#/components/responses/Error"
+
+  /v1/nodes/{nodeId}/unban:
+    post:
+      tags: [Nodes]
+      operationId: unbanNode
+      summary: Unban a previously banned MeshNode
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: nodeId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Unbanned node view
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NodeView"
+        "403":
+          $ref: "#/components/responses/Error"
+
+  /v1/nodes/by-external/{externalId}/ban:
+    post:
+      tags: [Nodes]
+      operationId: banNodeByExternalId
+      summary: Administratively ban a MeshNode by externalId
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: externalId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Banned node view
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NodeView"
+        "403":
+          $ref: "#/components/responses/Error"
+
+  /v1/nodes/by-external/{externalId}/unban:
+    post:
+      tags: [Nodes]
+      operationId: unbanNodeByExternalId
+      summary: Unban a MeshNode by externalId
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: externalId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Unbanned node view
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NodeView"
+        "403":
+          $ref: "#/components/responses/Error"
+
+  /v1/topology:
+    get:
+      tags: [Nodes]
+      operationId: getTopology
+      summary: Get visible MeshNodes and active live interconnect edges
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Live topology graph
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TopologyResponse"
+        "401":
+          $ref: "#/components/responses/Error"
+
+  /v1/grants/by-ref/{externalRef}:
+    put:
+      tags: [Grants]
+      operationId: upsertGrantByExternalRef
+      summary: Idempotently upsert an L2 pushed PolicyBinding by externalRef with monotonic revision
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: externalRef
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateGrantRequest"
+      responses:
+        "200":
+          description: Saved policy binding
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Grant"
+        "409":
+          $ref: "#/components/responses/Error"
+    delete:
+      tags: [Grants]
+      operationId: deleteGrantByExternalRef
+      summary: Idempotently delete an L2 pushed PolicyBinding by externalRef
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: externalRef
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          $ref: "#/components/responses/OkResponse"
+        "403":
+          $ref: "#/components/responses/Error"
+
+  /v1/principals/{userId}/revoke:
+    post:
+      tags: [Grants]
+      operationId: revokePrincipal
+      summary: Sub-2s Kill Switch revoking principal credentials and severing live WS/proxy sessions
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: userId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PrincipalRevokeRequest"
+      responses:
+        "200":
+          description: Revocation confirmation
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PrincipalRevokeResponse"
+        "403":
+          $ref: "#/components/responses/Error"
+
+  /v1/policy/simulate:
+    post:
+      tags: [Grants]
+      operationId: simulatePolicy
+      summary: Real-time policy decision simulator across L0/L1/L2/L3 with Deny-Overrides breakdown
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PolicySimulateRequest"
+      responses:
+        "200":
+          description: Policy simulation verdict
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PolicySimulateResponse"
+        "401":
+          $ref: "#/components/responses/Error"
+
+  /v1/policy/presets:
+    get:
+      tags: [Grants]
+      operationId: listPolicyPresets
+      summary: List the 4 built-in one-click permission presets and 7 atomic capabilities
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Built-in presets and capabilities
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  presets:
+                    type: array
+                    items:
+                      type: object
+                  capabilities:
+                    type: array
+                    items:
+                      type: string
+
+  /console:
+    get:
+      tags: [Health]
+      operationId: getEmbeddedConsole
+      summary: Embedded single-binary open-source web console (static HTML/CSS/JS; consumes /v1/* APIs)
+      security: []
+      responses:
+        "200":
+          description: Embedded HTML5 console page
+          content:
+            text/html:
+              schema:
+                type: string
+
 webhooks:
   harnessEvent:
     post:
@@ -1589,6 +1902,10 @@ components:
       properties:
         sandboxId:
           type: string
+        externalId:
+          type: string
+        nodeId:
+          type: string
         owner:
           $ref: "#/components/schemas/Owner"
         mode:
@@ -1670,6 +1987,8 @@ components:
       properties:
         nodeId:
           type: string
+        externalId:
+          type: string
         deviceNetId:
           type: string
         publicKey:
@@ -1686,11 +2005,17 @@ components:
           type: array
           items:
             type: string
+        labels:
+          type: object
+          additionalProperties:
+            type: string
         endpoints:
           type: array
           items:
             type: string
         allowRemoteAccess:
+          type: boolean
+        banned:
           type: boolean
         presence:
           $ref: "#/components/schemas/Presence"
@@ -1958,6 +2283,8 @@ components:
       properties:
         terminal_id:
           type: string
+        external_id:
+          type: string
         device_net_id:
           type: string
         public_key:
@@ -1977,6 +2304,10 @@ components:
         capabilities:
           type: array
           items:
+            type: string
+        labels:
+          type: object
+          additionalProperties:
             type: string
         endpoints:
           type: array
@@ -2086,6 +2417,8 @@ components:
       properties:
         terminal_id:
           type: string
+        external_id:
+          type: string
         device_net_id:
           type: string
         kind:
@@ -2094,11 +2427,21 @@ components:
           type: string
         hostname:
           type: string
+        capabilities:
+          type: array
+          items:
+            type: string
+        labels:
+          type: object
+          additionalProperties:
+            type: string
         online:
           type: boolean
         presence:
           $ref: "#/components/schemas/Presence"
         allow_remote_access:
+          type: boolean
+        banned:
           type: boolean
         endpoints:
           type: array
@@ -2230,4 +2573,188 @@ components:
       required: [boot_id]
       properties:
         boot_id:
+          type: string
+
+    BatchNodeStatusRequest:
+      type: object
+      properties:
+        nodeIds:
+          type: array
+          items:
+            type: string
+        externalIds:
+          type: array
+          items:
+            type: string
+        tenantId:
+          type: string
+
+    BatchNodeStatusResponse:
+      type: object
+      required: [nodes]
+      properties:
+        nodes:
+          type: array
+          items:
+            $ref: "#/components/schemas/NodeView"
+        notFoundNodeIds:
+          type: array
+          items:
+            type: string
+        notFoundExternalIds:
+          type: array
+          items:
+            type: string
+
+    TopologyEdge:
+      type: object
+      required: [fromNodeId, toNodeId, kind, lastAt, count]
+      properties:
+        fromNodeId:
+          type: string
+        toNodeId:
+          type: string
+        kind:
+          type: string
+        lastAt:
+          type: string
+          format: date-time
+        count:
+          type: integer
+          format: int64
+
+    TopologyResponse:
+      type: object
+      required: [nodes, edges, generatedAt]
+      properties:
+        nodes:
+          type: array
+          items:
+            $ref: "#/components/schemas/NodeView"
+        edges:
+          type: array
+          items:
+            $ref: "#/components/schemas/TopologyEdge"
+        connectedNodes:
+          type: array
+          items:
+            type: string
+        generatedAt:
+          type: string
+          format: date-time
+
+    PrincipalRevokeRequest:
+      type: object
+      properties:
+        tenantId:
+          type: string
+        jti:
+          type: string
+        jtiTtlSeconds:
+          type: integer
+        reason:
+          type: string
+
+    PrincipalRevokeResponse:
+      type: object
+      required: [ok, tenantId, userId, revokedBefore, disconnectedSignals, closedProxies]
+      properties:
+        ok:
+          type: boolean
+        tenantId:
+          type: string
+        userId:
+          type: string
+        revokedBefore:
+          type: string
+          format: date-time
+        disconnectedSignals:
+          type: integer
+        closedProxies:
+          type: integer
+
+    PolicySimulatePrincipal:
+      type: object
+      properties:
+        tenantId:
+          type: string
+        userId:
+          type: string
+        roles:
+          type: array
+          items:
+            type: string
+        groups:
+          type: array
+          items:
+            type: string
+        tokenId:
+          type: string
+        issuedAt:
+          type: string
+          format: date-time
+        embeddedGrants:
+          type: array
+          items:
+            type: object
+
+    PolicySimulateRequest:
+      type: object
+      properties:
+        principal:
+          $ref: "#/components/schemas/PolicySimulatePrincipal"
+        nodeId:
+          type: string
+        ownerUserId:
+          type: string
+        externalId:
+          type: string
+        labels:
+          type: object
+          additionalProperties:
+            type: string
+        capability:
+          type: string
+        protocol:
+          type: string
+        sessionId:
+          type: string
+
+    PolicySimulateResponse:
+      type: object
+      required: [allowed, outcome, decisionId, allowTerminal, source, reason]
+      properties:
+        allowed:
+          type: boolean
+        outcome:
+          type: string
+        decisionId:
+          type: string
+        preset:
+          type: string
+        role:
+          type: string
+        capabilities:
+          type: array
+          items:
+            type: string
+        protocols:
+          type: array
+          items:
+            type: string
+        allowedRoots:
+          type: array
+          items:
+            type: string
+        allowedSessions:
+          type: array
+          items:
+            type: string
+        allowTerminal:
+          type: boolean
+        matchedRule:
+          type: string
+        source:
+          type: string
+        reason:
           type: string

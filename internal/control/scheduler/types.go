@@ -38,6 +38,8 @@ const (
 // Intent is the desired state (PostgreSQL, via persist).
 type Intent struct {
 	SandboxID     ids.SandboxID
+	ExternalID    ids.ExternalID
+	NodeID        ids.NodeID
 	Owner         ids.Owner
 	Mode          supervisorv1.Mode
 	Desired       Desired
@@ -46,6 +48,7 @@ type Intent struct {
 	Network       supervisorv1.NetworkMode
 	Idle          supervisorv1.IdlePolicy
 	PluginContext json.RawMessage
+	Labels        map[string]string
 	Mounts        []supervisorv1.Mount
 	Generation    int64
 	UpdatedAt     time.Time

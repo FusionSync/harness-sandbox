@@ -149,6 +149,85 @@ func (c *HTTPClient) GetNode(ctx context.Context, nodeID string) (NodeView, erro
 	return out, nil
 }
 
+// GetNodeByExternalID calls GET /v1/nodes/by-external/{externalId}.
+func (c *HTTPClient) GetNodeByExternalID(ctx context.Context, externalID string) (NodeView, error) {
+	var out NodeView
+	path := fmt.Sprintf("/v1/nodes/by-external/%s", url.PathEscape(externalID))
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return NodeView{}, err
+	}
+	return out, nil
+}
+
+// BatchNodeStatus calls POST /v1/nodes/batch-status.
+func (c *HTTPClient) BatchNodeStatus(ctx context.Context, req BatchNodeStatusRequest) (BatchNodeStatusResponse, error) {
+	var out BatchNodeStatusResponse
+	if err := c.doJSON(ctx, http.MethodPost, RouteNodesBatchStatus, req, &out); err != nil {
+		return BatchNodeStatusResponse{}, err
+	}
+	return out, nil
+}
+
+// DeleteNode calls DELETE /v1/nodes/{nodeId}.
+func (c *HTTPClient) DeleteNode(ctx context.Context, nodeID string) error {
+	path := fmt.Sprintf("/v1/nodes/%s", url.PathEscape(nodeID))
+	return c.doJSON(ctx, http.MethodDelete, path, nil, nil)
+}
+
+// DeleteNodeByExternalID calls DELETE /v1/nodes/by-external/{externalId}.
+func (c *HTTPClient) DeleteNodeByExternalID(ctx context.Context, externalID string) error {
+	path := fmt.Sprintf("/v1/nodes/by-external/%s", url.PathEscape(externalID))
+	return c.doJSON(ctx, http.MethodDelete, path, nil, nil)
+}
+
+// BanNode calls POST /v1/nodes/{nodeId}/ban.
+func (c *HTTPClient) BanNode(ctx context.Context, nodeID string) (NodeView, error) {
+	var out NodeView
+	path := fmt.Sprintf("/v1/nodes/%s/ban", url.PathEscape(nodeID))
+	if err := c.doJSON(ctx, http.MethodPost, path, nil, &out); err != nil {
+		return NodeView{}, err
+	}
+	return out, nil
+}
+
+// UnbanNode calls POST /v1/nodes/{nodeId}/unban.
+func (c *HTTPClient) UnbanNode(ctx context.Context, nodeID string) (NodeView, error) {
+	var out NodeView
+	path := fmt.Sprintf("/v1/nodes/%s/unban", url.PathEscape(nodeID))
+	if err := c.doJSON(ctx, http.MethodPost, path, nil, &out); err != nil {
+		return NodeView{}, err
+	}
+	return out, nil
+}
+
+// Topology calls GET /v1/topology.
+func (c *HTTPClient) Topology(ctx context.Context) (TopologyResponse, error) {
+	var out TopologyResponse
+	if err := c.doJSON(ctx, http.MethodGet, RouteTopology, nil, &out); err != nil {
+		return TopologyResponse{}, err
+	}
+	return out, nil
+}
+
+// RevokePrincipal calls POST /v1/principals/{userId}/revoke.
+func (c *HTTPClient) RevokePrincipal(ctx context.Context, userID string, req PrincipalRevokeRequest) (PrincipalRevokeResponse, error) {
+	var out PrincipalRevokeResponse
+	path := fmt.Sprintf("/v1/principals/%s/revoke", url.PathEscape(userID))
+	if err := c.doJSON(ctx, http.MethodPost, path, req, &out); err != nil {
+		return PrincipalRevokeResponse{}, err
+	}
+	return out, nil
+}
+
+// SimulatePolicy calls POST /v1/policy/simulate.
+func (c *HTTPClient) SimulatePolicy(ctx context.Context, req PolicySimulateRequest) (PolicySimulateResponse, error) {
+	var out PolicySimulateResponse
+	if err := c.doJSON(ctx, http.MethodPost, RoutePolicySimulate, req, &out); err != nil {
+		return PolicySimulateResponse{}, err
+	}
+	return out, nil
+}
+
 // ScalerMetrics calls GET /v1/scaler/metrics.
 func (c *HTTPClient) ScalerMetrics(ctx context.Context) (ScalerMetrics, error) {
 	var out ScalerMetrics

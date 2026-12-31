@@ -25,4 +25,13 @@ func TestValidateIDs(t *testing.T) {
 	if _, err := ParseNodeKey("bad/key"); err == nil {
 		t.Fatal("expected error for malformed node key")
 	}
+
+	if err := ValidateExternalID("asset:prod-gpu-01"); err != nil {
+		t.Fatalf("ValidateExternalID valid: %v", err)
+	}
+	for _, bad := range []ExternalID{"", "../escape", "a/b", ".hidden", "has space", ExternalID(strings.Repeat("x", MaxIDLength+1))} {
+		if err := ValidateExternalID(bad); err == nil {
+			t.Fatalf("expected error for externalId %q", bad)
+		}
+	}
 }

@@ -7,6 +7,7 @@ type Config struct {
 	ListenAddr     string
 	PublicBaseURL  string
 	Auth           AuthConfig
+	Policy         PolicyConfig
 	Persist        PersistConfig
 	Signal         SignalConfig
 	ICE            ICEConfig
@@ -14,6 +15,7 @@ type Config struct {
 	Autoscale      AutoscaleConfig
 	Webhooks       []WebhookTarget
 	CompatPrefixes []string      // e.g. ["/client"]; empty disables compat
+	ConsoleEnabled bool          // mount embedded /console web UI (default true)
 	WakeHoldTTL    time.Duration // default 30s
 	WakeRetryAfter time.Duration // default 1500ms
 }
@@ -27,7 +29,19 @@ type AuthConfig struct {
 	CacheTTL      time.Duration // introspect cache, default 60s
 	TenantClaim   string
 	UserClaim     string
+	DefaultTenant string // optional explicit fallback when upstream token omits tenant claim
 	APIKeysFile   string
+}
+
+// PolicyConfig configures the 4-tier progressive permission engine and optional L3 webhook.
+type PolicyConfig struct {
+	WebhookURL                 string
+	WebhookSecretFile          string
+	WebhookTimeout             time.Duration // default & max 1.5s
+	WebhookSWRWindow           time.Duration // default 60s (self-to-own-device grace only)
+	WebhookAllowPrivate        bool          // default false (SSRF protection ON)
+	WebhookAllowedCIDRs        []string
+	AllowImplicitServiceAccess bool // default false (Fail-Closed for ungranted admin/service)
 }
 
 // PersistConfig selects storage adapters.

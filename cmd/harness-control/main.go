@@ -37,6 +37,7 @@ import (
 	"github.com/harness-sandbox/harness-sandbox/internal/control/autoscale"
 	"github.com/harness-sandbox/harness-sandbox/internal/control/compat"
 	"github.com/harness-sandbox/harness-sandbox/internal/control/config"
+	"github.com/harness-sandbox/harness-sandbox/internal/control/console"
 	"github.com/harness-sandbox/harness-sandbox/internal/control/grant"
 	"github.com/harness-sandbox/harness-sandbox/internal/control/ice"
 	"github.com/harness-sandbox/harness-sandbox/internal/control/lease"
@@ -138,7 +139,36 @@ func run(logger *slog.Logger) error {
 	if err != nil {
 		return fmt.Errorf("init grant signer: %w", err)
 	}
-	grantSvc := grant.NewService(store.GrantRepositoryAdapter(), grantSigner, clk)
+	var grantOpts []grant.ServiceOption
+	if cfg.Policy.AllowImplicitServiceAccess {
+		grantOpts = append(grantOpts, grant.WithAllowImplicitServiceAccess(true))
+	}
+	if cfg.Policy.WebhookURL != "" {
+		var policySec secret.Secret
+		if cfg.Policy.WebhookSecretFile != "" {
+			raw, rerr := os.ReadFile(cfg.Policy.WebhookSecretFile)
+			if rerr != nil {
+				return fmt.Errorf("read policy webhook secret: %w", rerr)
+			}
+			policySec = rev.FromBytes([]byte(strings.TrimSpace(string(raw))))
+		}
+		whAuthz, werr := grant.NewPolicyWebhookAuthorizer(grant.PolicyWebhookConfig{
+			URL:                  cfg.Policy.WebhookURL,
+			Secret:               policySec,
+			Revealer:             rev,
+			Timeout:              cfg.Policy.WebhookTimeout,
+			SWRWindow:            cfg.Policy.WebhookSWRWindow,
+			AllowPrivateNetworks: cfg.Policy.WebhookAllowPrivate,
+			AllowedCIDRs:         cfg.Policy.WebhookAllowedCIDRs,
+			Clock:                clk,
+		})
+		if werr != nil {
+			return fmt.Errorf("init policy webhook authorizer: %w", werr)
+		}
+		grantOpts = append(grantOpts, grant.WithPolicyWebhook(whAuthz))
+		logger.Info("enabled L3 real-time policy webhook authorizer", "url", cfg.Policy.WebhookURL)
+	}
+	grantSvc := grant.NewService(store.GrantRepositoryAdapter(), grantSigner, clk, grantOpts...)
 
 	iceIssuer := buildICEIssuer(cfg.ICE, clk, rev)
 
@@ -148,6 +178,7 @@ func run(logger *slog.Logger) error {
 		leaseLocker,
 		mesh.WithClock(clk),
 		mesh.WithSharedNodeLister(grantSvc),
+		mesh.WithPrincipalSharedNodeLister(&grantMeshBridge{grants: grantSvc}),
 		mesh.WithStateHook(func(ctx context.Context, node mesh.Node, prev mesh.Presence) {
 			emitMeshWebhook(ctx, webhookDisp, node, prev)
 		}),
@@ -158,11 +189,26 @@ func run(logger *slog.Logger) error {
 	if err != nil {
 		return fmt.Errorf("init signal hub: %w", err)
 	}
+	if wsHub, ok := hub.(*ctlsignal.EmbeddedWSHub); ok {
+		meshReg.SetDeleteHook(func(ctx context.Context, node mesh.Node) {
+			wsHub.Disconnect(node.Key, 1008)
+			_, _ = grantSvc.RevokeByResource(ctx, node.Key)
+		})
+		meshReg.SetBanHook(func(_ context.Context, node mesh.Node) {
+			if node.Banned {
+				wsHub.Disconnect(node.Key, 1008)
+			}
+		})
+	} else {
+		meshReg.SetDeleteHook(func(ctx context.Context, node mesh.Node) {
+			_, _ = grantSvc.RevokeByResource(ctx, node.Key)
+		})
+	}
 	sigRouter := ctlsignal.NewRouter(
 		meshReg,
 		hub,
 		ctlsignal.WithClock(clk),
-		ctlsignal.WithAccessChecker(&grantSignalBridge{grants: grantSvc}),
+		ctlsignal.WithAccessChecker(&grantSignalBridge{grants: grantSvc, mesh: meshReg}),
 	)
 
 	// 7. Scheduler + Supervisor pool.
@@ -218,6 +264,16 @@ func run(logger *slog.Logger) error {
 	scaleSrc := &schedulerScaleSource{sched: sched, clk: clk}
 
 	// 10. API server + compat mounter.
+	apiOpts := []api.Option{
+		api.WithWakeHelper(wakeCoord),
+		api.WithSupervisorPool(supPool),
+		api.WithSupervisorBearer(supBearer, rev),
+		api.WithPairing(pairingSvc),
+		api.WithPublicBaseURL(cfg.PublicBaseURL),
+	}
+	if cfg.ConsoleEnabled {
+		apiOpts = append(apiOpts, api.WithConsole(console.Handler()))
+	}
 	apiSrv := api.NewServer(api.Deps{
 		Auth:      authProvider,
 		Mesh:      meshReg,
@@ -234,15 +290,15 @@ func run(logger *slog.Logger) error {
 			ScaleDownStabilization: cfg.Autoscale.ScaleDownStabilization,
 		},
 		Metrics: reg,
-	},
-		api.WithWakeHelper(wakeCoord),
-		api.WithSupervisorPool(supPool),
-		api.WithSupervisorBearer(supBearer, rev),
-		api.WithPairing(pairingSvc),
-		api.WithPublicBaseURL(cfg.PublicBaseURL),
-	)
+	}, apiOpts...)
 	sched.SetOnRevoke(func(id ids.SandboxID) {
 		apiSrv.CloseProxyConnections(id)
+	})
+	sched.SetOnRevokeNode(func(ctx context.Context, nodeKey ids.NodeKey) {
+		if wsHub, ok := hub.(*ctlsignal.EmbeddedWSHub); ok {
+			wsHub.Disconnect(nodeKey, 1008)
+		}
+		_, _ = grantSvc.RevokeByResource(ctx, nodeKey)
 	})
 
 	topMux := http.NewServeMux()
@@ -289,21 +345,23 @@ func buildAuthProvider(cfg config.AuthConfig, clk clock.Clock, rev secret.Reveal
 		return bp, bp, nil
 	case auth.KindJWTJWKS, auth.KindOIDC:
 		return auth.NewJWKSProvider(auth.JWKSConfig{
-			Kind:        auth.Kind(cfg.Kind),
-			JWKSURL:     cfg.JWKSURL,
-			OIDCIssuer:  cfg.OIDCIssuer,
-			TenantClaim: cfg.TenantClaim,
-			UserClaim:   cfg.UserClaim,
-			CacheTTL:    cfg.CacheTTL,
-			Clock:       clk,
+			Kind:          auth.Kind(cfg.Kind),
+			JWKSURL:       cfg.JWKSURL,
+			OIDCIssuer:    cfg.OIDCIssuer,
+			TenantClaim:   cfg.TenantClaim,
+			UserClaim:     cfg.UserClaim,
+			DefaultTenant: cfg.DefaultTenant,
+			CacheTTL:      cfg.CacheTTL,
+			Clock:         clk,
 		}), nil, nil
 	case auth.KindIntrospect:
 		return auth.NewIntrospectProvider(auth.IntrospectConfig{
-			Endpoint:    cfg.IntrospectURL,
-			CacheTTL:    cfg.CacheTTL,
-			TenantClaim: cfg.TenantClaim,
-			UserClaim:   cfg.UserClaim,
-			Clock:       clk,
+			Endpoint:      cfg.IntrospectURL,
+			CacheTTL:      cfg.CacheTTL,
+			TenantClaim:   cfg.TenantClaim,
+			UserClaim:     cfg.UserClaim,
+			DefaultTenant: cfg.DefaultTenant,
+			Clock:         clk,
 		}), nil, nil
 	default:
 		return nil, nil, fmt.Errorf("unsupported auth kind %q", cfg.Kind)
@@ -372,12 +430,47 @@ func buildWebhookDispatcher(targets []config.WebhookTarget, clk clock.Clock, rev
 	}), nil
 }
 
+type grantMeshBridge struct {
+	grants *grant.DefaultService
+}
+
+func (b *grantMeshBridge) SharedNodesForPrincipal(ctx context.Context, p auth.Principal, candidates []mesh.Node) ([]ids.NodeKey, error) {
+	descs := make([]grant.ResourceDesc, 0, len(candidates))
+	for _, n := range candidates {
+		descs = append(descs, grant.ResourceDesc{
+			NodeKey:      n.Key,
+			ExternalID:   n.ExternalID,
+			Kind:         string(n.Kind),
+			Labels:       n.Labels,
+			Capabilities: n.Capabilities,
+			Banned:       n.Banned,
+		})
+	}
+	return b.grants.SharedNodesForPrincipal(ctx, p, descs)
+}
+
 type grantSignalBridge struct {
 	grants *grant.DefaultService
+	mesh   mesh.Registry
 }
 
 func (b *grantSignalBridge) CanSignal(ctx context.Context, caller ids.Owner, target ids.NodeKey) (bool, error) {
 	dec, err := b.grants.CheckAccess(ctx, caller, target)
+	if err != nil {
+		return false, err
+	}
+	return dec.Allowed, nil
+}
+
+func (b *grantSignalBridge) CanSignalPrincipal(ctx context.Context, p auth.Principal, target mesh.Node) (bool, error) {
+	dec, err := b.grants.CheckAccessPrincipal(ctx, p, grant.ResourceDesc{
+		NodeKey:      target.Key,
+		ExternalID:   target.ExternalID,
+		Kind:         string(target.Kind),
+		Labels:       target.Labels,
+		Capabilities: target.Capabilities,
+		Banned:       target.Banned,
+	})
 	if err != nil {
 		return false, err
 	}
@@ -395,6 +488,20 @@ func (b *grantSignalBridge) ResolveSharedTarget(ctx context.Context, caller ids.
 		}
 	}
 	return ids.NodeKey{}, false, nil
+}
+
+func (b *grantSignalBridge) ResolveSharedTargetPrincipal(ctx context.Context, p auth.Principal, targetNodeID ids.NodeID) (ids.NodeKey, bool, error) {
+	if b.mesh != nil {
+		nodes, err := b.mesh.List(ctx, p, mesh.ListFilter{IncludeShared: true})
+		if err == nil {
+			for _, n := range nodes {
+				if n.Key.NodeID == targetNodeID {
+					return n.Key, true, nil
+				}
+			}
+		}
+	}
+	return b.ResolveSharedTarget(ctx, p.Owner(), targetNodeID)
 }
 
 type schedulerScaleSource struct {

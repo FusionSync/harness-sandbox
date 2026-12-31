@@ -33,13 +33,36 @@ const (
 	RoleAdmin   = "admin"
 )
 
+// EmbeddedGrant is a zero-callback L1 permission grant carried inside a signed JWT (`peer_grants`).
+type EmbeddedGrant struct {
+	NodeID          string            `json:"nodeId,omitempty"`
+	ExternalID      string            `json:"externalId,omitempty"`
+	Labels          map[string]string `json:"labels,omitempty"`
+	Preset          string            `json:"preset,omitempty"`
+	Role            string            `json:"role,omitempty"`
+	Capabilities    []string          `json:"capabilities,omitempty"`
+	Protocols       []string          `json:"protocols,omitempty"`
+	AllowedRoots    []string          `json:"allowedRoots,omitempty"`
+	AllowedSessions []string          `json:"allowedSessions,omitempty"`
+	AllowTerminal   *bool             `json:"allowTerminal,omitempty"`
+	Effect          string            `json:"effect,omitempty"` // allow (default) | deny
+	ExpiresAt       time.Time         `json:"expiresAt,omitempty"`
+}
+
 // Principal is the normalized caller identity.
 type Principal struct {
-	TenantID  ids.TenantID
-	UserID    ids.UserID
-	Subject   string
-	Roles     []string
-	ExpiresAt time.Time
+	TenantID       ids.TenantID
+	UserID         ids.UserID
+	Subject        string
+	Roles          []string
+	Groups         []string
+	DisplayMeta    map[string]any
+	Attrs          map[string]any
+	AuthSource     string
+	TokenID        string
+	IssuedAt       time.Time
+	ExpiresAt      time.Time
+	EmbeddedGrants []EmbeddedGrant
 }
 
 // Provider authenticates an HTTP request.

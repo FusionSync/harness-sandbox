@@ -139,11 +139,14 @@ func (b *BuiltinProvider) LoadAPIKeysFile(path string) error {
 	}
 	if strings.HasPrefix(trimmed, "[") {
 		var entries []struct {
-			Key      string   `json:"key"`
-			TenantID string   `json:"tenantId"`
-			UserID   string   `json:"userId"`
-			Subject  string   `json:"subject"`
-			Roles    []string `json:"roles"`
+			Key         string         `json:"key"`
+			TenantID    string         `json:"tenantId"`
+			UserID      string         `json:"userId"`
+			Subject     string         `json:"subject"`
+			Roles       []string       `json:"roles"`
+			Groups      []string       `json:"groups"`
+			DisplayMeta map[string]any `json:"displayMeta"`
+			Attrs       map[string]any `json:"attrs"`
 		}
 		if err := json.Unmarshal(raw, &entries); err != nil {
 			return fmt.Errorf("auth: parse api keys json: %w", err)
@@ -157,10 +160,14 @@ func (b *BuiltinProvider) LoadAPIKeysFile(path string) error {
 				subj = e.UserID
 			}
 			b.AddAPIKey(b.revealer.FromBytes([]byte(e.Key)), Principal{
-				TenantID: ids.TenantID(e.TenantID),
-				UserID:   ids.UserID(e.UserID),
-				Subject:  subj,
-				Roles:    e.Roles,
+				TenantID:    ids.TenantID(e.TenantID),
+				UserID:      ids.UserID(e.UserID),
+				Subject:     subj,
+				Roles:       e.Roles,
+				Groups:      e.Groups,
+				DisplayMeta: e.DisplayMeta,
+				Attrs:       e.Attrs,
+				AuthSource:  "builtin-apikey",
 			})
 		}
 		return nil
@@ -185,10 +192,11 @@ func (b *BuiltinProvider) LoadAPIKeysFile(path string) error {
 			roles = strings.Split(meta[2], ",")
 		}
 		b.AddAPIKey(b.revealer.FromBytes([]byte(strings.TrimSpace(parts[0]))), Principal{
-			TenantID: ids.TenantID(strings.TrimSpace(meta[0])),
-			UserID:   ids.UserID(strings.TrimSpace(meta[1])),
-			Subject:  strings.TrimSpace(meta[1]),
-			Roles:    roles,
+			TenantID:   ids.TenantID(strings.TrimSpace(meta[0])),
+			UserID:     ids.UserID(strings.TrimSpace(meta[1])),
+			Subject:    strings.TrimSpace(meta[1]),
+			Roles:      roles,
+			AuthSource: "builtin-apikey",
 		})
 	}
 	return nil
@@ -201,12 +209,17 @@ type jwtHeader struct {
 }
 
 type builtinClaims struct {
-	TenantID string   `json:"tenant_id"`
-	UserID   string   `json:"user_id"`
-	Sub      string   `json:"sub"`
-	Roles    []string `json:"roles,omitempty"`
-	Iat      int64    `json:"iat"`
-	Exp      int64    `json:"exp"`
+	TenantID       string          `json:"tenant_id"`
+	UserID         string          `json:"user_id"`
+	Sub            string          `json:"sub"`
+	JTI            string          `json:"jti,omitempty"`
+	Roles          []string        `json:"roles,omitempty"`
+	Groups         []string        `json:"groups,omitempty"`
+	DisplayMeta    map[string]any  `json:"display_meta,omitempty"`
+	Attrs          map[string]any  `json:"attrs,omitempty"`
+	EmbeddedGrants []EmbeddedGrant `json:"peer_grants,omitempty"`
+	Iat            int64           `json:"iat"`
+	Exp            int64           `json:"exp"`
 }
 
 // Issue mints a signed Ed25519 JWT for the given Principal.
@@ -226,12 +239,17 @@ func (b *BuiltinProvider) Issue(_ context.Context, p Principal, ttl time.Duratio
 		subj = string(p.UserID)
 	}
 	claimsBytes, err := json.Marshal(builtinClaims{
-		TenantID: string(p.TenantID),
-		UserID:   string(p.UserID),
-		Sub:      subj,
-		Roles:    p.Roles,
-		Iat:      now.Unix(),
-		Exp:      exp.Unix(),
+		TenantID:       string(p.TenantID),
+		UserID:         string(p.UserID),
+		Sub:            subj,
+		JTI:            p.TokenID,
+		Roles:          p.Roles,
+		Groups:         p.Groups,
+		DisplayMeta:    p.DisplayMeta,
+		Attrs:          p.Attrs,
+		EmbeddedGrants: p.EmbeddedGrants,
+		Iat:            now.Unix(),
+		Exp:            exp.Unix(),
 	})
 	if err != nil {
 		return "", err
@@ -260,12 +278,17 @@ func (b *BuiltinProvider) IssueHMAC(_ context.Context, p Principal, ttl time.Dur
 		subj = string(p.UserID)
 	}
 	claimsBytes, err := json.Marshal(builtinClaims{
-		TenantID: string(p.TenantID),
-		UserID:   string(p.UserID),
-		Sub:      subj,
-		Roles:    p.Roles,
-		Iat:      now.Unix(),
-		Exp:      now.Add(ttl).Unix(),
+		TenantID:       string(p.TenantID),
+		UserID:         string(p.UserID),
+		Sub:            subj,
+		JTI:            p.TokenID,
+		Roles:          p.Roles,
+		Groups:         p.Groups,
+		DisplayMeta:    p.DisplayMeta,
+		Attrs:          p.Attrs,
+		EmbeddedGrants: p.EmbeddedGrants,
+		Iat:            now.Unix(),
+		Exp:            now.Add(ttl).Unix(),
 	})
 	if err != nil {
 		return "", err
@@ -292,6 +315,9 @@ func (b *BuiltinProvider) Authenticate(_ context.Context, r *http.Request) (Prin
 	for i := range b.apiKeys {
 		if b.apiKeys[i].Key.EqualBytes(rawTok) {
 			cp := b.apiKeys[i].Principal
+			if cp.AuthSource == "" {
+				cp.AuthSource = "builtin-apikey"
+			}
 			matched = &cp
 		}
 	}
@@ -359,16 +385,26 @@ func (b *BuiltinProvider) verifyJWT(token string) (Principal, error) {
 	if claims.TenantID == "" || claims.UserID == "" {
 		return Principal{}, ErrUnauthenticated
 	}
-	var expTime time.Time
+	var iatTime, expTime time.Time
+	if claims.Iat > 0 {
+		iatTime = time.Unix(claims.Iat, 0).UTC()
+	}
 	if claims.Exp > 0 {
 		expTime = time.Unix(claims.Exp, 0).UTC()
 	}
 	return Principal{
-		TenantID:  ids.TenantID(claims.TenantID),
-		UserID:    ids.UserID(claims.UserID),
-		Subject:   claims.Sub,
-		Roles:     claims.Roles,
-		ExpiresAt: expTime,
+		TenantID:       ids.TenantID(claims.TenantID),
+		UserID:         ids.UserID(claims.UserID),
+		Subject:        claims.Sub,
+		Roles:          claims.Roles,
+		Groups:         claims.Groups,
+		DisplayMeta:    claims.DisplayMeta,
+		Attrs:          claims.Attrs,
+		AuthSource:     "builtin-jwt",
+		TokenID:        claims.JTI,
+		IssuedAt:       iatTime,
+		ExpiresAt:      expTime,
+		EmbeddedGrants: claims.EmbeddedGrants,
 	}, nil
 }
 

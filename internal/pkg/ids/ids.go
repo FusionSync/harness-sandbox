@@ -11,6 +11,9 @@ type NodeID string
 // DeviceNetID is the device-network peer identity derived from the device key.
 type DeviceNetID string
 
+// ExternalID is the customer business ledger device identifier mapped to a MeshNode.
+type ExternalID string
+
 // TenantID identifies a tenant.
 type TenantID string
 

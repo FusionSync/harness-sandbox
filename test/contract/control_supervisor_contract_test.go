@@ -554,9 +554,13 @@ func TestControlSupervisorC3_3_MeshCompatWSTurnAndGrants(t *testing.T) {
 
 	// 3. Alice completes DeviceNet challenge + Ed25519 signature proof + register.
 	alicePub, alicePriv, _ := ed25519.GenerateKey(rand.Reader)
+	aliceDN, err := mesh.DeriveDeviceNetID(alicePub)
+	if err != nil {
+		t.Fatal(err)
+	}
 	ch, err := aliceMesh.Challenge(ctx, meshv1.ChallengeRequest{
 		TerminalID:  aliceTermID,
-		DeviceNetID: "dn-alice",
+		DeviceNetID: string(aliceDN),
 		PublicKey:   base64.StdEncoding.EncodeToString(alicePub),
 	})
 	if err != nil {
@@ -569,7 +573,7 @@ func TestControlSupervisorC3_3_MeshCompatWSTurnAndGrants(t *testing.T) {
 	sig := ed25519.Sign(alicePriv, nonceBytes)
 	regResp, err := aliceMesh.Register(ctx, meshv1.RegisterRequest{
 		TerminalID:  aliceTermID,
-		DeviceNetID: "dn-alice",
+		DeviceNetID: string(aliceDN),
 		PublicKey:   base64.StdEncoding.EncodeToString(alicePub),
 		Nonce:       ch.Nonce,
 		Signature:   base64.StdEncoding.EncodeToString(sig),
@@ -608,6 +612,10 @@ func TestControlSupervisorC3_3_MeshCompatWSTurnAndGrants(t *testing.T) {
 
 	// 5. Bob registers his desktop node.
 	bobPub, bobPriv, _ := ed25519.GenerateKey(rand.Reader)
+	bobDN, err := mesh.DeriveDeviceNetID(bobPub)
+	if err != nil {
+		t.Fatal(err)
+	}
 	bobCh, err := bobMesh.Challenge(ctx, meshv1.ChallengeRequest{TerminalID: "bob-desk"})
 	if err != nil {
 		t.Fatal(err)
@@ -615,7 +623,7 @@ func TestControlSupervisorC3_3_MeshCompatWSTurnAndGrants(t *testing.T) {
 	bobNonce, _ := base64.StdEncoding.DecodeString(bobCh.Nonce)
 	if _, err := bobMesh.Register(ctx, meshv1.RegisterRequest{
 		TerminalID:  "bob-desk",
-		DeviceNetID: "dn-bob",
+		DeviceNetID: string(bobDN),
 		PublicKey:   base64.StdEncoding.EncodeToString(bobPub),
 		Nonce:       bobCh.Nonce,
 		Signature:   base64.StdEncoding.EncodeToString(ed25519.Sign(bobPriv, bobNonce)),
@@ -732,6 +740,10 @@ func TestControlSupervisorC3_4_ClickToWakeSignalingUnder1500ms(t *testing.T) {
 	}
 
 	sbPub, sbPriv, _ := ed25519.GenerateKey(rand.Reader)
+	sbDN, err := mesh.DeriveDeviceNetID(sbPub)
+	if err != nil {
+		t.Fatal(err)
+	}
 	registerSandbox := func(bootID string) (net.Conn, *bufio.Reader) {
 		ch, err := compatMesh.Challenge(ctx, meshv1.ChallengeRequest{TerminalID: "sb-wake-1"})
 		if err != nil {
@@ -741,7 +753,7 @@ func TestControlSupervisorC3_4_ClickToWakeSignalingUnder1500ms(t *testing.T) {
 		nonce, _ := base64.StdEncoding.DecodeString(ch.Nonce)
 		reg, err := compatMesh.Register(ctx, meshv1.RegisterRequest{
 			TerminalID:  "sb-wake-1",
-			DeviceNetID: "dn-sb-wake-1",
+			DeviceNetID: string(sbDN),
 			PublicKey:   base64.StdEncoding.EncodeToString(sbPub),
 			Nonce:       ch.Nonce,
 			Signature:   base64.StdEncoding.EncodeToString(ed25519.Sign(sbPriv, nonce)),

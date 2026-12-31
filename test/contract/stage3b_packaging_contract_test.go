@@ -379,10 +379,22 @@ func TestOpenAPIControlV1Alignment(t *testing.T) {
 		"/v1/sandboxes/{id}/proxy/{path}",
 		"/v1/tunnel/{id}/{path}",
 		controlv1.RouteNodes,
+		controlv1.RouteNodesBatchStatus,
 		controlv1.RouteNode,
+		controlv1.RouteNodeByExternal,
+		controlv1.RouteNodeBan,
+		controlv1.RouteNodeUnban,
+		controlv1.RouteNodeByExternalBan,
+		controlv1.RouteNodeByExternalUnban,
+		controlv1.RouteTopology,
 		"/v1/grants",
 		"/v1/grants/{id}",
+		controlv1.RouteGrantsByRef,
 		"/v1/grants/ticket",
+		controlv1.RoutePrincipalRevoke,
+		controlv1.RoutePolicySimulate,
+		controlv1.RoutePolicyPresets,
+		controlv1.RouteConsole,
 		"/v1/supervisors",
 		"/v1/supervisors/register",
 		"/v1/supervisors/heartbeat",
@@ -456,6 +468,15 @@ func TestOpenAPIControlV1Alignment(t *testing.T) {
 		"MeshReportHeartbeatRequest":  reflect.TypeOf(meshv1.ReportHeartbeatRequest{}),
 		"MeshReportHeartbeatResponse": reflect.TypeOf(meshv1.ReportHeartbeatResponse{}),
 		"MeshReportCloseRequest":      reflect.TypeOf(meshv1.ReportCloseRequest{}),
+		"BatchNodeStatusRequest":      reflect.TypeOf(controlv1.BatchNodeStatusRequest{}),
+		"BatchNodeStatusResponse":     reflect.TypeOf(controlv1.BatchNodeStatusResponse{}),
+		"TopologyEdge":                reflect.TypeOf(controlv1.TopologyEdge{}),
+		"TopologyResponse":            reflect.TypeOf(controlv1.TopologyResponse{}),
+		"PrincipalRevokeRequest":      reflect.TypeOf(controlv1.PrincipalRevokeRequest{}),
+		"PrincipalRevokeResponse":     reflect.TypeOf(controlv1.PrincipalRevokeResponse{}),
+		"PolicySimulatePrincipal":     reflect.TypeOf(controlv1.PolicySimulatePrincipal{}),
+		"PolicySimulateRequest":       reflect.TypeOf(controlv1.PolicySimulateRequest{}),
+		"PolicySimulateResponse":      reflect.TypeOf(controlv1.PolicySimulateResponse{}),
 	}
 	verifyGoDTOFieldsInOpenAPI(t, "control-v1.yaml", spec, dtoTypes)
 }
@@ -631,7 +652,7 @@ func TestRepositorySanitizationClean(t *testing.T) {
 			return err
 		}
 		if d.IsDir() {
-			if d.Name() == ".git" {
+			if d.Name() == ".git" || d.Name() == "node_modules" {
 				return filepath.SkipDir
 			}
 			return nil

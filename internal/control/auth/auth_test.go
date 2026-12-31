@@ -184,3 +184,74 @@ func TestJWKSProviderEdDSA(t *testing.T) {
 		t.Fatalf("JWKS auth failed: p=%+v err=%v", p, err)
 	}
 }
+
+func TestJWKSClaimsPassthroughAndStrictTenantFallback(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jwksSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"keys": []map[string]string{{
+				"kty": "OKP", "kid": "k2", "crv": "Ed25519",
+				"x": base64.RawURLEncoding.EncodeToString(pub),
+			}},
+		})
+	}))
+	defer jwksSrv.Close()
+
+	signToken := func(claims map[string]any) string {
+		hdr, _ := json.Marshal(map[string]string{"alg": "EdDSA", "typ": "JWT", "kid": "k2"})
+		clm, _ := json.Marshal(claims)
+		input := base64.RawURLEncoding.EncodeToString(hdr) + "." + base64.RawURLEncoding.EncodeToString(clm)
+		sig := ed25519.Sign(priv, []byte(input))
+		return input + "." + base64.RawURLEncoding.EncodeToString(sig)
+	}
+
+	// 1. Groups, display_meta, jti, and L1 zero-callback peer_grants are parsed accurately.
+	richTok := signToken(map[string]any{
+		"tenant_id":    "acme",
+		"user_id":      "bob",
+		"jti":          "jti-abc-123",
+		"iat":          time.Now().Add(-time.Minute).Unix(),
+		"exp":          time.Now().Add(time.Hour).Unix(),
+		"groups":       []string{"team-eng", "oncall"},
+		"display_meta": map[string]any{"name": "Bob Chen", "dept": "platform"},
+		"peer_grants": []map[string]any{{
+			"externalId": "asset-gpu-01",
+			"preset":     "collaborator",
+			"protocols":  []string{"dsh.v2"},
+		}},
+	})
+	prov := NewJWKSProvider(JWKSConfig{JWKSURL: jwksSrv.URL})
+	req := httptest.NewRequest(http.MethodGet, "/v1/nodes", nil)
+	req.Header.Set("Authorization", "Bearer "+richTok)
+	p, err := prov.Authenticate(context.Background(), req)
+	if err != nil {
+		t.Fatalf("rich JWKS auth failed: %v", err)
+	}
+	if !p.HasGroup("team-eng") || !p.HasGroup("oncall") || p.TokenID != "jti-abc-123" || p.AuthSource != string(KindJWTJWKS) {
+		t.Fatalf("unexpected principal metadata: %+v", p)
+	}
+	if p.DisplayMeta["dept"] != "platform" || len(p.EmbeddedGrants) != 1 || p.EmbeddedGrants[0].ExternalID != "asset-gpu-01" {
+		t.Fatalf("unexpected display_meta or peer_grants: %+v", p)
+	}
+
+	// 2. Missing tenant claim must Fail-Closed when DefaultTenant is unset (no silent "default").
+	noTenantTok := signToken(map[string]any{
+		"user_id": "bob",
+		"exp":     time.Now().Add(time.Hour).Unix(),
+	})
+	reqNoTenant := httptest.NewRequest(http.MethodGet, "/v1/nodes", nil)
+	reqNoTenant.Header.Set("Authorization", "Bearer "+noTenantTok)
+	if _, err := prov.Authenticate(context.Background(), reqNoTenant); err == nil {
+		t.Fatal("expected missing tenant claim to fail closed when DefaultTenant is empty")
+	}
+
+	// 3. Explicit DefaultTenant allows controlled fallback.
+	provWithDefault := NewJWKSProvider(JWKSConfig{JWKSURL: jwksSrv.URL, DefaultTenant: "explicit-default"})
+	pDef, err := provWithDefault.Authenticate(context.Background(), reqNoTenant)
+	if err != nil || pDef.TenantID != "explicit-default" {
+		t.Fatalf("expected explicit DefaultTenant fallback, got p=%+v err=%v", pDef, err)
+	}
+}

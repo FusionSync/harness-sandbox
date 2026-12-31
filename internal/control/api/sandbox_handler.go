@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/harness-sandbox/harness-sandbox/internal/control/auth"
+	"github.com/harness-sandbox/harness-sandbox/internal/control/mesh"
 	"github.com/harness-sandbox/harness-sandbox/internal/control/scheduler"
 	"github.com/harness-sandbox/harness-sandbox/internal/pkg/ids"
 	"github.com/harness-sandbox/harness-sandbox/pkg/sdk/controlv1"
@@ -48,6 +49,8 @@ func (s *HTTPServer) handleUpsertIntent(w http.ResponseWriter, r *http.Request) 
 	}
 	saved, err := s.deps.Scheduler.Upsert(r.Context(), scheduler.Intent{
 		SandboxID:     ids.SandboxID(req.SandboxID),
+		ExternalID:    ids.ExternalID(req.ExternalID),
+		NodeID:        ids.NodeID(req.NodeID),
 		Owner:         owner,
 		Mode:          req.Mode,
 		Desired:       scheduler.Desired(req.Desired),
@@ -56,6 +59,7 @@ func (s *HTTPServer) handleUpsertIntent(w http.ResponseWriter, r *http.Request) 
 		Network:       req.Network,
 		Idle:          req.Idle,
 		PluginContext: req.PluginContext,
+		Labels:        req.Labels,
 	})
 	if err != nil {
 		mapDomainError(w, err)
@@ -63,7 +67,7 @@ func (s *HTTPServer) handleUpsertIntent(w http.ResponseWriter, r *http.Request) 
 	}
 
 	obs, _ := s.deps.Scheduler.Status(r.Context(), saved.SandboxID)
-	writeJSON(w, http.StatusOK, s.toSandboxView(saved, obs))
+	writeJSON(w, http.StatusOK, s.toSandboxView(r.Context(), saved, obs))
 }
 
 func (s *HTTPServer) handleListSandboxes(w http.ResponseWriter, r *http.Request) {
@@ -93,7 +97,7 @@ func (s *HTTPServer) handleListSandboxes(w http.ResponseWriter, r *http.Request)
 	views := make([]controlv1.SandboxView, 0, len(intents))
 	for _, in := range intents {
 		obs, _ := s.deps.Scheduler.Status(r.Context(), in.SandboxID)
-		views = append(views, s.toSandboxView(in, obs))
+		views = append(views, s.toSandboxView(r.Context(), in, obs))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"sandboxes": views, "nextCursor": nextCursor})
 }
@@ -222,23 +226,23 @@ func (s *HTTPServer) writeSandboxView(w http.ResponseWriter, r *http.Request, id
 	if ds, ok := s.deps.Scheduler.(*scheduler.DefaultScheduler); ok {
 		in, _ = ds.GetIntent(r.Context(), id)
 	}
-	writeJSON(w, http.StatusOK, s.toSandboxView(in, obs))
+	writeJSON(w, http.StatusOK, s.toSandboxView(r.Context(), in, obs))
 }
 
-func (s *HTTPServer) toSandboxView(in scheduler.Intent, obs scheduler.Observed) controlv1.SandboxView {
+func (s *HTTPServer) toSandboxView(ctx context.Context, in scheduler.Intent, obs scheduler.Observed) controlv1.SandboxView {
+	sbID := obs.SandboxID
+	if sbID == "" {
+		sbID = in.SandboxID
+	}
 	v := controlv1.SandboxView{
-		SandboxID:  string(obs.SandboxID),
+		SandboxID:  string(sbID),
 		Owner:      controlv1.Owner{TenantID: string(in.Owner.TenantID), UserID: string(in.Owner.UserID)},
 		Desired:    controlv1.DesiredState(in.Desired),
 		Observed:   obs.State,
 		Generation: in.Generation,
-		NodeID:     string(obs.SandboxID),
-		TunnelBase: s.tunnelBase(string(obs.SandboxID)),
+		NodeID:     s.resolveSandboxNodeID(ctx, in, sbID),
+		TunnelBase: s.tunnelBase(string(sbID)),
 		UpdatedAt:  obs.LastSeenAt,
-	}
-	if v.SandboxID == "" {
-		v.SandboxID = string(in.SandboxID)
-		v.NodeID = string(in.SandboxID)
 	}
 	if v.Observed == "" {
 		v.Observed = supervisorv1.SlotFree
@@ -249,6 +253,33 @@ func (s *HTTPServer) toSandboxView(in scheduler.Intent, obs scheduler.Observed) 
 		v.Slot = int(obs.Placement.Slot)
 	}
 	return v
+}
+
+// resolveSandboxNodeID resolves the associated MeshNode ID via explicit NodeID,
+// SandboxRef linkage, or ExternalID instead of hardcoding NodeID == SandboxID.
+func (s *HTTPServer) resolveSandboxNodeID(ctx context.Context, in scheduler.Intent, sbID ids.SandboxID) string {
+	if in.NodeID != "" {
+		return string(in.NodeID)
+	}
+	if s.deps.Mesh != nil {
+		if finder, ok := s.deps.Mesh.(interface {
+			FindBySandboxID(ctx context.Context, owner ids.Owner, sandboxID ids.SandboxID) (mesh.Node, bool, error)
+		}); ok {
+			if node, found, err := finder.FindBySandboxID(ctx, in.Owner, sbID); err == nil && found {
+				return string(node.Key.NodeID)
+			}
+		}
+		if in.ExternalID != "" {
+			if node, err := s.deps.Mesh.GetByExternalID(ctx, auth.Principal{
+				TenantID: in.Owner.TenantID,
+				UserID:   in.Owner.UserID,
+				Roles:    []string{auth.RoleService},
+			}, in.ExternalID); err == nil {
+				return string(node.Key.NodeID)
+			}
+		}
+	}
+	return ""
 }
 
 func (s *HTTPServer) tunnelBase(sandboxID string) string {

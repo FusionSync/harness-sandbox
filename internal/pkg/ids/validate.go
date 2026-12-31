@@ -47,6 +47,9 @@ func ValidateSandboxID(id SandboxID) error { return validateToken("sandboxId", s
 // ValidateNodeID checks that id is a valid node identifier.
 func ValidateNodeID(id NodeID) error { return validateToken("nodeId", string(id)) }
 
+// ValidateExternalID checks that id is a valid customer external device identifier.
+func ValidateExternalID(id ExternalID) error { return validateToken("externalId", string(id)) }
+
 // ValidateTenantID checks that id is a valid tenant identifier.
 func ValidateTenantID(id TenantID) error { return validateToken("tenantId", string(id)) }
 

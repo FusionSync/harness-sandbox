@@ -23,6 +23,10 @@ type StateChangeHook func(ctx context.Context, intent Intent, state supervisorv1
 // can immediately sever live HTTP/WS connections (<2s target).
 type RevokeHook func(sandboxID ids.SandboxID)
 
+// RevokeNodeHook is invoked during Revoke with the sandbox's associated MeshNode key
+// so associated grants and signaling channels are cleaned up cleanly.
+type RevokeNodeHook func(ctx context.Context, nodeKey ids.NodeKey)
+
 // Deps are the dependencies of DefaultScheduler.
 type Deps struct {
 	Repo          IntentRepository
@@ -33,6 +37,7 @@ type Deps struct {
 	LeaseTTL      time.Duration
 	OnStateChange StateChangeHook
 	OnRevoke      RevokeHook
+	OnRevokeNode  RevokeNodeHook
 }
 
 // DefaultScheduler implements Scheduler with single-writer leases, monotonic
@@ -46,6 +51,7 @@ type DefaultScheduler struct {
 	leaseTTL      time.Duration
 	onStateChange StateChangeHook
 	onRevoke      RevokeHook
+	onRevokeNode  RevokeNodeHook
 
 	mu       sync.Mutex
 	inFlight map[ids.SandboxID]*sync.Mutex
@@ -74,6 +80,7 @@ func NewScheduler(deps Deps) *DefaultScheduler {
 		leaseTTL:      ttl,
 		onStateChange: deps.OnStateChange,
 		onRevoke:      deps.OnRevoke,
+		onRevokeNode:  deps.OnRevokeNode,
 		inFlight:      make(map[ids.SandboxID]*sync.Mutex),
 	}
 }
@@ -82,6 +89,13 @@ func NewScheduler(deps Deps) *DefaultScheduler {
 func (s *DefaultScheduler) SetOnRevoke(fn RevokeHook) {
 	s.mu.Lock()
 	s.onRevoke = fn
+	s.mu.Unlock()
+}
+
+// SetOnRevokeNode installs or updates the node/grant cleanup hook invoked on Revoke.
+func (s *DefaultScheduler) SetOnRevokeNode(fn RevokeNodeHook) {
+	s.mu.Lock()
+	s.onRevokeNode = fn
 	s.mu.Unlock()
 }
 
@@ -182,7 +196,7 @@ func (s *DefaultScheduler) Ensure(ctx context.Context, id ids.SandboxID) (Placem
 
 	// Synchronize MeshNode presence: preserve waking if wake.Coordinator is waiting on mesh.Ready.
 	if s.mesh != nil {
-		nodeKey := ids.NodeKey{Owner: intent.Owner, NodeID: ids.NodeID(intent.SandboxID)}
+		nodeKey := s.resolveNodeKey(ctx, intent)
 		if cur, err := s.mesh.Get(ctx, nodeKey); err == nil {
 			if cur.Presence != mesh.PresenceWaking {
 				_ = s.mesh.SetPresence(ctx, nodeKey, mesh.PresenceOnline)
@@ -279,7 +293,16 @@ func (s *DefaultScheduler) Revoke(ctx context.Context, id ids.SandboxID) error {
 		}
 	}
 	s.releaseLease(ctx, id)
+	nodeKey := s.resolveNodeKey(ctx, intent)
 	s.syncMeshNode(ctx, intent, mesh.PresenceOffline)
+
+	s.mu.Lock()
+	revokeNodeHook := s.onRevokeNode
+	s.mu.Unlock()
+	if revokeNodeHook != nil {
+		revokeNodeHook(ctx, nodeKey)
+	}
+
 	s.emitState(ctx, intent, supervisorv1.SlotRevoking, nil)
 	return nil
 }
@@ -382,6 +405,22 @@ func (s *DefaultScheduler) sandboxMutex(id ids.SandboxID) *sync.Mutex {
 	return m
 }
 
+func (s *DefaultScheduler) resolveNodeKey(ctx context.Context, in Intent) ids.NodeKey {
+	if in.NodeID != "" {
+		return ids.NodeKey{Owner: in.Owner, NodeID: in.NodeID}
+	}
+	if s.mesh != nil {
+		if dr, ok := s.mesh.(interface {
+			FindBySandboxID(ctx context.Context, owner ids.Owner, sandboxID ids.SandboxID) (mesh.Node, bool, error)
+		}); ok {
+			if found, ok, err := dr.FindBySandboxID(ctx, in.Owner, in.SandboxID); err == nil && ok {
+				return found.Key
+			}
+		}
+	}
+	return ids.NodeKey{Owner: in.Owner, NodeID: ids.NodeID(in.SandboxID)}
+}
+
 func (s *DefaultScheduler) syncMeshNode(ctx context.Context, in Intent, presence mesh.Presence) {
 	if s.mesh == nil {
 		return
@@ -396,7 +435,7 @@ func (s *DefaultScheduler) syncMeshNode(ctx context.Context, in Intent, presence
 	if in.Mode == supervisorv1.ModeAutonomousAgent || in.Backend == BackendAgentSandbox {
 		kind = mesh.KindAgentSandbox
 	}
-	nodeKey := ids.NodeKey{Owner: in.Owner, NodeID: ids.NodeID(in.SandboxID)}
+	nodeKey := s.resolveNodeKey(ctx, in)
 	if presence == "" {
 		if existing, err := s.mesh.Get(ctx, nodeKey); err == nil {
 			presence = existing.Presence
@@ -406,10 +445,16 @@ func (s *DefaultScheduler) syncMeshNode(ctx context.Context, in Intent, presence
 			presence = mesh.PresenceOffline
 		}
 	}
+	extID := in.ExternalID
+	if extID == "" {
+		extID = ids.ExternalID(in.SandboxID)
+	}
 	_ = upserter.UpsertSandboxNode(ctx, mesh.Node{
 		Key:               nodeKey,
+		ExternalID:        extID,
 		Kind:              kind,
 		DisplayName:       string(in.SandboxID),
+		Labels:            in.Labels,
 		AllowRemoteAccess: true,
 		Presence:          presence,
 		SandboxRef: &mesh.SandboxRef{

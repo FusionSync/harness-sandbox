@@ -253,6 +253,39 @@ func (h *EmbeddedWSHub) Disconnect(node ids.NodeKey, statusCode uint16) {
 	}
 }
 
+// DisconnectOwner closes all active signaling WebSocket connections belonging to owner
+// (used by the sub-2s principal revocation kill switch).
+func (h *EmbeddedWSHub) DisconnectOwner(owner ids.Owner, statusCode uint16) int {
+	h.mu.Lock()
+	var victims []*wsSub
+	for k, nodeSubs := range h.subs {
+		if k.Owner == owner {
+			for _, s := range nodeSubs {
+				victims = append(victims, s)
+			}
+			delete(h.subs, k)
+		}
+	}
+	h.mu.Unlock()
+	for _, s := range victims {
+		s.close(statusCode)
+	}
+	return len(victims)
+}
+
+// ConnectedNodes returns all NodeKeys currently maintaining a live signaling WebSocket.
+func (h *EmbeddedWSHub) ConnectedNodes() []ids.NodeKey {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	out := make([]ids.NodeKey, 0, len(h.subs))
+	for k, subs := range h.subs {
+		if len(subs) > 0 {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
 // Handler returns the HTTP handler serving RFC 6455 WebSocket upgrades.
 func (h *EmbeddedWSHub) Handler() http.Handler {
 	return http.HandlerFunc(h.serveWS)

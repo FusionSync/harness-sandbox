@@ -25,14 +25,15 @@ import (
 
 // JWKSConfig configures JWKSProvider (for both jwt-jwks and oidc kinds).
 type JWKSConfig struct {
-	Kind        Kind
-	JWKSURL     string
-	OIDCIssuer  string
-	TenantClaim string
-	UserClaim   string
-	CacheTTL    time.Duration
-	HTTPClient  *http.Client
-	Clock       clock.Clock
+	Kind          Kind
+	JWKSURL       string
+	OIDCIssuer    string
+	TenantClaim   string
+	UserClaim     string
+	DefaultTenant string // optional explicit fallback; empty enforces strict multi-tenant claim requirement
+	CacheTTL      time.Duration
+	HTTPClient    *http.Client
+	Clock         clock.Clock
 }
 
 // JWKSProvider verifies upstream-issued JWTs (RS256, ES256, EdDSA) against a JWKS endpoint.
@@ -124,7 +125,10 @@ func (p *JWKSProvider) Authenticate(ctx context.Context, r *http.Request) (Princ
 	}
 
 	now := p.clk.Now().UTC()
-	var expTime time.Time
+	var iatTime, expTime time.Time
+	if iatVal, ok := claims["iat"].(float64); ok && iatVal > 0 {
+		iatTime = time.Unix(int64(iatVal), 0).UTC()
+	}
 	if expVal, ok := claims["exp"].(float64); ok && expVal > 0 {
 		expTime = time.Unix(int64(expVal), 0).UTC()
 		if !now.Before(expTime) {
@@ -136,18 +140,25 @@ func (p *JWKSProvider) Authenticate(ctx context.Context, r *http.Request) (Princ
 	user := claimString(claims, p.cfg.UserClaim, "user_id", "userId", "sub")
 	sub := claimString(claims, "sub", p.cfg.UserClaim)
 	if tenant == "" {
-		tenant = "default"
+		tenant = strings.TrimSpace(p.cfg.DefaultTenant)
 	}
-	if user == "" {
+	if tenant == "" || user == "" {
 		return Principal{}, ErrUnauthenticated
 	}
 
 	return Principal{
-		TenantID:  ids.TenantID(tenant),
-		UserID:    ids.UserID(user),
-		Subject:   sub,
-		Roles:     claimRoles(claims),
-		ExpiresAt: expTime,
+		TenantID:       ids.TenantID(tenant),
+		UserID:         ids.UserID(user),
+		Subject:        sub,
+		Roles:          claimRoles(claims),
+		Groups:         claimStringSlice(claims, "groups", "group_ids"),
+		DisplayMeta:    claimMap(claims, "display_meta", "displayMeta"),
+		Attrs:          claimMap(claims, "attrs", "attributes"),
+		AuthSource:     string(p.cfg.Kind),
+		TokenID:        claimString(claims, "jti"),
+		IssuedAt:       iatTime,
+		ExpiresAt:      expTime,
+		EmbeddedGrants: claimEmbeddedGrants(claims, "peer_grants", "peerGrants"),
 	}, nil
 }
 
@@ -364,4 +375,67 @@ func claimRoles(m map[string]any) []string {
 		return []string{RoleUser}
 	}
 	return out
+}
+
+func claimStringSlice(m map[string]any, keys ...string) []string {
+	for _, k := range keys {
+		raw, ok := m[k]
+		if !ok {
+			continue
+		}
+		arr, ok := raw.([]any)
+		if !ok {
+			continue
+		}
+		out := make([]string, 0, len(arr))
+		seen := make(map[string]struct{}, len(arr))
+		for _, item := range arr {
+			if s, ok := item.(string); ok {
+				s = strings.TrimSpace(s)
+				if s != "" {
+					if _, dup := seen[s]; !dup {
+						seen[s] = struct{}{}
+						out = append(out, s)
+					}
+				}
+			}
+		}
+		if len(out) > 0 {
+			return out
+		}
+	}
+	return nil
+}
+
+func claimMap(m map[string]any, keys ...string) map[string]any {
+	for _, k := range keys {
+		if raw, ok := m[k]; ok {
+			if sub, ok := raw.(map[string]any); ok && len(sub) > 0 {
+				cp := make(map[string]any, len(sub))
+				for sk, sv := range sub {
+					cp[sk] = sv
+				}
+				return cp
+			}
+		}
+	}
+	return nil
+}
+
+func claimEmbeddedGrants(m map[string]any, keys ...string) []EmbeddedGrant {
+	for _, k := range keys {
+		raw, ok := m[k]
+		if !ok {
+			continue
+		}
+		buf, err := json.Marshal(raw)
+		if err != nil {
+			continue
+		}
+		var out []EmbeddedGrant
+		if err := json.Unmarshal(buf, &out); err == nil && len(out) > 0 {
+			return out
+		}
+	}
+	return nil
 }

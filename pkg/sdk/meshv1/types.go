@@ -45,17 +45,19 @@ type ChallengeResponse struct {
 
 // RegisterRequest registers (or re-registers) a node with a signed nonce.
 type RegisterRequest struct {
-	TerminalID   string   `json:"terminal_id"`
-	DeviceNetID  string   `json:"device_net_id"`
-	PublicKey    string   `json:"public_key"`
-	Nonce        string   `json:"nonce"`
-	Signature    string   `json:"signature"`
-	BootID       string   `json:"boot_id"`
-	Kind         string   `json:"kind,omitempty"` // desktop | byo_server | cloud_sandbox | agent_sandbox
-	DisplayName  string   `json:"display_name,omitempty"`
-	Hostname     string   `json:"hostname,omitempty"`
-	Capabilities []string `json:"capabilities,omitempty"`
-	Endpoints    []string `json:"endpoints,omitempty"`
+	TerminalID   string            `json:"terminal_id"`
+	ExternalID   string            `json:"external_id,omitempty"`
+	DeviceNetID  string            `json:"device_net_id"`
+	PublicKey    string            `json:"public_key"`
+	Nonce        string            `json:"nonce"`
+	Signature    string            `json:"signature"`
+	BootID       string            `json:"boot_id"`
+	Kind         string            `json:"kind,omitempty"` // desktop | byo_server | cloud_sandbox | agent_sandbox
+	DisplayName  string            `json:"display_name,omitempty"`
+	Hostname     string            `json:"hostname,omitempty"`
+	Capabilities []string          `json:"capabilities,omitempty"`
+	Labels       map[string]string `json:"labels,omitempty"`
+	Endpoints    []string          `json:"endpoints,omitempty"`
 }
 
 // ControlPlane is the realtime signaling channel credential.
@@ -113,15 +115,19 @@ type ICEServersResponse struct {
 
 // Device is one entry of the device list.
 type Device struct {
-	TerminalID        string   `json:"terminal_id"`
-	DeviceNetID       string   `json:"device_net_id"`
-	Kind              string   `json:"kind"`
-	DisplayName       string   `json:"display_name,omitempty"`
-	Hostname          string   `json:"hostname,omitempty"`
-	Online            bool     `json:"online"`
-	Presence          string   `json:"presence"` // online | offline | suspended | waking
-	AllowRemoteAccess bool     `json:"allow_remote_access"`
-	Endpoints         []string `json:"endpoints,omitempty"`
+	TerminalID        string            `json:"terminal_id"`
+	ExternalID        string            `json:"external_id,omitempty"`
+	DeviceNetID       string            `json:"device_net_id"`
+	Kind              string            `json:"kind"`
+	DisplayName       string            `json:"display_name,omitempty"`
+	Hostname          string            `json:"hostname,omitempty"`
+	Capabilities      []string          `json:"capabilities,omitempty"`
+	Labels            map[string]string `json:"labels,omitempty"`
+	Online            bool              `json:"online"`
+	Presence          string            `json:"presence"` // online | offline | suspended | waking
+	AllowRemoteAccess bool              `json:"allow_remote_access"`
+	Banned            bool              `json:"banned,omitempty"`
+	Endpoints         []string          `json:"endpoints,omitempty"`
 }
 
 // DevicesResponse lists devices visible to the caller.

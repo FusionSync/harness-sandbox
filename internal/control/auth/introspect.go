@@ -15,12 +15,13 @@ import (
 
 // IntrospectConfig configures IntrospectProvider.
 type IntrospectConfig struct {
-	Endpoint    string // upstream /userinfo or token introspection URL
-	CacheTTL    time.Duration
-	TenantClaim string
-	UserClaim   string
-	HTTPClient  *http.Client
-	Clock       clock.Clock
+	Endpoint      string // upstream /userinfo or token introspection URL
+	CacheTTL      time.Duration
+	TenantClaim   string
+	UserClaim     string
+	DefaultTenant string // optional explicit fallback; empty enforces strict multi-tenant claim requirement
+	HTTPClient    *http.Client
+	Clock         clock.Clock
 }
 
 type cachedPrincipal struct {
@@ -110,19 +111,30 @@ func (p *IntrospectProvider) Authenticate(ctx context.Context, r *http.Request) 
 	user := claimString(payload, p.cfg.UserClaim, "user_id", "userId", "id", "sub")
 	sub := claimString(payload, "sub", p.cfg.UserClaim, "id")
 	if tenant == "" {
-		tenant = "default"
+		tenant = p.cfg.DefaultTenant
 	}
-	if user == "" {
+	if tenant == "" || user == "" {
 		return Principal{}, ErrUnauthenticated
 	}
 
+	var iatTime time.Time
+	if iatVal, ok := payload["iat"].(float64); ok && iatVal > 0 {
+		iatTime = time.Unix(int64(iatVal), 0).UTC()
+	}
 	exp := now.Add(p.cfg.CacheTTL)
 	principal := Principal{
-		TenantID:  ids.TenantID(tenant),
-		UserID:    ids.UserID(user),
-		Subject:   sub,
-		Roles:     claimRoles(payload),
-		ExpiresAt: exp,
+		TenantID:       ids.TenantID(tenant),
+		UserID:         ids.UserID(user),
+		Subject:        sub,
+		Roles:          claimRoles(payload),
+		Groups:         claimStringSlice(payload, "groups", "group_ids"),
+		DisplayMeta:    claimMap(payload, "display_meta", "displayMeta"),
+		Attrs:          claimMap(payload, "attrs", "attributes"),
+		AuthSource:     string(KindIntrospect),
+		TokenID:        claimString(payload, "jti"),
+		IssuedAt:       iatTime,
+		ExpiresAt:      exp,
+		EmbeddedGrants: claimEmbeddedGrants(payload, "peer_grants", "peerGrants"),
 	}
 
 	p.mu.Lock()

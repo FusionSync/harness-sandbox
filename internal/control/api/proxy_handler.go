@@ -26,6 +26,7 @@ var wsCloseFrame1008 = []byte{0x88, 0x02, 0x03, 0xF0}
 
 type trackedProxyConn struct {
 	id           uint64
+	owner        ids.Owner
 	isWS         bool
 	cancel       context.CancelFunc
 	clientConn   net.Conn
@@ -111,6 +112,30 @@ func (p *dataPlaneProxy) CloseAll(sandboxID string) int {
 	return len(m)
 }
 
+// CloseByOwner immediately closes all live HTTP streams and WebSockets opened by
+// owner across all sandboxes (used by the sub-2s principal revocation kill switch).
+func (p *dataPlaneProxy) CloseByOwner(owner ids.Owner) int {
+	var victims []*trackedProxyConn
+	p.mu.Lock()
+	for boxID, m := range p.byBox {
+		for id, tc := range m {
+			if tc.owner == owner {
+				victims = append(victims, tc)
+				delete(m, id)
+			}
+		}
+		if len(m) == 0 {
+			delete(p.byBox, boxID)
+		}
+	}
+	p.mu.Unlock()
+
+	for _, tc := range victims {
+		tc.close(true)
+	}
+	return len(victims)
+}
+
 // ServeProxy authorizes the caller, auto-wakes a suspended sandbox if needed,
 // locates the supervisor Pod holding the active lease, and transparently proxies
 // HTTP streaming or WebSocket Upgrade traffic.
@@ -137,10 +162,10 @@ func (p *dataPlaneProxy) ServeProxy(w http.ResponseWriter, r *http.Request, sand
 	}
 
 	if isWebSocketUpgrade(r) {
-		p.serveWS(w, r, string(sandboxID), targetBase, subPath)
+		p.serveWS(w, r, principal.Owner(), string(sandboxID), targetBase, subPath)
 		return
 	}
-	p.serveHTTPStream(w, r, string(sandboxID), targetBase, subPath)
+	p.serveHTTPStream(w, r, principal.Owner(), string(sandboxID), targetBase, subPath)
 }
 
 func (p *dataPlaneProxy) authorizeProxy(ctx context.Context, principal auth.Principal, sandboxID ids.SandboxID) error {
@@ -158,14 +183,34 @@ func (p *dataPlaneProxy) authorizeProxy(ctx context.Context, principal auth.Prin
 	if in.Desired == scheduler.DesiredRevoked {
 		return scheduler.ErrRevoked
 	}
-	if in.Owner == principal.Owner() {
-		return nil
+	nodeID := ids.NodeID(p.srv.resolveSandboxNodeID(ctx, in, sandboxID))
+	if nodeID == "" {
+		nodeID = ids.NodeID(sandboxID)
+	}
+	nodeKey := ids.NodeKey{Owner: in.Owner, NodeID: nodeID}
+	res := grant.ResourceDesc{
+		NodeKey:    nodeKey,
+		ExternalID: in.ExternalID,
+		Labels:     in.Labels,
+	}
+	if p.srv.deps.Mesh != nil {
+		if n, nerr := p.srv.deps.Mesh.Get(ctx, nodeKey); nerr == nil {
+			res.ExternalID = n.ExternalID
+			res.Kind = string(n.Kind)
+			res.Labels = n.Labels
+			res.Capabilities = n.Capabilities
+			res.Banned = n.Banned
+		}
 	}
 	if gs, ok := p.srv.deps.Grants.(*grant.DefaultService); ok {
-		dec, err := gs.CheckAccess(ctx, principal.Owner(), ids.NodeKey{Owner: in.Owner, NodeID: ids.NodeID(sandboxID)})
-		if err == nil && dec.Allowed {
+		dec, aerr := gs.CheckAccessPrincipal(ctx, principal, res)
+		if aerr == nil && dec.Allowed {
 			return nil
 		}
+		return auth.ErrForbidden
+	}
+	if in.Owner == principal.Owner() {
+		return nil
 	}
 	return auth.ErrForbidden
 }
@@ -182,7 +227,7 @@ func (p *dataPlaneProxy) resolveOrWakePlacement(ctx context.Context, sandboxID i
 	return p.srv.deps.Scheduler.Ensure(ctx, sandboxID)
 }
 
-func (p *dataPlaneProxy) serveWS(w http.ResponseWriter, r *http.Request, sandboxID string, targetBase *url.URL, subPath string) {
+func (p *dataPlaneProxy) serveWS(w http.ResponseWriter, r *http.Request, caller ids.Owner, sandboxID string, targetBase *url.URL, subPath string) {
 	hj, ok := w.(http.Hijacker)
 	if !ok {
 		writeError(w, http.StatusInternalServerError, "internal", "hijack unsupported")
@@ -203,6 +248,7 @@ func (p *dataPlaneProxy) serveWS(w http.ResponseWriter, r *http.Request, sandbox
 
 	tc := &trackedProxyConn{
 		id:           p.nextID.Add(1),
+		owner:        caller,
 		isWS:         true,
 		clientConn:   clientConn,
 		upstreamConn: upstreamConn,
@@ -247,10 +293,11 @@ func (p *dataPlaneProxy) serveWS(w http.ResponseWriter, r *http.Request, sandbox
 	wg.Wait()
 }
 
-func (p *dataPlaneProxy) serveHTTPStream(w http.ResponseWriter, r *http.Request, sandboxID string, targetBase *url.URL, subPath string) {
+func (p *dataPlaneProxy) serveHTTPStream(w http.ResponseWriter, r *http.Request, caller ids.Owner, sandboxID string, targetBase *url.URL, subPath string) {
 	reqCtx, cancel := context.WithCancel(r.Context())
 	tc := &trackedProxyConn{
 		id:     p.nextID.Add(1),
+		owner:  caller,
 		isWS:   false,
 		cancel: cancel,
 	}

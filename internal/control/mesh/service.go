@@ -4,9 +4,9 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -29,8 +29,21 @@ type SharedNodeLister interface {
 	SharedNodesFor(ctx context.Context, grantee ids.Owner) ([]ids.NodeKey, error)
 }
 
-// StateHook is invoked asynchronously/synchronously on node online/offline transitions.
+// PrincipalSharedNodeLister extends SharedNodeLister with full Principal
+// awareness (groups, roles, tenant, label selectors, and L1 JWT embedded grants)
+// without importing internal/control/grant (preserves R4 layering).
+type PrincipalSharedNodeLister interface {
+	SharedNodesForPrincipal(ctx context.Context, p auth.Principal, candidates []Node) ([]ids.NodeKey, error)
+}
+
+// StateHook is invoked on node online/offline transitions.
 type StateHook func(ctx context.Context, node Node, prevPresence Presence)
+
+// DeleteHook is invoked when a MeshNode is deleted (e.g. cascade WS kick + grant cleanup).
+type DeleteHook func(ctx context.Context, node Node)
+
+// BanHook is invoked when a MeshNode's banned flag changes (e.g. disconnect WS on ban).
+type BanHook func(ctx context.Context, node Node)
 
 // ServiceOption customizes DefaultRegistry.
 type ServiceOption func(*DefaultRegistry)
@@ -72,10 +85,31 @@ func WithSharedNodeLister(l SharedNodeLister) ServiceOption {
 	}
 }
 
+// WithPrincipalSharedNodeLister attaches a group/label/JWT-aware shared node resolver.
+func WithPrincipalSharedNodeLister(l PrincipalSharedNodeLister) ServiceOption {
+	return func(r *DefaultRegistry) {
+		r.principalSharedLister = l
+	}
+}
+
 // WithStateHook registers a callback for presence transitions (e.g. webhook emission).
 func WithStateHook(fn StateHook) ServiceOption {
 	return func(r *DefaultRegistry) {
 		r.onStateChange = fn
+	}
+}
+
+// WithDeleteHook registers a callback invoked on Delete for cascading cleanup.
+func WithDeleteHook(fn DeleteHook) ServiceOption {
+	return func(r *DefaultRegistry) {
+		r.onDelete = fn
+	}
+}
+
+// WithBanHook registers a callback invoked on SetBanned for immediate disconnect.
+func WithBanHook(fn BanHook) ServiceOption {
+	return func(r *DefaultRegistry) {
+		r.onBan = fn
 	}
 }
 
@@ -87,16 +121,19 @@ type pendingChallenge struct {
 // DefaultRegistry implements Registry for all four MeshNode kinds
 // (desktop | byo_server | cloud_sandbox | agent_sandbox).
 type DefaultRegistry struct {
-	repo              Repository
-	presence          PresenceStore
-	locker            lease.Locker
-	verifier          ProofVerifier
-	clk               clock.Clock
-	challengeTTL      time.Duration
-	heartbeatInterval time.Duration
-	presenceTTL       time.Duration
-	sharedLister      SharedNodeLister
-	onStateChange     StateHook
+	repo                  Repository
+	presence              PresenceStore
+	locker                lease.Locker
+	verifier              ProofVerifier
+	clk                   clock.Clock
+	challengeTTL          time.Duration
+	heartbeatInterval     time.Duration
+	presenceTTL           time.Duration
+	sharedLister          SharedNodeLister
+	principalSharedLister PrincipalSharedNodeLister
+	onStateChange         StateHook
+	onDelete              DeleteHook
+	onBan                 BanHook
 
 	mu         sync.Mutex
 	challenges map[ids.NodeKey][]pendingChallenge
@@ -123,6 +160,27 @@ func NewRegistry(repo Repository, presence PresenceStore, locker lease.Locker, o
 	return r
 }
 
+// SetDeleteHook sets or replaces the DeleteHook after construction.
+func (r *DefaultRegistry) SetDeleteHook(fn DeleteHook) {
+	r.mu.Lock()
+	r.onDelete = fn
+	r.mu.Unlock()
+}
+
+// SetBanHook sets or replaces the BanHook after construction.
+func (r *DefaultRegistry) SetBanHook(fn BanHook) {
+	r.mu.Lock()
+	r.onBan = fn
+	r.mu.Unlock()
+}
+
+// SetPrincipalSharedNodeLister sets or replaces the principal-aware shared node lister.
+func (r *DefaultRegistry) SetPrincipalSharedNodeLister(l PrincipalSharedNodeLister) {
+	r.mu.Lock()
+	r.principalSharedLister = l
+	r.mu.Unlock()
+}
+
 // ReadyEvents returns the channel emitting ReadyEvent after Ready calls.
 func (r *DefaultRegistry) ReadyEvents() <-chan ReadyEvent {
 	return r.readyCh
@@ -143,6 +201,11 @@ func (r *DefaultRegistry) Challenge(ctx context.Context, p auth.Principal, node 
 		return Challenge{}, ErrScopeViolation
 	}
 
+	// Reject banned nodes immediately at challenge time.
+	if existing, err := r.repo.Get(ctx, key); err == nil && existing.Banned {
+		return Challenge{}, ErrBanned
+	}
+
 	nonce := make([]byte, 32)
 	if _, err := rand.Read(nonce); err != nil {
 		return Challenge{}, fmt.Errorf("mesh: generate challenge nonce: %w", err)
@@ -160,10 +223,16 @@ func (r *DefaultRegistry) Challenge(ctx context.Context, p auth.Principal, node 
 	return Challenge{Nonce: cp, ExpiresAt: exp}, nil
 }
 
-// Register verifies the signed challenge nonce and registers or re-registers a MeshNode.
+// Register verifies the signed challenge nonce, enforces cryptographic
+// DeviceNetID == derive(PublicKey) binding, and registers or re-registers a MeshNode.
 func (r *DefaultRegistry) Register(ctx context.Context, p auth.Principal, in RegisterInput) (Node, error) {
 	if err := ids.ValidateNodeID(in.NodeID); err != nil {
 		return Node{}, err
+	}
+	if in.ExternalID != "" {
+		if err := ids.ValidateExternalID(in.ExternalID); err != nil {
+			return Node{}, err
+		}
 	}
 	key := ids.NodeKey{Owner: p.Owner(), NodeID: in.NodeID}
 	if err := ids.ValidateNodeKey(key); err != nil {
@@ -187,11 +256,32 @@ func (r *DefaultRegistry) Register(ctx context.Context, p auth.Principal, in Reg
 		return Node{}, ErrBadProof
 	}
 
+	// Enforce cryptographic anchor: DeviceNetID MUST equal derive(PublicKey).
+	derivedDNID, err := VerifyDeviceNetID(in.PublicKey, in.DeviceNetID)
+	if err != nil {
+		return Node{}, err
+	}
+
+	// Anti-hijacking: reject if another node already owns this DeviceNetID.
+	if holder, dnErr := r.repo.GetByDeviceNetID(ctx, derivedDNID); dnErr == nil && holder.Key != key {
+		return Node{}, fmt.Errorf("%w: device_net_id %s already bound to another node", ErrScopeViolation, derivedDNID)
+	}
+
 	now := r.clk.Now().UTC()
 	var prevPresence Presence
 	existing, err := r.repo.Get(ctx, key)
 	if err != nil && !errors.Is(err, ErrNotFound) {
 		return Node{}, err
+	}
+	if err == nil && existing.Banned {
+		return Node{}, ErrBanned
+	}
+
+	// Enforce tenant-scoped ExternalID uniqueness across different nodes.
+	if in.ExternalID != "" {
+		if other, extErr := r.repo.GetByExternalID(ctx, key.Owner.TenantID, in.ExternalID); extErr == nil && other.Key != key {
+			return Node{}, fmt.Errorf("%w: external_id %s already bound to node %s", ErrScopeViolation, in.ExternalID, other.Key.NodeID)
+		}
 	}
 
 	kind := in.Kind
@@ -208,14 +298,17 @@ func (r *DefaultRegistry) Register(ctx context.Context, p auth.Principal, in Reg
 
 	node := Node{
 		Key:               key,
-		DeviceNetID:       in.DeviceNetID,
+		ExternalID:        in.ExternalID,
+		DeviceNetID:       derivedDNID,
 		PublicKey:         append([]byte(nil), in.PublicKey...),
 		Kind:              kind,
 		DisplayName:       in.DisplayName,
 		Hostname:          in.Hostname,
-		Capabilities:      append([]string(nil), in.Capabilities...),
+		Capabilities:      normalizeCapabilities(in.Capabilities),
+		Labels:            cloneLabels(in.Labels),
 		Endpoints:         append([]string(nil), in.Endpoints...),
 		AllowRemoteAccess: true,
+		Banned:            false,
 		Presence:          PresenceOnline,
 		BootID:            in.BootID,
 		ConfigVersion:     1,
@@ -227,6 +320,10 @@ func (r *DefaultRegistry) Register(ctx context.Context, p auth.Principal, in Reg
 		prevPresence = existing.Presence
 		node.ConfigVersion = existing.ConfigVersion + 1
 		node.AllowRemoteAccess = existing.AllowRemoteAccess
+		node.Banned = existing.Banned
+		if node.ExternalID == "" {
+			node.ExternalID = existing.ExternalID
+		}
 		if node.DisplayName == "" {
 			node.DisplayName = existing.DisplayName
 		}
@@ -234,7 +331,10 @@ func (r *DefaultRegistry) Register(ctx context.Context, p auth.Principal, in Reg
 			node.Hostname = existing.Hostname
 		}
 		if len(node.Capabilities) == 0 {
-			node.Capabilities = existing.Capabilities
+			node.Capabilities = normalizeCapabilities(existing.Capabilities)
+		}
+		if len(node.Labels) == 0 && len(existing.Labels) > 0 {
+			node.Labels = cloneLabels(existing.Labels)
 		}
 		if existing.SandboxRef != nil {
 			cp := *existing.SandboxRef
@@ -255,79 +355,6 @@ func (r *DefaultRegistry) Register(ctx context.Context, p auth.Principal, in Reg
 	return node, nil
 }
 
-// ReportRegister handles legacy `/terminal/report/register` bootstrapping (assigns
-// or rebinds a terminal_id with boot_id without requiring DeviceNet key proof yet).
-func (r *DefaultRegistry) ReportRegister(ctx context.Context, p auth.Principal, bootID ids.BootID, hostname string) (Node, time.Duration, error) {
-	if bootID == "" {
-		return Node{}, 0, fmt.Errorf("mesh: boot_id is required")
-	}
-	owner := p.Owner()
-	if err := ids.ValidateOwner(owner); err != nil {
-		return Node{}, 0, ErrScopeViolation
-	}
-
-	// Reuse existing terminal with matching hostname for this owner if present, else generate one.
-	var nodeID ids.NodeID
-	existingList, err := r.repo.List(ctx, owner, ListFilter{})
-	if err == nil && hostname != "" {
-		for _, n := range existingList {
-			if n.Hostname == hostname && (n.Kind == KindDesktop || n.Kind == KindBYOServer) {
-				nodeID = n.Key.NodeID
-				break
-			}
-		}
-	}
-	if nodeID == "" {
-		raw := make([]byte, 8)
-		_, _ = rand.Read(raw)
-		nodeID = ids.NodeID("term_" + hex.EncodeToString(raw))
-	}
-
-	key := ids.NodeKey{Owner: owner, NodeID: nodeID}
-	unlock, err := r.lockNode(ctx, key)
-	if err != nil {
-		return Node{}, 0, err
-	}
-	defer func() { _ = unlock(ctx) }()
-
-	now := r.clk.Now().UTC()
-	var prevPresence Presence
-	node, err := r.repo.Get(ctx, key)
-	if err != nil {
-		if !errors.Is(err, ErrNotFound) {
-			return Node{}, 0, err
-		}
-		node = Node{
-			Key:               key,
-			Kind:              KindDesktop,
-			Hostname:          hostname,
-			DisplayName:       hostname,
-			AllowRemoteAccess: true,
-			ConfigVersion:     1,
-		}
-	} else {
-		prevPresence = node.Presence
-		node.ConfigVersion++
-		if hostname != "" {
-			node.Hostname = hostname
-		}
-	}
-	node.BootID = bootID
-	node.Presence = PresenceOnline
-	node.LastSeenAt = now
-	node.LeaseExpiresAt = now.Add(r.presenceTTL)
-
-	if err := r.repo.Put(ctx, node); err != nil {
-		return Node{}, 0, err
-	}
-	if r.presence != nil {
-		_ = r.presence.Touch(ctx, key, bootID, r.presenceTTL)
-		_ = r.presence.Set(ctx, key, PresenceOnline)
-	}
-	r.notifyState(ctx, node, prevPresence)
-	return node, r.heartbeatInterval, nil
-}
-
 // UpdateEndpoints updates observed network endpoints for a node, enforcing boot generation.
 func (r *DefaultRegistry) UpdateEndpoints(ctx context.Context, p auth.Principal, nodeID ids.NodeID, boot ids.BootID, endpoints []string) error {
 	key := ids.NodeKey{Owner: p.Owner(), NodeID: nodeID}
@@ -340,6 +367,9 @@ func (r *DefaultRegistry) UpdateEndpoints(ctx context.Context, p auth.Principal,
 	node, err := r.repo.Get(ctx, key)
 	if err != nil {
 		return err
+	}
+	if node.Banned {
+		return ErrBanned
 	}
 	if boot != "" && node.BootID != "" && node.BootID != boot {
 		return ErrStaleBoot
@@ -368,6 +398,9 @@ func (r *DefaultRegistry) Ready(ctx context.Context, p auth.Principal, nodeID id
 	node, err := r.repo.Get(ctx, key)
 	if err != nil {
 		return err
+	}
+	if node.Banned {
+		return ErrBanned
 	}
 	if boot != "" && node.BootID != "" && node.BootID != boot {
 		return ErrStaleBoot
@@ -409,6 +442,9 @@ func (r *DefaultRegistry) Heartbeat(ctx context.Context, p auth.Principal, nodeI
 	node, err := r.repo.Get(ctx, key)
 	if err != nil {
 		return 0, err
+	}
+	if node.Banned {
+		return 0, ErrBanned
 	}
 	if boot != "" && node.BootID != "" && node.BootID != boot {
 		return 0, ErrStaleBoot
@@ -462,22 +498,6 @@ func (r *DefaultRegistry) Close(ctx context.Context, p auth.Principal, nodeID id
 	return nil
 }
 
-// CloseByBoot closes any node owned by p matching bootID (for /terminal/report/close).
-func (r *DefaultRegistry) CloseByBoot(ctx context.Context, p auth.Principal, boot ids.BootID) error {
-	nodes, err := r.repo.List(ctx, p.Owner(), ListFilter{})
-	if err != nil {
-		return err
-	}
-	for _, n := range nodes {
-		if n.BootID == boot {
-			if err := r.Close(ctx, p, n.Key.NodeID, boot); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
 // Get retrieves a MeshNode by its primary key, reconciling expired presence on read.
 func (r *DefaultRegistry) Get(ctx context.Context, key ids.NodeKey) (Node, error) {
 	node, err := r.repo.Get(ctx, key)
@@ -487,42 +507,142 @@ func (r *DefaultRegistry) Get(ctx context.Context, key ids.NodeKey) (Node, error
 	return r.reconcileNodePresence(ctx, node), nil
 }
 
-// List returns nodes owned by p (and optionally shared via grants), keeping suspended
-// cloud_sandbox nodes visible with PresenceSuspended.
-func (r *DefaultRegistry) List(ctx context.Context, p auth.Principal, f ListFilter) ([]Node, error) {
-	owned, err := r.repo.List(ctx, p.Owner(), f)
+// GetByExternalID resolves a MeshNode by customer business external_id within p's tenant.
+func (r *DefaultRegistry) GetByExternalID(ctx context.Context, p auth.Principal, extID ids.ExternalID) (Node, error) {
+	if err := ids.ValidateExternalID(extID); err != nil {
+		return Node{}, err
+	}
+	node, err := r.repo.GetByExternalID(ctx, p.TenantID, extID)
+	if err != nil {
+		return Node{}, err
+	}
+	node = r.reconcileNodePresence(ctx, node)
+	if node.Key.Owner == p.Owner() || p.HasRole(auth.RoleAdmin) || p.HasRole(auth.RoleService) {
+		return node, nil
+	}
+	// Check if node is shared with p.
+	sharedKeys := r.resolveSharedKeys(ctx, p, []Node{node})
+	for _, sk := range sharedKeys {
+		if sk == node.Key {
+			return node, nil
+		}
+	}
+	return Node{}, ErrScopeViolation
+}
+
+// GetByDeviceNetID resolves a MeshNode by its cryptographic DeviceNetID.
+func (r *DefaultRegistry) GetByDeviceNetID(ctx context.Context, dnID ids.DeviceNetID) (Node, error) {
+	if strings.TrimSpace(string(dnID)) == "" {
+		return Node{}, ErrNotFound
+	}
+	node, err := r.repo.GetByDeviceNetID(ctx, dnID)
+	if err != nil {
+		return Node{}, err
+	}
+	return r.reconcileNodePresence(ctx, node), nil
+}
+
+// BatchGet resolves runtime status for multiple nodes by NodeIDs and/or ExternalIDs.
+// Admin/service principals may query across all users within a tenant; regular users
+// receive only their own and granted shared nodes.
+func (r *DefaultRegistry) BatchGet(ctx context.Context, p auth.Principal, q BatchQuery) ([]Node, error) {
+	tenant := q.TenantID
+	if tenant == "" || (!p.HasRole(auth.RoleAdmin) && !p.HasRole(auth.RoleService)) {
+		tenant = p.TenantID
+	}
+	isPrivileged := p.HasRole(auth.RoleAdmin) || p.HasRole(auth.RoleService)
+
+	var ownerFilter *ids.Owner
+	if !isPrivileged {
+		// Query all tenant matches first so shared nodes can be filtered accurately.
+		ownerFilter = nil
+	}
+	raw, err := r.repo.BatchGet(ctx, tenant, ownerFilter, q)
 	if err != nil {
 		return nil, err
 	}
-	seen := make(map[ids.NodeKey]struct{}, len(owned))
-	out := make([]Node, 0, len(owned))
-	for _, n := range owned {
+	if isPrivileged {
+		out := make([]Node, 0, len(raw))
+		for _, n := range raw {
+			out = append(out, r.reconcileNodePresence(ctx, n))
+		}
+		return out, nil
+	}
+
+	// Regular user: filter to owned + shared nodes.
+	var nonOwned []Node
+	for _, n := range raw {
+		if n.Key.Owner != p.Owner() {
+			nonOwned = append(nonOwned, n)
+		}
+	}
+	sharedSet := make(map[ids.NodeKey]struct{})
+	for _, sk := range r.resolveSharedKeys(ctx, p, nonOwned) {
+		sharedSet[sk] = struct{}{}
+	}
+	out := make([]Node, 0, len(raw))
+	for _, n := range raw {
+		if n.Key.Owner == p.Owner() {
+			out = append(out, r.reconcileNodePresence(ctx, n))
+			continue
+		}
+		if _, ok := sharedSet[n.Key]; ok {
+			out = append(out, r.reconcileNodePresence(ctx, n))
+		}
+	}
+	return out, nil
+}
+
+// List returns nodes owned by p (and optionally shared via user/group/label/JWT grants).
+// Revoked sandbox nodes (IntentRevoked) are omitted by default unless f.IncludeRevoked is true.
+func (r *DefaultRegistry) List(ctx context.Context, p auth.Principal, f ListFilter) ([]Node, error) {
+	isPrivileged := p.HasRole(auth.RoleAdmin) || p.HasRole(auth.RoleService)
+	var base []Node
+	var err error
+	if f.AllUsers && isPrivileged {
+		base, err = r.repo.ListByTenant(ctx, p.TenantID)
+	} else {
+		base, err = r.repo.List(ctx, p.Owner(), f)
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	seen := make(map[ids.NodeKey]struct{}, len(base))
+	out := make([]Node, 0, len(base))
+	for _, n := range base {
 		n = r.reconcileNodePresence(ctx, n)
-		if !matchesKinds(n.Kind, f.Kinds) {
+		if !matchesListFilter(n, f) {
 			continue
 		}
 		seen[n.Key] = struct{}{}
 		out = append(out, n)
 	}
 
-	if f.IncludeShared && r.sharedLister != nil {
-		sharedKeys, err := r.sharedLister.SharedNodesFor(ctx, p.Owner())
-		if err == nil {
-			for _, sk := range sharedKeys {
-				if _, exists := seen[sk]; exists {
-					continue
+	if f.IncludeShared && !(f.AllUsers && isPrivileged) {
+		var candidates []Node
+		if tenantNodes, terr := r.repo.ListByTenant(ctx, p.TenantID); terr == nil {
+			for _, tn := range tenantNodes {
+				if _, exists := seen[tn.Key]; !exists && tn.Key.Owner != p.Owner() {
+					candidates = append(candidates, tn)
 				}
-				n, err := r.repo.Get(ctx, sk)
-				if err != nil {
-					continue
-				}
-				n = r.reconcileNodePresence(ctx, n)
-				if !matchesKinds(n.Kind, f.Kinds) {
-					continue
-				}
-				seen[sk] = struct{}{}
-				out = append(out, n)
 			}
+		}
+		sharedKeys := r.resolveSharedKeys(ctx, p, candidates)
+		for _, sk := range sharedKeys {
+			if _, exists := seen[sk]; exists {
+				continue
+			}
+			n, err := r.repo.Get(ctx, sk)
+			if err != nil {
+				continue
+			}
+			n = r.reconcileNodePresence(ctx, n)
+			if !matchesListFilter(n, f) {
+				continue
+			}
+			seen[sk] = struct{}{}
+			out = append(out, n)
 		}
 	}
 	return out, nil
@@ -550,6 +670,82 @@ func (r *DefaultRegistry) Update(ctx context.Context, p auth.Principal, nodeID i
 	node.ConfigVersion++
 	if err := r.repo.Put(ctx, node); err != nil {
 		return Node{}, err
+	}
+	return node, nil
+}
+
+// Delete deletes a MeshNode (owner, admin, or service only) and fires the DeleteHook
+// for cascading disconnect and grant revocation.
+func (r *DefaultRegistry) Delete(ctx context.Context, p auth.Principal, key ids.NodeKey) error {
+	if key.Owner != p.Owner() && !p.HasRole(auth.RoleAdmin) && !p.HasRole(auth.RoleService) {
+		return ErrScopeViolation
+	}
+	unlock, err := r.lockNode(ctx, key)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = unlock(ctx) }()
+
+	node, err := r.repo.Get(ctx, key)
+	if err != nil {
+		return err
+	}
+	if err := r.repo.Delete(ctx, key); err != nil {
+		return err
+	}
+	if r.presence != nil {
+		_ = r.presence.Set(ctx, key, PresenceOffline)
+	}
+	r.mu.Lock()
+	delete(r.challenges, key)
+	delHook := r.onDelete
+	r.mu.Unlock()
+	if delHook != nil {
+		delHook(ctx, node)
+	}
+	return nil
+}
+
+// SetBanned toggles administrative ban state on a MeshNode (admin or service only).
+// Banning forces presence offline, clears pending challenges, and triggers BanHook.
+func (r *DefaultRegistry) SetBanned(ctx context.Context, p auth.Principal, key ids.NodeKey, banned bool) (Node, error) {
+	if !p.HasRole(auth.RoleAdmin) && !p.HasRole(auth.RoleService) {
+		return Node{}, auth.ErrForbidden
+	}
+	unlock, err := r.lockNode(ctx, key)
+	if err != nil {
+		return Node{}, err
+	}
+	defer func() { _ = unlock(ctx) }()
+
+	node, err := r.repo.Get(ctx, key)
+	if err != nil {
+		return Node{}, err
+	}
+	prev := node.Presence
+	node.Banned = banned
+	if banned {
+		node.Presence = PresenceOffline
+		node.LeaseExpiresAt = r.clk.Now().UTC()
+	}
+	node.ConfigVersion++
+	if err := r.repo.Put(ctx, node); err != nil {
+		return Node{}, err
+	}
+	if banned {
+		if r.presence != nil {
+			_ = r.presence.Set(ctx, key, PresenceOffline)
+		}
+		r.mu.Lock()
+		delete(r.challenges, key)
+		r.mu.Unlock()
+		r.notifyState(ctx, node, prev)
+	}
+	r.mu.Lock()
+	banHook := r.onBan
+	r.mu.Unlock()
+	if banHook != nil {
+		banHook(ctx, node)
 	}
 	return node, nil
 }
@@ -597,6 +793,9 @@ func (r *DefaultRegistry) UpsertSandboxNode(ctx context.Context, node Node) erro
 
 	existing, err := r.repo.Get(ctx, node.Key)
 	if err == nil {
+		if node.ExternalID == "" {
+			node.ExternalID = existing.ExternalID
+		}
 		if node.DeviceNetID == "" {
 			node.DeviceNetID = existing.DeviceNetID
 		}
@@ -609,6 +808,12 @@ func (r *DefaultRegistry) UpsertSandboxNode(ctx context.Context, node Node) erro
 		if node.Hostname == "" {
 			node.Hostname = existing.Hostname
 		}
+		if len(node.Capabilities) == 0 {
+			node.Capabilities = existing.Capabilities
+		}
+		if len(node.Labels) == 0 {
+			node.Labels = cloneLabels(existing.Labels)
+		}
 		if len(node.Endpoints) == 0 {
 			node.Endpoints = existing.Endpoints
 		}
@@ -619,6 +824,7 @@ func (r *DefaultRegistry) UpsertSandboxNode(ctx context.Context, node Node) erro
 			node.Presence = existing.Presence
 		}
 		node.AllowRemoteAccess = existing.AllowRemoteAccess
+		node.Banned = existing.Banned
 		node.ConfigVersion = existing.ConfigVersion + 1
 	} else if !errors.Is(err, ErrNotFound) {
 		return err
@@ -635,6 +841,20 @@ func (r *DefaultRegistry) UpsertSandboxNode(ctx context.Context, node Node) erro
 		_ = r.presence.Set(ctx, node.Key, node.Presence)
 	}
 	return nil
+}
+
+// FindBySandboxID locates the MeshNode explicitly linked to sandboxID via SandboxRef.
+func (r *DefaultRegistry) FindBySandboxID(ctx context.Context, owner ids.Owner, sandboxID ids.SandboxID) (Node, bool, error) {
+	nodes, err := r.repo.List(ctx, owner, ListFilter{IncludeRevoked: true})
+	if err != nil {
+		return Node{}, false, err
+	}
+	for _, n := range nodes {
+		if n.SandboxRef != nil && n.SandboxRef.SandboxID == sandboxID {
+			return r.reconcileNodePresence(ctx, n), true, nil
+		}
+	}
+	return Node{}, false, nil
 }
 
 // ExpirePresence sweeps all nodes for an owner and transitions expired online leases:
@@ -658,6 +878,25 @@ func (r *DefaultRegistry) ExpirePresence(ctx context.Context, owner ids.Owner) (
 		}
 	}
 	return expiredCount, nil
+}
+
+func (r *DefaultRegistry) resolveSharedKeys(ctx context.Context, p auth.Principal, candidates []Node) []ids.NodeKey {
+	r.mu.Lock()
+	pl := r.principalSharedLister
+	sl := r.sharedLister
+	r.mu.Unlock()
+
+	if pl != nil {
+		if keys, err := pl.SharedNodesForPrincipal(ctx, p, candidates); err == nil {
+			return keys
+		}
+	}
+	if sl != nil {
+		if keys, err := sl.SharedNodesFor(ctx, p.Owner()); err == nil {
+			return keys
+		}
+	}
+	return nil
 }
 
 func (r *DefaultRegistry) reconcileNodePresence(ctx context.Context, node Node) Node {
@@ -725,6 +964,64 @@ func (r *DefaultRegistry) notifyState(ctx context.Context, node Node, prev Prese
 	if r.onStateChange != nil && prev != node.Presence {
 		r.onStateChange(ctx, node, prev)
 	}
+}
+
+func matchesListFilter(n Node, f ListFilter) bool {
+	if !f.IncludeRevoked && n.SandboxRef != nil && n.SandboxRef.Intent == IntentRevoked {
+		return false
+	}
+	if !matchesKinds(n.Kind, f.Kinds) {
+		return false
+	}
+	if f.ExternalID != "" && n.ExternalID != f.ExternalID {
+		return false
+	}
+	for k, v := range f.Labels {
+		if n.Labels == nil || n.Labels[k] != v {
+			return false
+		}
+	}
+	return true
+}
+
+func normalizeCapabilities(caps []string) []string {
+	if len(caps) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(caps))
+	seen := make(map[string]struct{}, len(caps))
+	for _, c := range caps {
+		c = strings.TrimSpace(c)
+		if c == "" {
+			continue
+		}
+		if _, dup := seen[c]; dup {
+			continue
+		}
+		seen[c] = struct{}{}
+		out = append(out, c)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func cloneLabels(src map[string]string) map[string]string {
+	if len(src) == 0 {
+		return nil
+	}
+	dst := make(map[string]string, len(src))
+	for k, v := range src {
+		k = strings.TrimSpace(k)
+		if k != "" {
+			dst[k] = strings.TrimSpace(v)
+		}
+	}
+	if len(dst) == 0 {
+		return nil
+	}
+	return dst
 }
 
 func isValidKind(k Kind) bool {
