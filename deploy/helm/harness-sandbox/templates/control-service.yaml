@@ -1,0 +1,19 @@
+{{- if .Values.control.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "harness-sandbox.controlFullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "harness-sandbox.labels" . | nindent 4 }}
+    {{- include "harness-sandbox.controlSelectorLabels" . | nindent 4 }}
+spec:
+  type: {{ .Values.control.service.type | default "ClusterIP" }}
+  selector:
+    {{- include "harness-sandbox.controlSelectorLabels" . | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ .Values.control.service.port | default 8080 }}
+      targetPort: http
+      protocol: TCP
+{{- end }}

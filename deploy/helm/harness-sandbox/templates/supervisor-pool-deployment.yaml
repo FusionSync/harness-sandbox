@@ -1,0 +1,171 @@
+{{- if .Values.supervisor.enabled }}
+{{- $profile := default "L1" .Values.supervisor.securityProfile -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "harness-sandbox.supervisorFullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "harness-sandbox.labels" . | nindent 4 }}
+    {{- include "harness-sandbox.supervisorSelectorLabels" . | nindent 4 }}
+spec:
+  {{- if not .Values.keda.enabled }}
+  replicas: {{ .Values.supervisor.replicas }}
+  {{- end }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      {{- include "harness-sandbox.supervisorSelectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "harness-sandbox.labels" . | nindent 8 }}
+        {{- include "harness-sandbox.supervisorSelectorLabels" . | nindent 8 }}
+        harness-sandbox.io/security-profile: {{ $profile | quote }}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/path: "/v1/metrics"
+        prometheus.io/port: {{ (.Values.supervisor.service.port | default 8443) | quote }}
+        harness-sandbox.io/pod-pids-limit-hint: {{ .Values.supervisor.podPidsLimitHint | quote }}
+    spec:
+      automountServiceAccountToken: false
+      {{- if eq $profile "L0" }}
+      # L0 target profile: Pod-level user namespace isolation (K8s >= 1.33, Linux >= 6.3, idmap volume).
+      hostUsers: false
+      {{- end }}
+      {{- with .Values.global.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      terminationGracePeriodSeconds: {{ .Values.supervisor.terminationGracePeriodSeconds | default 180 }}
+      securityContext:
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        runAsNonRoot: true
+      containers:
+        - name: harness-supervisor
+          image: {{ include "harness-sandbox.image" (dict "global" .Values.global "image" .Values.image "appVersion" .Chart.AppVersion) }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            {{- include "harness-sandbox.supervisorSecurityContext" . | nindent 12 }}
+          ports:
+            - name: http-api
+              containerPort: {{ .Values.supervisor.service.port | default 8443 }}
+              protocol: TCP
+          envFrom:
+            - configMapRef:
+                name: {{ include "harness-sandbox.supervisorFullname" . }}-config
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            {{- if eq .Values.supervisor.apiAuth "bearer" }}
+            {{- if (include "harness-sandbox.supervisorSecretName" .) }}
+            - name: HARNESS_SUPERVISOR_API_KEY_FILE
+              value: /run/harness/secrets/supervisor-api-key
+            {{- end }}
+            {{- else if eq .Values.supervisor.apiAuth "mtls" }}
+            - name: HARNESS_TLS_CERT_FILE
+              value: /run/harness/secrets/tls.crt
+            - name: HARNESS_TLS_KEY_FILE
+              value: /run/harness/secrets/tls.key
+            - name: HARNESS_TLS_CLIENT_CA_FILE
+              value: /run/harness/secrets/ca.crt
+            {{- end }}
+          # Graceful preStop drain hook: allows Service endpoints to stop routing new
+          # placements before kubelet delivers SIGTERM to PID 1 harness-supervisor,
+          # which then sets Pod draining (/readyz -> 503) and drains all active slots
+          # within terminationGracePeriodSeconds (180s).
+          lifecycle:
+            preStop:
+              exec:
+                command:
+                  - /bin/sh
+                  - -c
+                  - "kill -TERM 1 2>/dev/null || true; sleep {{ .Values.supervisor.preStopSleepSeconds | default 5 }}"
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http-api
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http-api
+            initialDelaySeconds: 3
+            periodSeconds: 5
+            timeoutSeconds: 3
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: run
+              mountPath: /run
+            {{- if .Values.storage.enabled }}
+            - name: storage
+              mountPath: /var/lib/harness/storage
+            {{- end }}
+            {{- if (include "harness-sandbox.supervisorSecretName" .) }}
+            - name: supervisor-secret
+              mountPath: /run/harness/secrets
+              readOnly: true
+            {{- end }}
+            {{- if and .Values.supervisor.overlay.enabled .Values.supervisor.overlay.existingClaim }}
+            - name: overlay
+              mountPath: /opt/harness/overlay
+              readOnly: true
+            {{- end }}
+          {{- with .Values.supervisor.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+      volumes:
+        - name: tmp
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Gi
+        - name: run
+          emptyDir:
+            medium: Memory
+            sizeLimit: 128Mi
+        {{- if .Values.storage.enabled }}
+        - name: storage
+          persistentVolumeClaim:
+            claimName: {{ include "harness-sandbox.storageClaimName" . }}
+        {{- end }}
+        {{- if (include "harness-sandbox.supervisorSecretName" .) }}
+        - name: supervisor-secret
+          secret:
+            secretName: {{ include "harness-sandbox.supervisorSecretName" . }}
+            defaultMode: 0400
+        {{- end }}
+        {{- if and .Values.supervisor.overlay.enabled .Values.supervisor.overlay.existingClaim }}
+        - name: overlay
+          persistentVolumeClaim:
+            claimName: {{ .Values.supervisor.overlay.existingClaim }}
+            readOnly: true
+        {{- end }}
+      {{- with .Values.supervisor.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.supervisor.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.supervisor.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}

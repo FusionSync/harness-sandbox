@@ -1,0 +1,867 @@
+openapi: 3.1.0
+info:
+  title: harness-supervisor Northbound API
+  version: 1.0.0
+  summary: Per-Pod PID 1 multi-slot sandbox supervisor API
+  description: >
+    Authoritative OpenAPI 3.1 specification for `harness-supervisor`, aligned 1:1
+    with `internal/supervisor/api` and `pkg/sdk/supervisorv1`.
+    All `/v1/*` endpoints require either verified mTLS client certificates or
+    constant-time Bearer token authentication (`HARNESS_SUPERVISOR_API_KEY_FILE`).
+  license:
+    name: Apache-2.0
+    identifier: Apache-2.0
+
+servers:
+  - url: http://127.0.0.1:8443
+    description: Local supervisor instance
+  - url: https://{pod}.{service}.{namespace}.svc.cluster.local:8443
+    description: In-cluster supervisor Pod (mTLS recommended)
+    variables:
+      pod:
+        default: harness-sandbox-supervisor-0
+      service:
+        default: harness-sandbox-supervisor
+      namespace:
+        default: default
+
+tags:
+  - name: Health
+    description: Unauthenticated Kubernetes liveness and readiness probes
+  - name: Sandboxes
+    description: Idempotent multi-slot sandbox lifecycle management
+  - name: Control
+    description: Whitelisted in-slot supervisor control channel forwarding
+  - name: Proxy
+    description: Data-plane HTTP streaming and WebSocket reverse proxy to slot Gatekeeper UDS
+  - name: Observability
+    description: Capacity snapshots and Prometheus metrics
+
+paths:
+  /healthz:
+    get:
+      tags: [Health]
+      operationId: getHealthz
+      summary: Liveness probe
+      security: []
+      responses:
+        "200":
+          description: Supervisor process is alive
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status:
+                    type: string
+                    const: ok
+
+  /readyz:
+    get:
+      tags: [Health]
+      operationId: getReadyz
+      summary: Readiness probe
+      description: >
+        Returns 200 when startup capability probing satisfies the configured default mode
+        and the Pod is not draining; returns 503 with diagnostic reasons otherwise.
+      security: []
+      responses:
+        "200":
+          description: Supervisor is ready to accept placements
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, isolationLevel]
+                properties:
+                  status:
+                    type: string
+                    const: ready
+                  isolationLevel:
+                    $ref: "#/components/schemas/IsolationLevel"
+        "503":
+          description: Supervisor is draining or capability probe requirements are unmet
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, reasons]
+                properties:
+                  status:
+                    type: string
+                    const: not_ready
+                  reasons:
+                    type: array
+                    items:
+                      type: string
+
+  /v1/sandboxes:
+    post:
+      tags: [Sandboxes]
+      operationId: ensureSandbox
+      summary: Ensure a sandbox slot is running
+      description: >
+        Idempotently ensures a sandbox is running on this supervisor Pod.
+        Enforces dual-lock fencing against `.harness-lock.json` using `lease.epoch`
+        and rejects mount paths escaping `HARNESS_STORAGE_ROOT`.
+      security:
+        - bearerAuth: []
+        - mutualTLS: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EnsureRequest"
+      responses:
+        "200":
+          description: Sandbox is ready (created or idempotently matched)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnsureResponse"
+        "400":
+          description: Invalid request JSON, sandboxId, or mount path traversal
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: Requested mode is rejected by detected isolation level
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: Stale lease epoch (fencing rejection) or generation conflict
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "503":
+          description: No free slot capacity or supervisor is draining
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: Internal supervisor error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /v1/sandboxes/{id}:
+    parameters:
+      - $ref: "#/components/parameters/SandboxId"
+    get:
+      tags: [Sandboxes]
+      operationId: getSandbox
+      summary: Get sandbox slot status, resource usage, and runtime snapshot
+      security:
+        - bearerAuth: []
+        - mutualTLS: []
+      responses:
+        "200":
+          description: Current sandbox status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SandboxStatus"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    delete:
+      tags: [Sandboxes]
+      operationId: deleteSandbox
+      summary: Stop or force-revoke a sandbox slot
+      description: >
+        With `force=true` (or `force=1`), performs fast revocation (<2s target):
+        marks Revoking, severs all live proxy/WS connections (WS 1008), kills the
+        slot process tree / cgroup, and releases the storage lock. Without `force`,
+        performs graceful drain.
+      security:
+        - bearerAuth: []
+        - mutualTLS: []
+      parameters:
+        - name: force
+          in: query
+          required: false
+          description: Set to `true` or `1` to force immediate revocation (<2s)
+          schema:
+            type: boolean
+            default: false
+      responses:
+        "200":
+          description: Sandbox revoked or stopped
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status:
+                    type: string
+                    enum: [revoked, stopped]
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /v1/sandboxes/{id}/drain:
+    parameters:
+      - $ref: "#/components/parameters/SandboxId"
+    post:
+      tags: [Sandboxes]
+      operationId: drainSandbox
+      summary: Gracefully drain a sandbox slot
+      description: >
+        Initiates graceful drain of active turns and DeviceNet sessions up to
+        `deadlineSeconds`, then reaps the slot process tree and releases the storage lock.
+      security:
+        - bearerAuth: []
+        - mutualTLS: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DrainRequest"
+      responses:
+        "200":
+          description: Sandbox drained successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status:
+                    type: string
+                    const: drained
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /v1/sandboxes/{id}/control/{action}:
+    parameters:
+      - $ref: "#/components/parameters/SandboxId"
+      - name: action
+        in: path
+        required: true
+        description: Whitelisted supervisor control channel action
+        schema:
+          $ref: "#/components/schemas/ControlAction"
+    post:
+      tags: [Control]
+      operationId: forwardSandboxControl
+      summary: Forward a control payload to the in-slot headless-control plugin
+      description: >
+        Forwards `auth` or `bootstrap` payloads over the slot's private Gatekeeper UDS
+        using the in-memory `supervisor` role token. Request bodies are zeroized after forwarding.
+      security:
+        - bearerAuth: []
+        - mutualTLS: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        "200":
+          description: Raw JSON response from the in-slot headless-control plugin
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Control action is not in the whitelist
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "502":
+          description: Failed to communicate with in-slot control channel
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /v1/sandboxes/{id}/proxy:
+    parameters:
+      - $ref: "#/components/parameters/SandboxId"
+    get:
+      $ref: "#/components/pathItems/SandboxProxyOperation/get"
+    post:
+      $ref: "#/components/pathItems/SandboxProxyOperation/post"
+    put:
+      $ref: "#/components/pathItems/SandboxProxyOperation/put"
+    patch:
+      $ref: "#/components/pathItems/SandboxProxyOperation/patch"
+    delete:
+      $ref: "#/components/pathItems/SandboxProxyOperation/delete"
+    head:
+      $ref: "#/components/pathItems/SandboxProxyOperation/head"
+    options:
+      $ref: "#/components/pathItems/SandboxProxyOperation/options"
+
+  /v1/sandboxes/{id}/proxy/{path}:
+    parameters:
+      - $ref: "#/components/parameters/SandboxId"
+      - name: path
+        in: path
+        required: true
+        description: Sub-path forwarded to the slot's Gatekeeper UDS
+        schema:
+          type: string
+    get:
+      tags: [Proxy]
+      operationId: proxySandboxGet
+      summary: Proxy HTTP GET or WebSocket Upgrade to slot Gatekeeper UDS
+      description: >
+        Transparently proxies HTTP streaming requests and WebSocket upgrades
+        (`Upgrade: websocket`) to the slot's private Gatekeeper Unix domain socket.
+        Strips inbound `Authorization`, `Cookie`, and `X-Harness-*` headers and injects
+        the slot's in-memory `gatekeeperToken`.
+      security:
+        - bearerAuth: []
+        - mutualTLS: []
+      responses:
+        "101":
+          description: Switching Protocols (WebSocket upgraded)
+        "200":
+          description: Proxied upstream HTTP response
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "502":
+          description: Upstream slot UDS error
+    post:
+      tags: [Proxy]
+      operationId: proxySandboxPost
+      summary: Proxy HTTP POST to slot Gatekeeper UDS
+      security:
+        - bearerAuth: []
+        - mutualTLS: []
+      responses:
+        "200":
+          description: Proxied upstream HTTP response
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    put:
+      tags: [Proxy]
+      operationId: proxySandboxPut
+      summary: Proxy HTTP PUT to slot Gatekeeper UDS
+      security:
+        - bearerAuth: []
+        - mutualTLS: []
+      responses:
+        "200":
+          description: Proxied upstream HTTP response
+    patch:
+      tags: [Proxy]
+      operationId: proxySandboxPatch
+      summary: Proxy HTTP PATCH to slot Gatekeeper UDS
+      security:
+        - bearerAuth: []
+        - mutualTLS: []
+      responses:
+        "200":
+          description: Proxied upstream HTTP response
+    delete:
+      tags: [Proxy]
+      operationId: proxySandboxDelete
+      summary: Proxy HTTP DELETE to slot Gatekeeper UDS
+      security:
+        - bearerAuth: []
+        - mutualTLS: []
+      responses:
+        "200":
+          description: Proxied upstream HTTP response
+    head:
+      tags: [Proxy]
+      operationId: proxySandboxHead
+      summary: Proxy HTTP HEAD to slot Gatekeeper UDS
+      security:
+        - bearerAuth: []
+        - mutualTLS: []
+      responses:
+        "200":
+          description: Proxied upstream HTTP response
+    options:
+      tags: [Proxy]
+      operationId: proxySandboxOptions
+      summary: Proxy HTTP OPTIONS to slot Gatekeeper UDS
+      security:
+        - bearerAuth: []
+        - mutualTLS: []
+      responses:
+        "200":
+          description: Proxied upstream HTTP response
+
+  /v1/capacity:
+    get:
+      tags: [Observability]
+      operationId: getCapacity
+      summary: Get supervisor Pod capacity summary
+      description: Returns slot totals, active turns, drain state, isolation level, and available memory used by `harness-control` scheduling and autoscaling.
+      security:
+        - bearerAuth: []
+        - mutualTLS: []
+      responses:
+        "200":
+          description: Current supervisor Pod capacity
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Capacity"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /v1/metrics:
+    get:
+      tags: [Observability]
+      operationId: getMetrics
+      summary: Prometheus text exposition metrics
+      description: >
+        Exposes frozen supervisor metrics (`harness_slots_total`, `harness_slots_used`,
+        `harness_slots_warm`, `harness_slot_state`, `harness_active_turns`,
+        `harness_live_streams`, `harness_slot_memory_bytes`, `harness_slot_pids`,
+        `harness_slot_cpu_seconds_total`, `harness_isolation_level`,
+        `harness_start_duration_seconds`, `harness_revoke_duration_seconds`,
+        `harness_pod_deletion_cost`).
+      security:
+        - bearerAuth: []
+        - mutualTLS: []
+      responses:
+        "200":
+          description: Prometheus exposition format
+          content:
+            text/plain:
+              schema:
+                type: string
+        "204":
+          description: Metrics registry disabled
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: Constant-time Bearer key loaded from `HARNESS_SUPERVISOR_API_KEY_FILE`.
+    mutualTLS:
+      type: mutualTLS
+      description: Verified TLS 1.3 client certificate chain (`HARNESS_SUPERVISOR_API_AUTH=mtls`).
+
+  parameters:
+    SandboxId:
+      name: id
+      in: path
+      required: true
+      description: Globally unique sandbox identifier
+      schema:
+        type: string
+        minLength: 1
+
+  responses:
+    Unauthorized:
+      description: Missing or invalid credentials
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    NotFound:
+      description: Sandbox slot not found on this supervisor
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+
+  pathItems:
+    SandboxProxyOperation:
+      get:
+        tags: [Proxy]
+        operationId: proxySandboxRootGet
+        summary: Proxy root GET or WebSocket Upgrade to slot Gatekeeper UDS
+        security:
+          - bearerAuth: []
+          - mutualTLS: []
+        responses:
+          "101":
+            description: Switching Protocols (WebSocket upgraded)
+          "200":
+            description: Proxied upstream response
+      post:
+        tags: [Proxy]
+        operationId: proxySandboxRootPost
+        summary: Proxy root POST to slot Gatekeeper UDS
+        security:
+          - bearerAuth: []
+          - mutualTLS: []
+        responses:
+          "200":
+            description: Proxied upstream response
+      put:
+        tags: [Proxy]
+        operationId: proxySandboxRootPut
+        summary: Proxy root PUT to slot Gatekeeper UDS
+        security:
+          - bearerAuth: []
+          - mutualTLS: []
+        responses:
+          "200":
+            description: Proxied upstream response
+      patch:
+        tags: [Proxy]
+        operationId: proxySandboxRootPatch
+        summary: Proxy root PATCH to slot Gatekeeper UDS
+        security:
+          - bearerAuth: []
+          - mutualTLS: []
+        responses:
+          "200":
+            description: Proxied upstream response
+      delete:
+        tags: [Proxy]
+        operationId: proxySandboxRootDelete
+        summary: Proxy root DELETE to slot Gatekeeper UDS
+        security:
+          - bearerAuth: []
+          - mutualTLS: []
+        responses:
+          "200":
+            description: Proxied upstream response
+      head:
+        tags: [Proxy]
+        operationId: proxySandboxRootHead
+        summary: Proxy root HEAD to slot Gatekeeper UDS
+        security:
+          - bearerAuth: []
+          - mutualTLS: []
+        responses:
+          "200":
+            description: Proxied upstream response
+      options:
+        tags: [Proxy]
+        operationId: proxySandboxRootOptions
+        summary: Proxy root OPTIONS to slot Gatekeeper UDS
+        security:
+          - bearerAuth: []
+          - mutualTLS: []
+        responses:
+          "200":
+            description: Proxied upstream response
+
+  schemas:
+    Mode:
+      type: string
+      enum:
+        - cloud_host
+        - autonomous_agent
+        - standalone_pair
+
+    IsolationLevel:
+      type: string
+      enum:
+        - L0
+        - L1
+        - L1+
+        - L2
+        - L3
+
+    SlotState:
+      type: string
+      enum:
+        - Free
+        - Preparing
+        - Starting
+        - Ready
+        - Busy
+        - Draining
+        - Stopping
+        - Revoking
+        - Failed
+
+    NetworkMode:
+      type: string
+      enum:
+        - shared
+        - isolated
+
+    MountKind:
+      type: string
+      enum:
+        - dsh-home
+        - workspace
+        - shared
+
+    ControlAction:
+      type: string
+      enum:
+        - auth
+        - bootstrap
+
+    Mount:
+      type: object
+      required: [kind, source]
+      properties:
+        kind:
+          $ref: "#/components/schemas/MountKind"
+        source:
+          type: string
+          description: Storage URI or relative path that must resolve under `HARNESS_STORAGE_ROOT`
+        target:
+          type: string
+          description: In-slot mount target (used for `shared` mounts)
+        readOnly:
+          type: boolean
+          default: false
+
+    Limits:
+      type: object
+      properties:
+        memoryMiB:
+          type: integer
+          minimum: 0
+        cpuMilli:
+          type: integer
+          minimum: 0
+        pids:
+          type: integer
+          minimum: 0
+        tmpMiB:
+          type: integer
+          minimum: 0
+        heapMiB:
+          type: integer
+          minimum: 0
+
+    Lease:
+      type: object
+      required: [epoch, holder, expiresAt]
+      properties:
+        epoch:
+          type: integer
+          format: int64
+          description: Monotonically increasing fencing epoch verified against `.harness-lock.json`
+        holder:
+          type: string
+        expiresAt:
+          type: string
+          format: date-time
+
+    IdlePolicy:
+      type: object
+      properties:
+        suspendAfterSeconds:
+          type: integer
+          minimum: 0
+
+    AuthInjection:
+      type: object
+      description: Memory-only credentials delivered to the in-slot headless-control plugin; never logged or written to disk.
+      properties:
+        controlPlaneUrl:
+          type: string
+          format: uri
+        accessToken:
+          type: string
+          format: password
+        tenantId:
+          type: string
+        principal:
+          description: Opaque JSON principal payload passed through untouched
+
+    EnsureRequest:
+      type: object
+      required: [sandboxId, generation, mode, mounts, limits, lease]
+      properties:
+        sandboxId:
+          type: string
+          minLength: 1
+        generation:
+          type: integer
+          format: int64
+        mode:
+          $ref: "#/components/schemas/Mode"
+        auth:
+          $ref: "#/components/schemas/AuthInjection"
+        pluginContext:
+          description: Opaque JSON object passed through untouched to overlay plugins
+        mounts:
+          type: array
+          items:
+            $ref: "#/components/schemas/Mount"
+        limits:
+          $ref: "#/components/schemas/Limits"
+        network:
+          $ref: "#/components/schemas/NetworkMode"
+        lease:
+          $ref: "#/components/schemas/Lease"
+        idle:
+          $ref: "#/components/schemas/IdlePolicy"
+
+    EnsureResponse:
+      type: object
+      required: [sandboxId, slot, state, isolationLevel, proxyBase]
+      properties:
+        sandboxId:
+          type: string
+        slot:
+          type: integer
+        state:
+          $ref: "#/components/schemas/SlotState"
+        isolationLevel:
+          $ref: "#/components/schemas/IsolationLevel"
+        proxyBase:
+          type: string
+          examples:
+            - /v1/sandboxes/host_t1_u42_env7/proxy
+
+    Usage:
+      type: object
+      required: [memoryBytes, pids, cpuSeconds]
+      properties:
+        memoryBytes:
+          type: integer
+          format: int64
+        pids:
+          type: integer
+        cpuSeconds:
+          type: number
+          format: double
+
+    RuntimeSnapshot:
+      type: object
+      required: [activeTurns, activeTerminals, draining, liveStreams]
+      properties:
+        activeTurns:
+          type: integer
+        activeTerminals:
+          type: integer
+        draining:
+          type: boolean
+        liveStreams:
+          type: integer
+
+    SandboxStatus:
+      type: object
+      required:
+        - sandboxId
+        - generation
+        - slot
+        - state
+        - mode
+        - network
+        - isolationLevel
+        - leaseEpoch
+        - startedAt
+        - lastActiveAt
+        - usage
+        - runtime
+      properties:
+        sandboxId:
+          type: string
+        generation:
+          type: integer
+          format: int64
+        slot:
+          type: integer
+        state:
+          $ref: "#/components/schemas/SlotState"
+        mode:
+          $ref: "#/components/schemas/Mode"
+        network:
+          $ref: "#/components/schemas/NetworkMode"
+        isolationLevel:
+          $ref: "#/components/schemas/IsolationLevel"
+        leaseEpoch:
+          type: integer
+          format: int64
+        startedAt:
+          type: string
+          format: date-time
+        lastActiveAt:
+          type: string
+          format: date-time
+        usage:
+          $ref: "#/components/schemas/Usage"
+        runtime:
+          $ref: "#/components/schemas/RuntimeSnapshot"
+
+    DrainRequest:
+      type: object
+      properties:
+        deadlineSeconds:
+          type: integer
+          minimum: 0
+
+    Capacity:
+      type: object
+      required:
+        - slotsTotal
+        - slotsUsed
+        - slotsWarm
+        - activeTurns
+        - draining
+        - isolationLevel
+        - memoryAvailableBytes
+      properties:
+        slotsTotal:
+          type: integer
+        slotsUsed:
+          type: integer
+        slotsWarm:
+          type: integer
+        activeTurns:
+          type: integer
+        draining:
+          type: boolean
+        isolationLevel:
+          $ref: "#/components/schemas/IsolationLevel"
+        memoryAvailableBytes:
+          type: integer
+          format: int64
+
+    ErrorCode:
+      type: string
+      enum:
+        - unauthenticated
+        - not_found
+        - conflict
+        - stale_epoch
+        - no_capacity
+        - invalid_mount
+        - mode_rejected
+        - draining
+        - internal
+
+    Error:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          $ref: "#/components/schemas/ErrorCode"
+        message:
+          type: string

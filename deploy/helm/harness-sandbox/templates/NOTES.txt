@@ -1,0 +1,21 @@
+harness-sandbox has been deployed to namespace {{ .Release.Namespace }}.
+
+Components:
+{{- if .Values.control.enabled }}
+  - harness-control:    http://{{ include "harness-sandbox.controlFullname" . }}.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.control.service.port | default 8080 }}
+      Health:           /healthz, /readyz
+      KEDA Metrics API: /v1/scaler/metrics
+      Prometheus:       /metrics
+{{- end }}
+{{- if .Values.supervisor.enabled }}
+  - harness-supervisor: {{ include "harness-sandbox.supervisorFullname" . }}.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.supervisor.service.port | default 8443 }} (headless)
+      Security Profile: {{ .Values.supervisor.securityProfile | default "L1" }}
+      Slots per Pod:    {{ .Values.supervisor.slotsMax }}
+{{- end }}
+{{- if and .Values.keda.enabled .Values.supervisor.enabled }}
+  - KEDA ScaledObject:  {{ include "harness-sandbox.supervisorFullname" . }}-scaler ({{ .Values.keda.minReplicaCount }}..{{ .Values.keda.maxReplicaCount }} replicas)
+{{- end }}
+
+Security reminder:
+  - Always provision secrets via existingSecret (supervisor.existingSecret, control.auth.existingSecret, control.ice.existingSecret).
+  - For L0 profile (hostUsers: false, procMount: Unmasked), verify Kubernetes >= 1.33, Linux kernel >= 6.3, idmap-capable storage, and install deploy/k8s/security/{seccomp,apparmor} profiles on worker nodes.

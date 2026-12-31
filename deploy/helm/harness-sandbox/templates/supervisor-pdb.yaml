@@ -1,0 +1,15 @@
+{{- if and .Values.supervisor.enabled .Values.supervisor.pdb.enabled }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "harness-sandbox.supervisorFullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "harness-sandbox.labels" . | nindent 4 }}
+    {{- include "harness-sandbox.supervisorSelectorLabels" . | nindent 4 }}
+spec:
+  minAvailable: {{ .Values.supervisor.pdb.minAvailable | default 1 }}
+  selector:
+    matchLabels:
+      {{- include "harness-sandbox.supervisorSelectorLabels" . | nindent 6 }}
+{{- end }}

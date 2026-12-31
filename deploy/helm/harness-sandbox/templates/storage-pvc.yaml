@@ -1,0 +1,21 @@
+{{- if and .Values.storage.enabled (not .Values.storage.existingClaim) }}
+{{- if ne (.Values.storage.accessMode | default "ReadWriteMany") "ReadWriteMany" }}
+{{- fail "storage.accessMode MUST be ReadWriteMany (RWO prevents cross-Pod sandbox drift)" }}
+{{- end }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "harness-sandbox.storageClaimName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "harness-sandbox.labels" . | nindent 4 }}
+spec:
+  accessModes:
+    - {{ .Values.storage.accessMode | default "ReadWriteMany" }}
+  {{- if .Values.storage.storageClassName }}
+  storageClassName: {{ .Values.storage.storageClassName | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.storage.size | default "100Gi" }}
+{{- end }}

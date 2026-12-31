@@ -1,0 +1,52 @@
+{{- if .Values.control.enabled }}
+{{- if .Values.control.serviceAccount.create }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "harness-sandbox.controlServiceAccountName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "harness-sandbox.labels" . | nindent 4 }}
+    {{- include "harness-sandbox.controlSelectorLabels" . | nindent 4 }}
+  {{- with .Values.control.serviceAccount.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+automountServiceAccountToken: {{ .Values.podDeletionCost.enabled }}
+{{- end }}
+{{- if .Values.podDeletionCost.enabled }}
+---
+# Least-privilege namespace-scoped Role allowing harness-control ONLY to read
+# Supervisor Pods and patch their controller.kubernetes.io/pod-deletion-cost
+# annotation in the same namespace (no cluster-wide, delete, create, or secret access).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "harness-sandbox.controlFullname" . }}-deletion-cost
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "harness-sandbox.labels" . | nindent 4 }}
+    {{- include "harness-sandbox.controlSelectorLabels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "harness-sandbox.controlFullname" . }}-deletion-cost
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "harness-sandbox.labels" . | nindent 4 }}
+    {{- include "harness-sandbox.controlSelectorLabels" . | nindent 4 }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "harness-sandbox.controlServiceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "harness-sandbox.controlFullname" . }}-deletion-cost
+{{- end }}
+{{- end }}

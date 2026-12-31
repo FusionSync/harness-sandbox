@@ -1,0 +1,22 @@
+{{- if .Values.supervisor.enabled }}
+# Headless Service allowing harness-control to discover individual Supervisor Pods
+# via DNS SRV/A records for bin-packing scheduling and per-Pod capacity polling.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "harness-sandbox.supervisorFullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "harness-sandbox.labels" . | nindent 4 }}
+    {{- include "harness-sandbox.supervisorSelectorLabels" . | nindent 4 }}
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: false
+  selector:
+    {{- include "harness-sandbox.supervisorSelectorLabels" . | nindent 4 }}
+  ports:
+    - name: http-api
+      port: {{ .Values.supervisor.service.port | default 8443 }}
+      targetPort: http-api
+      protocol: TCP
+{{- end }}

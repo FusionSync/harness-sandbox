@@ -1,0 +1,60 @@
+{{- if .Values.control.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "harness-sandbox.controlFullname" . }}-config
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "harness-sandbox.labels" . | nindent 4 }}
+    {{- include "harness-sandbox.controlSelectorLabels" . | nindent 4 }}
+data:
+  HARNESS_CONTROL_LISTEN_ADDR: {{ printf ":%v" (.Values.control.service.port | default 8080) | quote }}
+  HARNESS_CONTROL_PUBLIC_BASE_URL: {{ default (printf "http://%s.%s.svc.cluster.local:%v" (include "harness-sandbox.controlFullname" .) .Release.Namespace (.Values.control.service.port | default 8080)) .Values.control.publicBaseUrl | quote }}
+  HARNESS_CONTROL_AUTH_KIND: {{ .Values.control.auth.kind | quote }}
+  {{- if .Values.control.auth.jwksUrl }}
+  HARNESS_CONTROL_AUTH_JWKS_URL: {{ .Values.control.auth.jwksUrl | quote }}
+  {{- end }}
+  {{- if .Values.control.auth.oidcIssuer }}
+  HARNESS_CONTROL_AUTH_OIDC_ISSUER: {{ .Values.control.auth.oidcIssuer | quote }}
+  {{- end }}
+  {{- if .Values.control.auth.introspectUrl }}
+  HARNESS_CONTROL_AUTH_INTROSPECT_URL: {{ .Values.control.auth.introspectUrl | quote }}
+  {{- end }}
+  HARNESS_CONTROL_PERSIST_KIND: {{ .Values.control.persist.kind | quote }}
+  HARNESS_CONTROL_SIGNAL_BACKEND: {{ .Values.control.signal.backend | quote }}
+  {{- if .Values.control.signal.centrifugoUrl }}
+  HARNESS_CONTROL_CENTRIFUGO_URL: {{ .Values.control.signal.centrifugoUrl | quote }}
+  {{- end }}
+  {{- if .Values.control.ice.turnUrls }}
+  HARNESS_CONTROL_TURN_URLS: {{ join "," .Values.control.ice.turnUrls | quote }}
+  {{- end }}
+  {{- if .Values.control.ice.relayMultiaddrs }}
+  HARNESS_CONTROL_RELAY_MULTIADDRS: {{ join "," .Values.control.ice.relayMultiaddrs | quote }}
+  {{- end }}
+  HARNESS_CONTROL_SUPERVISOR_SERVICE: {{ printf "%s.%s.svc.cluster.local:%v" (include "harness-sandbox.supervisorFullname" .) .Release.Namespace (.Values.supervisor.service.port | default 8443) | quote }}
+  HARNESS_CONTROL_SUPERVISOR_AUTH: {{ .Values.supervisor.apiAuth | quote }}
+  HARNESS_CONTROL_MIN_WARM_SLOTS: {{ .Values.keda.minWarmSlots | quote }}
+  HARNESS_CONTROL_TARGET_UTILIZATION: {{ .Values.keda.targetUtilization | quote }}
+  HARNESS_CONTROL_COMPAT_PREFIXES: {{ join "," .Values.control.compat.prefixes | quote }}
+  HARNESS_CONTROL_WAKE_HOLD_TTL: {{ .Values.control.wake.holdTtl | quote }}
+  HARNESS_CONTROL_WAKE_RETRY_AFTER: {{ .Values.control.wake.retryAfter | quote }}
+{{- end }}
+---
+{{- if .Values.supervisor.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "harness-sandbox.supervisorFullname" . }}-config
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "harness-sandbox.labels" . | nindent 4 }}
+    {{- include "harness-sandbox.supervisorSelectorLabels" . | nindent 4 }}
+data:
+  HARNESS_SUPERVISOR_LISTEN: {{ printf ":%v" (.Values.supervisor.service.port | default 8443) | quote }}
+  HARNESS_SUPERVISOR_API_AUTH: {{ .Values.supervisor.apiAuth | quote }}
+  HARNESS_SLOTS_MAX: {{ .Values.supervisor.slotsMax | quote }}
+  HARNESS_STORAGE_ROOT: "/var/lib/harness/storage"
+  HARNESS_MODE: {{ .Values.supervisor.defaultMode | quote }}
+  HARNESS_NETWORK_DEFAULT: {{ .Values.supervisor.networkDefault | quote }}
+  ALLOW_LANDLOCK_FALLBACK: {{ .Values.supervisor.allowLandlockFallback | quote }}
+{{- end }}

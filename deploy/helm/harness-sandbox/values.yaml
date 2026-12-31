@@ -1,5 +1,7 @@
-# Value contract for the harness-sandbox chart (frozen keys; templates land in Stage 3B/4B).
-# Secrets are always referenced via existingSecret; this file never contains secret values.
+# Value contract for the harness-sandbox chart.
+# Frozen keys follow ARCHITECTURE_DIRECTORY.md & deploy/helm/harness-sandbox/README.md.
+# Secrets are always referenced via existingSecret (or injected at install time);
+# this file NEVER contains secret values or upstream business platform URLs.
 
 global:
   imageRegistry: ""
@@ -16,8 +18,18 @@ control:
   image:
     repository: harness-sandbox/harness-control
     tag: ""
+    pullPolicy: IfNotPresent
   service:
+    type: ClusterIP
     port: 8080
+  serviceAccount:
+    create: true
+    name: ""
+    annotations: {}
+  pdb:
+    enabled: true
+    minAvailable: 1
+  publicBaseUrl: ""  # defaults to http://<control-svc>.<ns>.svc.cluster.local:8080
   auth:
     kind: builtin    # builtin | oidc | jwt-jwks | introspect
     jwksUrl: ""
@@ -25,7 +37,7 @@ control:
     introspectUrl: ""
     tenantClaim: tenant_id
     userClaim: sub
-    existingSecret: ""   # API keys / signing keys
+    existingSecret: ""   # key: control-api-keys.json
   persist:
     kind: memory     # memory | postgres+redis
     existingSecret: ""   # keys: postgres-dsn, redis-url
@@ -43,18 +55,37 @@ control:
     holdTtl: 30s
     retryAfter: 1500ms
   webhooks: []       # - { url: "", existingSecret: "", events: ["node.online"] }
-  resources: {}
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 1000m
+      memory: 512Mi
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
 
 supervisor:
   enabled: true
   replicas: 1        # baseline; KEDA scales this Deployment
-  securityProfile: L1   # L1 | L0  (see README)
+  securityProfile: L1   # L1 | L0 (L0 requires K8s >= 1.33, Linux >= 6.3, idmap volume)
+  l0Profiles:
+    seccompLocalhostProfile: profiles/harness-bwrap.json
+    appArmorLocalhostProfile: harness-bwrap
+  service:
+    port: 8443
+  pdb:
+    enabled: true
+    minAvailable: 1
+  terminationGracePeriodSeconds: 180
+  preStopSleepSeconds: 5
   slotsMax: 8
   defaultMode: cloud_host
   networkDefault: shared   # shared | isolated (pasta)
   allowLandlockFallback: false
   apiAuth: bearer    # mtls | bearer
-  existingSecret: ""   # key: supervisor-api-key (bearer) or tls bundle (mtls)
+  existingSecret: ""   # key: supervisor-api-key (bearer) or tls.crt/tls.key/ca.crt (mtls)
   defaultLimits:
     memoryMiB: 1536
     cpuMilli: 1000
@@ -64,10 +95,18 @@ supervisor:
   overlay:
     enabled: false
     image: ""        # OCI image or volume that provides /opt/harness/overlay (read-only)
+    existingClaim: ""
   podPidsLimitHint: 4096
-  resources: {}
+  resources:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+    limits:
+      cpu: 4000m
+      memory: 8Gi
   nodeSelector: {}
   tolerations: []
+  affinity: {}
 
 agentSandbox:
   enabled: false
@@ -75,17 +114,38 @@ agentSandbox:
 storage:
   enabled: true
   storageClassName: ""
-  accessMode: ReadWriteMany
+  accessMode: ReadWriteMany   # MUST be RWX for zero-split-brain cross-Pod drift
   size: 100Gi
   existingClaim: ""
 
+# Optional Helm-managed Secret creation (disabled by default; prefer existingSecret).
+# Never commit real secret values into values.yaml; supply via --set or external-secrets.
+secrets:
+  create: false
+  supervisorApiKey: ""
+  controlApiKeysJson: ""
+  turnSharedSecret: ""
+  postgresDsn: ""
+  redisUrl: ""
+
 keda:
   enabled: true
+  pollingInterval: 15
+  cooldownPeriod: 300
   minReplicaCount: 1
   maxReplicaCount: 20
   minWarmSlots: 2
   targetUtilization: 0.75
   scaleDownStabilizationSeconds: 600
+  metricsApiPath: /v1/scaler/metrics
+  valueLocation: value
+  targetValue: "1"
+  prometheus:
+    enabled: false
+    serverAddress: ""   # e.g. http://prometheus-operated.monitoring.svc.cluster.local:9090
+    metricName: harness_warm_slots_deficit
+    query: ""           # defaults to warm-slot deficit query over /metrics
+    threshold: "1"
 
 podDeletionCost:
   enabled: true

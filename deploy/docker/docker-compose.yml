@@ -1,0 +1,146 @@
+# Out-of-the-box local all-in-one stack for harness-sandbox:
+#   harness-control (:8080) + harness-supervisor (:8443, L1 security profile)
+#
+# Quick start:
+#   docker compose -f deploy/docker/docker-compose.yml up --build
+#
+# Security invariants enforced:
+# - Never runs harness-supervisor or harness-control as root (always UID 1000:1000).
+# - Never mounts host procfs or the host container runtime socket.
+# - Ephemeral local dev tokens are generated at startup into a shared volume (zero hardcoded secrets).
+# - Compatible with read_only: true root filesystems.
+
+name: harness-sandbox
+
+services:
+  # One-shot initializer that generates ephemeral local bearer tokens if absent
+  # and prepares UID 1000:1000 storage directories.
+  bootstrap-secrets:
+    image: alpine:3.21
+    user: "0:0"
+    entrypoint:
+      - /bin/sh
+      - -euo
+      - pipefail
+      - -c
+      - |
+        mkdir -p /run/harness-secrets /var/lib/harness/storage
+        if [ ! -s /run/harness-secrets/supervisor-api-key ]; then
+          head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > /run/harness-secrets/supervisor-api-key
+        fi
+        if [ ! -s /run/harness-secrets/control-api-keys.json ]; then
+          DEV_KEY="$$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+          printf '[{"key":"%s","tenantId":"default","userId":"dev-admin","subject":"dev-admin","roles":["admin","service"]}]\n' "$$DEV_KEY" \
+            > /run/harness-secrets/control-api-keys.json
+        fi
+        chown -R 1000:1000 /run/harness-secrets /var/lib/harness/storage
+        chmod 0700 /run/harness-secrets /var/lib/harness/storage
+        chmod 0600 /run/harness-secrets/supervisor-api-key /run/harness-secrets/control-api-keys.json
+    volumes:
+      - harness-secrets:/run/harness-secrets
+      - harness-storage:/var/lib/harness/storage
+    restart: "no"
+
+  # Multi-instance Sandbox Supervisor (PID 1, L1 pragmatic profile: privileged + UID 1000 + read-only rootfs).
+  harness-supervisor:
+    build:
+      context: ../..
+      dockerfile: runtime/base/Dockerfile
+    image: harness-sandbox/runtime:local
+    privileged: true
+    user: "1000:1000"
+    read_only: true
+    init: false
+    depends_on:
+      bootstrap-secrets:
+        condition: service_completed_successfully
+    environment:
+      HARNESS_SUPERVISOR_LISTEN: ":8443"
+      HARNESS_SUPERVISOR_API_AUTH: "bearer"
+      HARNESS_SUPERVISOR_API_KEY_FILE: "/run/harness/secrets/supervisor-api-key"
+      HARNESS_SLOTS_MAX: "${HARNESS_SLOTS_MAX:-8}"
+      HARNESS_STORAGE_ROOT: "/var/lib/harness/storage"
+      HARNESS_MODE: "${HARNESS_MODE:-cloud_host}"
+      HARNESS_NETWORK_DEFAULT: "${HARNESS_NETWORK_DEFAULT:-shared}"
+      ALLOW_LANDLOCK_FALLBACK: "${ALLOW_LANDLOCK_FALLBACK:-false}"
+    ports:
+      - "${HARNESS_SUPERVISOR_PORT:-8443}:8443"
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=512m
+      - /run:rw,nosuid,nodev,mode=0755,uid=1000,gid=1000
+    volumes:
+      - harness-storage:/var/lib/harness/storage
+      - harness-secrets:/run/harness/secrets:ro
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8443/healthz >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+    stop_grace_period: 30s
+    restart: unless-stopped
+
+  # Stateless Unified Control Plane (Mesh Registry + Signaling Hub + Scheduler + Autoscale).
+  harness-control:
+    build:
+      context: ../..
+      dockerfile: runtime/base/Dockerfile.control
+    image: harness-sandbox/harness-control:local
+    user: "1000:1000"
+    read_only: true
+    depends_on:
+      bootstrap-secrets:
+        condition: service_completed_successfully
+      harness-supervisor:
+        condition: service_healthy
+    environment:
+      HARNESS_CONTROL_LISTEN_ADDR: ":8080"
+      HARNESS_CONTROL_PUBLIC_BASE_URL: "${HARNESS_CONTROL_PUBLIC_BASE_URL:-http://127.0.0.1:8080}"
+      HARNESS_CONTROL_AUTH_KIND: "builtin"
+      HARNESS_CONTROL_AUTH_API_KEYS_FILE: "/run/harness/secrets/control-api-keys.json"
+      HARNESS_CONTROL_PERSIST_KIND: "memory"
+      HARNESS_CONTROL_SIGNAL_BACKEND: "embedded-ws"
+      HARNESS_CONTROL_SUPERVISOR_SERVICE: "http://harness-supervisor:8443"
+      HARNESS_CONTROL_SUPERVISOR_AUTH: "bearer"
+      HARNESS_CONTROL_SUPERVISOR_TOKEN_FILE: "/run/harness/secrets/supervisor-api-key"
+      HARNESS_CONTROL_COMPAT_PREFIXES: "/client"
+      HARNESS_CONTROL_MIN_WARM_SLOTS: "${HARNESS_CONTROL_MIN_WARM_SLOTS:-2}"
+      HARNESS_CONTROL_TARGET_UTILIZATION: "${HARNESS_CONTROL_TARGET_UTILIZATION:-0.75}"
+    ports:
+      - "${HARNESS_CONTROL_PORT:-8080}:8080"
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=64m
+    volumes:
+      - harness-secrets:/run/harness/secrets:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/healthz >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+    restart: unless-stopped
+
+  # Optional local TURN server (enable with: --profile turn).
+  coturn:
+    image: coturn/coturn:4.6.2-alpine
+    profiles:
+      - turn
+    command:
+      - -n
+      - --log-file=stdout
+      - --fingerprint
+      - --lt-cred-mech
+      - --realm=harness-sandbox.local
+      - --listening-port=3478
+      - --min-port=49152
+      - --max-port=49200
+    ports:
+      - "3478:3478/udp"
+      - "3478:3478/tcp"
+    restart: unless-stopped
+
+volumes:
+  harness-storage:
+    driver: local
+  harness-secrets:
+    driver: local

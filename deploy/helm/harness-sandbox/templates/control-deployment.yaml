@@ -1,0 +1,146 @@
+{{- if .Values.control.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "harness-sandbox.controlFullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "harness-sandbox.labels" . | nindent 4 }}
+    {{- include "harness-sandbox.controlSelectorLabels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.control.replicas }}
+  selector:
+    matchLabels:
+      {{- include "harness-sandbox.controlSelectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "harness-sandbox.labels" . | nindent 8 }}
+        {{- include "harness-sandbox.controlSelectorLabels" . | nindent 8 }}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/path: "/metrics"
+        prometheus.io/port: {{ (.Values.control.service.port | default 8080) | quote }}
+    spec:
+      serviceAccountName: {{ include "harness-sandbox.controlServiceAccountName" . }}
+      automountServiceAccountToken: {{ .Values.podDeletionCost.enabled }}
+      {{- with .Values.global.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: harness-control
+          image: {{ include "harness-sandbox.image" (dict "global" .Values.global "image" .Values.control.image "appVersion" .Chart.AppVersion) }}
+          imagePullPolicy: {{ .Values.control.image.pullPolicy | default .Values.image.pullPolicy }}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+          ports:
+            - name: http
+              containerPort: {{ .Values.control.service.port | default 8080 }}
+              protocol: TCP
+          envFrom:
+            - configMapRef:
+                name: {{ include "harness-sandbox.controlFullname" . }}-config
+          env:
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            {{- if (include "harness-sandbox.controlAuthSecretName" .) }}
+            - name: HARNESS_CONTROL_AUTH_API_KEYS_FILE
+              value: /run/harness/secrets/auth/control-api-keys.json
+            {{- end }}
+            {{- if (include "harness-sandbox.supervisorSecretName" .) }}
+            - name: HARNESS_CONTROL_SUPERVISOR_TOKEN_FILE
+              value: /run/harness/secrets/supervisor/supervisor-api-key
+            {{- end }}
+            {{- if (include "harness-sandbox.controlIceSecretName" .) }}
+            - name: HARNESS_CONTROL_TURN_SECRET_FILE
+              value: /run/harness/secrets/ice/turn-shared-secret
+            {{- end }}
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 5
+            timeoutSeconds: 3
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            {{- if (include "harness-sandbox.controlAuthSecretName" .) }}
+            - name: control-auth-secret
+              mountPath: /run/harness/secrets/auth
+              readOnly: true
+            {{- end }}
+            {{- if (include "harness-sandbox.supervisorSecretName" .) }}
+            - name: supervisor-secret
+              mountPath: /run/harness/secrets/supervisor
+              readOnly: true
+            {{- end }}
+            {{- if (include "harness-sandbox.controlIceSecretName" .) }}
+            - name: ice-secret
+              mountPath: /run/harness/secrets/ice
+              readOnly: true
+            {{- end }}
+          {{- with .Values.control.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+      volumes:
+        - name: tmp
+          emptyDir:
+            medium: Memory
+            sizeLimit: 64Mi
+        {{- if (include "harness-sandbox.controlAuthSecretName" .) }}
+        - name: control-auth-secret
+          secret:
+            secretName: {{ include "harness-sandbox.controlAuthSecretName" . }}
+            defaultMode: 0400
+        {{- end }}
+        {{- if (include "harness-sandbox.supervisorSecretName" .) }}
+        - name: supervisor-secret
+          secret:
+            secretName: {{ include "harness-sandbox.supervisorSecretName" . }}
+            defaultMode: 0400
+        {{- end }}
+        {{- if (include "harness-sandbox.controlIceSecretName" .) }}
+        - name: ice-secret
+          secret:
+            secretName: {{ include "harness-sandbox.controlIceSecretName" . }}
+            defaultMode: 0400
+        {{- end }}
+      {{- with .Values.control.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.control.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.control.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}

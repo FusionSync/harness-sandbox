@@ -1,0 +1,2233 @@
+openapi: 3.1.0
+info:
+  title: harness-control Unified Control Plane API
+  version: 1.0.0
+  summary: DeviceNet Mesh Control Plane, Sandbox Scheduler, Click-to-Wake, KEDA Autoscale, and Compat Wire Protocol
+  description: >
+    Authoritative OpenAPI 3.1 specification for `harness-control`, aligned 1:1 with
+    `internal/control/api`, `internal/control/compat`, `pkg/sdk/controlv1`, and `pkg/sdk/meshv1`.
+    Covers northbound camelCase `/v1/*` endpoints, snake_case `/v1/mesh/*` DeviceNet wire
+    endpoints, legacy `/client/*` compatibility endpoints (with HTTP 202->200 waking mapping
+    and `X-Access-Token` / `X-Auth-Token` header normalization), and signed outbound webhooks.
+  license:
+    name: Apache-2.0
+    identifier: Apache-2.0
+
+servers:
+  - url: http://127.0.0.1:8080
+    description: Local control plane instance
+  - url: https://control.harness-sandbox.example.com
+    description: Production control plane endpoint
+
+tags:
+  - name: Health
+    description: Unauthenticated Kubernetes liveness, readiness, and Prometheus metrics
+  - name: Pairing
+    description: Builtin `--pair` edge node enrollment
+  - name: Sandboxes
+    description: Sandbox business intents, lifecycle actions, and sticky data-plane proxy/tunnel
+  - name: Nodes
+    description: Unified MeshNode projection (camelCase northbound API)
+  - name: Grants
+    description: Cross-user node sharing grants and signed Ed25519 role tickets
+  - name: Supervisors
+    description: Supervisor pool registration and capacity heartbeats
+  - name: Autoscale
+    description: KEDA metrics-api payload, warm-slot deficit summary, and pod-deletion-cost
+  - name: Signaling
+    description: Real-time WebSocket signaling channel
+  - name: MeshV1
+    description: DeviceNet wire protocol under `/v1/mesh/*` (snake_case JSON)
+  - name: Compat
+    description: Legacy wire-compatible prefix `/client/*` (byte-identical to `/v1/mesh/*`, maps signal 202->200 ok)
+
+paths:
+  # ---------------------------------------------------------------------------
+  # Health & Observability
+  # ---------------------------------------------------------------------------
+  /healthz:
+    get:
+      tags: [Health]
+      operationId: getHealthz
+      summary: Liveness probe
+      security: []
+      responses:
+        "200":
+          description: Control plane is alive
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status:
+                    type: string
+                    const: ok
+
+  /readyz:
+    get:
+      tags: [Health]
+      operationId: getReadyz
+      summary: Readiness probe
+      security: []
+      responses:
+        "200":
+          description: Control plane is ready
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status:
+                    type: string
+                    const: ready
+
+  /metrics:
+    get:
+      tags: [Health]
+      operationId: getRootMetrics
+      summary: Prometheus text exposition metrics (root alias)
+      security: []
+      responses:
+        "200":
+          description: Prometheus exposition format
+          content:
+            text/plain:
+              schema:
+                type: string
+
+  /v1/metrics:
+    get:
+      tags: [Health]
+      operationId: getV1Metrics
+      summary: Prometheus text exposition metrics
+      security: []
+      responses:
+        "200":
+          description: Prometheus exposition format
+          content:
+            text/plain:
+              schema:
+                type: string
+
+  # ---------------------------------------------------------------------------
+  # WebSocket Signaling Hub
+  # ---------------------------------------------------------------------------
+  /v1/signal/ws:
+    get:
+      tags: [Signaling]
+      operationId: connectSignalWS
+      summary: Connect to embedded WebSocket signaling hub
+      description: Upgrades to a WebSocket channel authenticated by the short-lived channel `token` returned by `/v1/mesh/devicenet/register` or `/v1/mesh/devicenet/token`.
+      security: []
+      parameters:
+        - name: token
+          in: query
+          required: false
+          description: "Signed signaling channel token (also accepted via Authorization Bearer header)"
+          schema:
+            type: string
+      responses:
+        "101":
+          description: Switching Protocols (WebSocket established)
+        "401":
+          $ref: "#/components/responses/Error"
+
+  /v1/mesh/signal/ws:
+    get:
+      tags: [Signaling]
+      operationId: connectMeshSignalWS
+      summary: Connect to embedded WebSocket signaling hub (mesh prefix alias)
+      security: []
+      parameters:
+        - name: token
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        "101":
+          description: Switching Protocols (WebSocket established)
+        "401":
+          $ref: "#/components/responses/Error"
+
+  # ---------------------------------------------------------------------------
+  # Builtin Device Pairing
+  # ---------------------------------------------------------------------------
+  /v1/pair/start:
+    post:
+      tags: [Pairing]
+      operationId: startPairing
+      summary: Create a one-time pairing code (`builtin` auth only)
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                ttlSeconds:
+                  type: integer
+                  minimum: 1
+                  default: 300
+      responses:
+        "200":
+          description: Pairing code created
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, expiresAt]
+                properties:
+                  code:
+                    type: string
+                  expiresAt:
+                    type: string
+                    format: date-time
+        "401":
+          $ref: "#/components/responses/Error"
+        "501":
+          $ref: "#/components/responses/Error"
+
+  /v1/pair/exchange:
+    post:
+      tags: [Pairing]
+      operationId: exchangePairingCode
+      summary: Exchange a one-time pairing code for an Ed25519 JWT
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                code:
+                  type: string
+                nodeId:
+                  type: string
+                ttlSeconds:
+                  type: integer
+                  minimum: 0
+      responses:
+        "200":
+          description: Issued node credentials
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [token, tenantId, userId, subject, expiresAt]
+                properties:
+                  token:
+                    type: string
+                  tenantId:
+                    type: string
+                  userId:
+                    type: string
+                  subject:
+                    type: string
+                  expiresAt:
+                    type: string
+                    format: date-time
+        "401":
+          $ref: "#/components/responses/Error"
+
+  # ---------------------------------------------------------------------------
+  # Sandbox Intents, Lifecycle & Sticky Data-Plane Proxy
+  # ---------------------------------------------------------------------------
+  /v1/intents:
+    post:
+      tags: [Sandboxes]
+      operationId: upsertIntent
+      summary: Idempotently create or update a sandbox business intent
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SandboxIntent"
+      responses:
+        "200":
+          description: Current observed view after upserting intent
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SandboxView"
+        "400":
+          $ref: "#/components/responses/Error"
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+
+  /v1/sandboxes:
+    get:
+      tags: [Sandboxes]
+      operationId: listSandboxes
+      summary: List sandboxes visible to the authenticated principal
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: cursor
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+      responses:
+        "200":
+          description: Paginated sandbox views
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [sandboxes, nextCursor]
+                properties:
+                  sandboxes:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/SandboxView"
+                  nextCursor:
+                    type: string
+        "401":
+          $ref: "#/components/responses/Error"
+
+  /v1/sandboxes/{id}:
+    parameters:
+      - $ref: "#/components/parameters/SandboxId"
+    get:
+      tags: [Sandboxes]
+      operationId: getSandbox
+      summary: Get observed state and placement of a sandbox
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Observed sandbox view
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SandboxView"
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+
+  /v1/sandboxes/{id}/ensure:
+    parameters:
+      - $ref: "#/components/parameters/SandboxId"
+    post:
+      tags: [Sandboxes]
+      operationId: ensureSandbox
+      summary: Schedule and ensure a sandbox is running on a supervisor Pod
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Active sandbox view with placement and fencing epoch
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SandboxView"
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+        "410":
+          $ref: "#/components/responses/Error"
+        "503":
+          $ref: "#/components/responses/Error"
+
+  /v1/sandboxes/{id}/suspend:
+    parameters:
+      - $ref: "#/components/parameters/SandboxId"
+    post:
+      tags: [Sandboxes]
+      operationId: suspendSandbox
+      summary: Suspend a running sandbox (preserves storage and MeshNode standby entry)
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          $ref: "#/components/responses/OkResponse"
+        "401":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+
+  /v1/sandboxes/{id}/stop:
+    parameters:
+      - $ref: "#/components/parameters/SandboxId"
+    post:
+      tags: [Sandboxes]
+      operationId: stopSandbox
+      summary: Stop a sandbox and set desired intent to Stopped
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          $ref: "#/components/responses/OkResponse"
+        "401":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+
+  /v1/sandboxes/{id}/revoke:
+    parameters:
+      - $ref: "#/components/parameters/SandboxId"
+    post:
+      tags: [Sandboxes]
+      operationId: revokeSandboxPost
+      summary: Immediately revoke a sandbox and sever all live proxy/WS streams (<2s)
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          $ref: "#/components/responses/OkResponse"
+        "401":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+    delete:
+      tags: [Sandboxes]
+      operationId: revokeSandboxDelete
+      summary: Immediately revoke a sandbox (DELETE alias)
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          $ref: "#/components/responses/OkResponse"
+        "401":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+
+  /v1/sandboxes/{id}/proxy/{path}:
+    parameters:
+      - $ref: "#/components/parameters/SandboxId"
+      - $ref: "#/components/parameters/ProxySubPath"
+    get:
+      $ref: "#/components/pathItems/ControlProxyOps/get"
+    post:
+      $ref: "#/components/pathItems/ControlProxyOps/post"
+    put:
+      $ref: "#/components/pathItems/ControlProxyOps/put"
+    patch:
+      $ref: "#/components/pathItems/ControlProxyOps/patch"
+    delete:
+      $ref: "#/components/pathItems/ControlProxyOps/delete"
+    head:
+      $ref: "#/components/pathItems/ControlProxyOps/head"
+    options:
+      $ref: "#/components/pathItems/ControlProxyOps/options"
+
+  /v1/tunnel/{id}/{path}:
+    parameters:
+      - $ref: "#/components/parameters/SandboxId"
+      - $ref: "#/components/parameters/ProxySubPath"
+    get:
+      $ref: "#/components/pathItems/ControlProxyOps/get"
+    post:
+      $ref: "#/components/pathItems/ControlProxyOps/post"
+    put:
+      $ref: "#/components/pathItems/ControlProxyOps/put"
+    patch:
+      $ref: "#/components/pathItems/ControlProxyOps/patch"
+    delete:
+      $ref: "#/components/pathItems/ControlProxyOps/delete"
+    head:
+      $ref: "#/components/pathItems/ControlProxyOps/head"
+    options:
+      $ref: "#/components/pathItems/ControlProxyOps/options"
+
+  # ---------------------------------------------------------------------------
+  # Unified MeshNode Projection (camelCase)
+  # ---------------------------------------------------------------------------
+  /v1/nodes:
+    get:
+      tags: [Nodes]
+      operationId: listNodes
+      summary: List MeshNodes (owned and shared) visible to the caller
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: List of MeshNode views
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [nodes, nextCursor]
+                properties:
+                  nodes:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/NodeView"
+                  nextCursor:
+                    type: string
+        "401":
+          $ref: "#/components/responses/Error"
+
+  /v1/nodes/{nodeId}:
+    parameters:
+      - name: nodeId
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      tags: [Nodes]
+      operationId: getNode
+      summary: Get one MeshNode by ID
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: MeshNode view
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NodeView"
+        "401":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+
+  # ---------------------------------------------------------------------------
+  # Cross-User Grants & Role Tickets
+  # ---------------------------------------------------------------------------
+  /v1/grants:
+    get:
+      tags: [Grants]
+      operationId: listGrants
+      summary: List sharing grants owned by or granted to the caller
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: List of grants
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [grants]
+                properties:
+                  grants:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Grant"
+        "401":
+          $ref: "#/components/responses/Error"
+    post:
+      tags: [Grants]
+      operationId: createGrant
+      summary: Grant another principal access to an owned node
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateGrantRequest"
+      responses:
+        "201":
+          description: Grant created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Grant"
+        "400":
+          $ref: "#/components/responses/Error"
+        "401":
+          $ref: "#/components/responses/Error"
+
+  /v1/grants/ticket:
+    post:
+      tags: [Grants]
+      operationId: issueGrantTicket
+      summary: Issue a signed Ed25519 role ticket for Gatekeeper authorization
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/IssueTicketRequest"
+      responses:
+        "200":
+          description: Signed role ticket and verified claims
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ticket, claims]
+                properties:
+                  ticket:
+                    type: string
+                  claims:
+                    $ref: "#/components/schemas/TicketClaims"
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+
+  /v1/grants/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+    delete:
+      tags: [Grants]
+      operationId: revokeGrant
+      summary: Revoke an existing sharing grant
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          $ref: "#/components/responses/OkResponse"
+        "401":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+
+  # ---------------------------------------------------------------------------
+  # Supervisor Pool Registry
+  # ---------------------------------------------------------------------------
+  /v1/supervisors:
+    get:
+      tags: [Supervisors]
+      operationId: listSupervisors
+      summary: List registered harness-supervisor Pods in the scheduler pool
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Registered supervisor Pods
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [supervisors]
+                properties:
+                  supervisors:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/SupervisorNode"
+        "401":
+          $ref: "#/components/responses/Error"
+
+  /v1/supervisors/register:
+    post:
+      tags: [Supervisors]
+      operationId: registerSupervisor
+      summary: Register a supervisor Pod with the scheduler pool (service/admin role)
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [pod, baseUrl]
+              properties:
+                pod:
+                  type: string
+                baseUrl:
+                  type: string
+                  format: uri
+                backend:
+                  $ref: "#/components/schemas/Pool"
+      responses:
+        "200":
+          $ref: "#/components/responses/OkResponse"
+        "400":
+          $ref: "#/components/responses/Error"
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+
+  /v1/supervisors/heartbeat:
+    post:
+      tags: [Supervisors]
+      operationId: heartbeatSupervisor
+      summary: Report supervisor Pod capacity heartbeat (service/admin role)
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [pod, capacity]
+              properties:
+                pod:
+                  type: string
+                baseUrl:
+                  type: string
+                  format: uri
+                capacity:
+                  $ref: "#/components/schemas/SupervisorCapacity"
+      responses:
+        "200":
+          $ref: "#/components/responses/OkResponse"
+        "400":
+          $ref: "#/components/responses/Error"
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+
+  # ---------------------------------------------------------------------------
+  # Autoscale / KEDA Metrics API
+  # ---------------------------------------------------------------------------
+  /v1/scaler/metrics:
+    get:
+      tags: [Autoscale]
+      operationId: getScalerMetrics
+      summary: 'KEDA metrics-api payload (valueLocation: "value")'
+      description: Computes desired Supervisor Pool replicas from warm-slot watermark, target utilization, and pending Click-to-Wake requests.
+      security: []
+      responses:
+        "200":
+          description: KEDA metrics-api response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ScalerMetrics"
+
+  /v1/autoscale/metrics:
+    get:
+      tags: [Autoscale]
+      operationId: getAutoscaleSummary
+      summary: Detailed cluster autoscale summary including warm-slot deficit and deletion costs
+      security: []
+      responses:
+        "200":
+          description: Autoscale pool summary
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PoolSummary"
+
+  /v1/autoscale/deletion-costs:
+    get:
+      tags: [Autoscale]
+      operationId: getDeletionCosts
+      summary: Per-Pod `controller.kubernetes.io/pod-deletion-cost` values (`active_slots*100 + active_turns*1000`)
+      security: []
+      responses:
+        "200":
+          description: Map of Pod name to deletion cost integer
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [deletionCosts]
+                properties:
+                  deletionCosts:
+                    type: object
+                    additionalProperties:
+                      type: integer
+
+  # ---------------------------------------------------------------------------
+  # DeviceNet Mesh Wire Protocol (/v1/mesh/*, snake_case)
+  # ---------------------------------------------------------------------------
+  /v1/mesh/devicenet/challenge:
+    post:
+      $ref: "#/components/pathItems/MeshChallenge/post"
+  /v1/mesh/devicenet/register:
+    post:
+      $ref: "#/components/pathItems/MeshRegister/post"
+  /v1/mesh/devicenet/endpoints:
+    post:
+      $ref: "#/components/pathItems/MeshEndpoints/post"
+  /v1/mesh/devicenet/ready:
+    post:
+      $ref: "#/components/pathItems/MeshReady/post"
+  /v1/mesh/devicenet/token:
+    post:
+      $ref: "#/components/pathItems/MeshToken/post"
+  /v1/mesh/devicenet/ice_servers:
+    post:
+      $ref: "#/components/pathItems/MeshICEServers/post"
+  /v1/mesh/devicenet/devices:
+    get:
+      $ref: "#/components/pathItems/MeshDevices/get"
+    post:
+      $ref: "#/components/pathItems/MeshDevices/post"
+  /v1/mesh/devicenet/signal:
+    post:
+      tags: [MeshV1]
+      operationId: meshV1Signal
+      summary: Relay signaling message to a target node (supports Click-to-Wake 202)
+      description: >
+        When the target is a `suspended` cloud/agent sandbox with `Active` intent,
+        holds the signal (TTL 30s), triggers sandbox ensure, and returns HTTP `202`
+        with `{ ok: true, waking: true, retry_after_ms: 1500 }`.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MeshSignalRequest"
+      responses:
+        "200":
+          description: Signal delivered immediately
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MeshSignalResponse"
+        "202":
+          description: Target sandbox is waking; signal held for redelivery upon ready
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MeshSignalResponse"
+        "400":
+          $ref: "#/components/responses/Error"
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+  /v1/mesh/devicenet/close:
+    post:
+      $ref: "#/components/pathItems/MeshClose/post"
+  /v1/mesh/devicenet/audit/report:
+    post:
+      $ref: "#/components/pathItems/MeshAuditReport/post"
+  /v1/mesh/terminal/detail:
+    post:
+      $ref: "#/components/pathItems/MeshTerminalDetail/post"
+  /v1/mesh/terminal/update:
+    post:
+      $ref: "#/components/pathItems/MeshTerminalUpdate/post"
+  /v1/mesh/terminal/report/register:
+    post:
+      $ref: "#/components/pathItems/MeshReportRegister/post"
+  /v1/mesh/terminal/report/heartbeat:
+    post:
+      $ref: "#/components/pathItems/MeshReportHeartbeat/post"
+  /v1/mesh/terminal/report/close:
+    post:
+      $ref: "#/components/pathItems/MeshReportClose/post"
+
+  # ---------------------------------------------------------------------------
+  # Legacy Wire-Compatible Prefix (/client/*, mounted by internal/control/compat)
+  # ---------------------------------------------------------------------------
+  /client/devicenet/challenge:
+    post:
+      tags: [Compat]
+      operationId: compatChallenge
+      summary: Legacy compat alias for `/v1/mesh/devicenet/challenge`
+      security:
+        - bearerAuth: []
+        - legacyAccessToken: []
+        - legacyAuthToken: []
+      requestBody:
+        $ref: "#/components/pathItems/MeshChallenge/post/requestBody"
+      responses:
+        $ref: "#/components/pathItems/MeshChallenge/post/responses"
+  /client/devicenet/register:
+    post:
+      tags: [Compat]
+      operationId: compatRegister
+      summary: Legacy compat alias for `/v1/mesh/devicenet/register`
+      security:
+        - bearerAuth: []
+        - legacyAccessToken: []
+        - legacyAuthToken: []
+      requestBody:
+        $ref: "#/components/pathItems/MeshRegister/post/requestBody"
+      responses:
+        $ref: "#/components/pathItems/MeshRegister/post/responses"
+  /client/devicenet/endpoints:
+    post:
+      tags: [Compat]
+      operationId: compatEndpoints
+      summary: Legacy compat alias for `/v1/mesh/devicenet/endpoints`
+      security:
+        - bearerAuth: []
+        - legacyAccessToken: []
+        - legacyAuthToken: []
+      requestBody:
+        $ref: "#/components/pathItems/MeshEndpoints/post/requestBody"
+      responses:
+        $ref: "#/components/pathItems/MeshEndpoints/post/responses"
+  /client/devicenet/ready:
+    post:
+      tags: [Compat]
+      operationId: compatReady
+      summary: Legacy compat alias for `/v1/mesh/devicenet/ready`
+      security:
+        - bearerAuth: []
+        - legacyAccessToken: []
+        - legacyAuthToken: []
+      requestBody:
+        $ref: "#/components/pathItems/MeshReady/post/requestBody"
+      responses:
+        $ref: "#/components/pathItems/MeshReady/post/responses"
+  /client/devicenet/token:
+    post:
+      tags: [Compat]
+      operationId: compatToken
+      summary: Legacy compat alias for `/v1/mesh/devicenet/token`
+      security:
+        - bearerAuth: []
+        - legacyAccessToken: []
+        - legacyAuthToken: []
+      requestBody:
+        $ref: "#/components/pathItems/MeshToken/post/requestBody"
+      responses:
+        $ref: "#/components/pathItems/MeshToken/post/responses"
+  /client/devicenet/ice_servers:
+    post:
+      tags: [Compat]
+      operationId: compatICEServers
+      summary: Legacy compat alias for `/v1/mesh/devicenet/ice_servers`
+      security:
+        - bearerAuth: []
+        - legacyAccessToken: []
+        - legacyAuthToken: []
+      requestBody:
+        $ref: "#/components/pathItems/MeshICEServers/post/requestBody"
+      responses:
+        $ref: "#/components/pathItems/MeshICEServers/post/responses"
+  /client/devicenet/devices:
+    get:
+      tags: [Compat]
+      operationId: compatDevicesGet
+      summary: Legacy compat alias for `GET /v1/mesh/devicenet/devices`
+      security:
+        - bearerAuth: []
+        - legacyAccessToken: []
+        - legacyAuthToken: []
+      responses:
+        $ref: "#/components/pathItems/MeshDevices/get/responses"
+    post:
+      tags: [Compat]
+      operationId: compatDevicesPost
+      summary: Legacy compat alias for `POST /v1/mesh/devicenet/devices`
+      security:
+        - bearerAuth: []
+        - legacyAccessToken: []
+        - legacyAuthToken: []
+      responses:
+        $ref: "#/components/pathItems/MeshDevices/post/responses"
+  /client/devicenet/signal:
+    post:
+      tags: [Compat]
+      operationId: compatSignal
+      summary: Legacy compat alias for `/v1/mesh/devicenet/signal` (maps 202 waking -> 200 ok)
+      description: 'Transparently intercepts HTTP 202 Click-to-Wake responses and maps them to HTTP 200 {"ok": true} so shipped clients continue working without modification.'
+      security:
+        - bearerAuth: []
+        - legacyAccessToken: []
+        - legacyAuthToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MeshSignalRequest"
+      responses:
+        "200":
+          description: Signal delivered or wake initiated (mapped from 202 to 200 ok)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok]
+                properties:
+                  ok:
+                    type: boolean
+                    const: true
+        "400":
+          $ref: "#/components/responses/Error"
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+  /client/devicenet/close:
+    post:
+      tags: [Compat]
+      operationId: compatClose
+      summary: Legacy compat alias for `/v1/mesh/devicenet/close`
+      security:
+        - bearerAuth: []
+        - legacyAccessToken: []
+        - legacyAuthToken: []
+      requestBody:
+        $ref: "#/components/pathItems/MeshClose/post/requestBody"
+      responses:
+        $ref: "#/components/pathItems/MeshClose/post/responses"
+  /client/devicenet/audit/report:
+    post:
+      tags: [Compat]
+      operationId: compatAuditReport
+      summary: Legacy compat alias for `/v1/mesh/devicenet/audit/report`
+      security:
+        - bearerAuth: []
+        - legacyAccessToken: []
+        - legacyAuthToken: []
+      requestBody:
+        $ref: "#/components/pathItems/MeshAuditReport/post/requestBody"
+      responses:
+        $ref: "#/components/pathItems/MeshAuditReport/post/responses"
+  /client/terminal/detail:
+    post:
+      tags: [Compat]
+      operationId: compatTerminalDetail
+      summary: Legacy compat alias for `/v1/mesh/terminal/detail`
+      security:
+        - bearerAuth: []
+        - legacyAccessToken: []
+        - legacyAuthToken: []
+      requestBody:
+        $ref: "#/components/pathItems/MeshTerminalDetail/post/requestBody"
+      responses:
+        $ref: "#/components/pathItems/MeshTerminalDetail/post/responses"
+  /client/terminal/update:
+    post:
+      tags: [Compat]
+      operationId: compatTerminalUpdate
+      summary: Legacy compat alias for `/v1/mesh/terminal/update`
+      security:
+        - bearerAuth: []
+        - legacyAccessToken: []
+        - legacyAuthToken: []
+      requestBody:
+        $ref: "#/components/pathItems/MeshTerminalUpdate/post/requestBody"
+      responses:
+        $ref: "#/components/pathItems/MeshTerminalUpdate/post/responses"
+  /client/terminal/report/register:
+    post:
+      tags: [Compat]
+      operationId: compatReportRegister
+      summary: Legacy compat alias for `/v1/mesh/terminal/report/register`
+      security:
+        - bearerAuth: []
+        - legacyAccessToken: []
+        - legacyAuthToken: []
+      requestBody:
+        $ref: "#/components/pathItems/MeshReportRegister/post/requestBody"
+      responses:
+        $ref: "#/components/pathItems/MeshReportRegister/post/responses"
+  /client/terminal/report/heartbeat:
+    post:
+      tags: [Compat]
+      operationId: compatReportHeartbeat
+      summary: Legacy compat alias for `/v1/mesh/terminal/report/heartbeat`
+      security:
+        - bearerAuth: []
+        - legacyAccessToken: []
+        - legacyAuthToken: []
+      requestBody:
+        $ref: "#/components/pathItems/MeshReportHeartbeat/post/requestBody"
+      responses:
+        $ref: "#/components/pathItems/MeshReportHeartbeat/post/responses"
+  /client/terminal/report/close:
+    post:
+      tags: [Compat]
+      operationId: compatReportClose
+      summary: Legacy compat alias for `/v1/mesh/terminal/report/close`
+      security:
+        - bearerAuth: []
+        - legacyAccessToken: []
+        - legacyAuthToken: []
+      requestBody:
+        $ref: "#/components/pathItems/MeshReportClose/post/requestBody"
+      responses:
+        $ref: "#/components/pathItems/MeshReportClose/post/responses"
+
+webhooks:
+  harnessEvent:
+    post:
+      summary: Signed outbound webhook event
+      description: >
+        Delivered at-least-once to configured webhook subscribers.
+        Signature header `X-Harness-Webhook-Signature` equals
+        `hex(HMAC-SHA256(secret, X-Harness-Webhook-Timestamp + "." + rawBody))`.
+      parameters:
+        - name: X-Harness-Webhook-Id
+          in: header
+          required: true
+          schema:
+            type: string
+        - name: X-Harness-Webhook-Timestamp
+          in: header
+          required: true
+          schema:
+            type: string
+        - name: X-Harness-Webhook-Signature
+          in: header
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WebhookEvent"
+      responses:
+        "200":
+          description: Webhook acknowledged
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: Normalized by configured `AuthProvider` (`builtin`, `oidc`, `jwt-jwks`, or `introspect`).
+    legacyAccessToken:
+      type: apiKey
+      in: header
+      name: X-Access-Token
+      description: Legacy header normalized to Bearer token on compat prefixes.
+    legacyAuthToken:
+      type: apiKey
+      in: header
+      name: X-Auth-Token
+      description: Legacy header normalized to Bearer token on compat prefixes.
+
+  parameters:
+    SandboxId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        minLength: 1
+    ProxySubPath:
+      name: path
+      in: path
+      required: true
+      schema:
+        type: string
+
+  responses:
+    OkResponse:
+      description: Operation succeeded
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [ok]
+            properties:
+              ok:
+                type: boolean
+                const: true
+    Error:
+      description: Machine-readable error payload
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+
+  pathItems:
+    ControlProxyOps:
+      get:
+        tags: [Sandboxes]
+        summary: Proxy HTTP GET or WebSocket Upgrade to sandbox (auto-wakes if suspended)
+        security:
+          - bearerAuth: []
+        responses:
+          "101":
+            description: Switching Protocols (WebSocket upgraded)
+          "200":
+            description: Proxied upstream response
+          "401":
+            $ref: "#/components/responses/Error"
+          "403":
+            $ref: "#/components/responses/Error"
+          "410":
+            $ref: "#/components/responses/Error"
+          "502":
+            $ref: "#/components/responses/Error"
+      post:
+        tags: [Sandboxes]
+        summary: Proxy HTTP POST to sandbox
+        security:
+          - bearerAuth: []
+        responses:
+          "200":
+            description: Proxied upstream response
+      put:
+        tags: [Sandboxes]
+        summary: Proxy HTTP PUT to sandbox
+        security:
+          - bearerAuth: []
+        responses:
+          "200":
+            description: Proxied upstream response
+      patch:
+        tags: [Sandboxes]
+        summary: Proxy HTTP PATCH to sandbox
+        security:
+          - bearerAuth: []
+        responses:
+          "200":
+            description: Proxied upstream response
+      delete:
+        tags: [Sandboxes]
+        summary: Proxy HTTP DELETE to sandbox
+        security:
+          - bearerAuth: []
+        responses:
+          "200":
+            description: Proxied upstream response
+      head:
+        tags: [Sandboxes]
+        summary: Proxy HTTP HEAD to sandbox
+        security:
+          - bearerAuth: []
+        responses:
+          "200":
+            description: Proxied upstream response
+      options:
+        tags: [Sandboxes]
+        summary: Proxy HTTP OPTIONS to sandbox
+        security:
+          - bearerAuth: []
+        responses:
+          "200":
+            description: Proxied upstream response
+
+    MeshChallenge:
+      post:
+        tags: [MeshV1]
+        operationId: meshV1Challenge
+        summary: Request a cryptographic challenge nonce for device registration
+        security:
+          - bearerAuth: []
+        requestBody:
+          required: true
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MeshChallengeRequest"
+        responses:
+          "200":
+            description: Challenge nonce issued
+            content:
+              application/json:
+                schema:
+                  $ref: "#/components/schemas/MeshChallengeResponse"
+          "401":
+            $ref: "#/components/responses/Error"
+
+    MeshRegister:
+      post:
+        tags: [MeshV1]
+        operationId: meshV1Register
+        summary: Register or re-register a DeviceNet node with a signed challenge nonce
+        security:
+          - bearerAuth: []
+        requestBody:
+          required: true
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MeshRegisterRequest"
+        responses:
+          "200":
+            description: Node registered with signaling channel token, ICE servers, and relays
+            content:
+              application/json:
+                schema:
+                  $ref: "#/components/schemas/MeshRegisterResponse"
+          "400":
+            $ref: "#/components/responses/Error"
+          "401":
+            $ref: "#/components/responses/Error"
+
+    MeshEndpoints:
+      post:
+        tags: [MeshV1]
+        operationId: meshV1Endpoints
+        summary: Update observed multiaddr endpoints for a node
+        security:
+          - bearerAuth: []
+        requestBody:
+          required: true
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MeshEndpointsRequest"
+        responses:
+          "200":
+            $ref: "#/components/responses/OkResponse"
+          "409":
+            $ref: "#/components/responses/Error"
+
+    MeshReady:
+      post:
+        tags: [MeshV1]
+        operationId: meshV1Ready
+        summary: Mark a registered node ready for inbound connections (triggers Click-to-Wake redelivery)
+        security:
+          - bearerAuth: []
+        requestBody:
+          required: true
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MeshReadyRequest"
+        responses:
+          "200":
+            $ref: "#/components/responses/OkResponse"
+          "409":
+            $ref: "#/components/responses/Error"
+
+    MeshToken:
+      post:
+        tags: [MeshV1]
+        operationId: meshV1Token
+        summary: Refresh real-time signaling channel credentials
+        security:
+          - bearerAuth: []
+        requestBody:
+          required: false
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  terminal_id:
+                    type: string
+        responses:
+          "200":
+            description: Fresh signaling channel credential
+            content:
+              application/json:
+                schema:
+                  $ref: "#/components/schemas/MeshTokenResponse"
+          "401":
+            $ref: "#/components/responses/Error"
+
+    MeshICEServers:
+      post:
+        tags: [MeshV1]
+        operationId: meshV1ICEServers
+        summary: Issue fresh TURN REST HMAC-SHA1 ICE server credentials
+        security:
+          - bearerAuth: []
+        requestBody:
+          required: false
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  terminal_id:
+                    type: string
+        responses:
+          "200":
+            description: Fresh ICE servers
+            content:
+              application/json:
+                schema:
+                  $ref: "#/components/schemas/MeshICEServersResponse"
+          "401":
+            $ref: "#/components/responses/Error"
+
+    MeshDevices:
+      get:
+        tags: [MeshV1]
+        operationId: meshV1DevicesGet
+        summary: List visible devices (GET)
+        security:
+          - bearerAuth: []
+        responses:
+          "200":
+            description: Device list
+            content:
+              application/json:
+                schema:
+                  $ref: "#/components/schemas/MeshDevicesResponse"
+          "401":
+            $ref: "#/components/responses/Error"
+      post:
+        tags: [MeshV1]
+        operationId: meshV1DevicesPost
+        summary: List visible devices (POST)
+        security:
+          - bearerAuth: []
+        responses:
+          "200":
+            description: Device list
+            content:
+              application/json:
+                schema:
+                  $ref: "#/components/schemas/MeshDevicesResponse"
+          "401":
+            $ref: "#/components/responses/Error"
+
+    MeshClose:
+      post:
+        tags: [MeshV1]
+        operationId: meshV1Close
+        summary: Close a peer session or mark a node closed
+        security:
+          - bearerAuth: []
+        requestBody:
+          required: true
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MeshCloseRequest"
+        responses:
+          "200":
+            $ref: "#/components/responses/OkResponse"
+
+    MeshAuditReport:
+      post:
+        tags: [MeshV1]
+        operationId: meshV1AuditReport
+        summary: Submit a DeviceNet connection audit event
+        security:
+          - bearerAuth: []
+        requestBody:
+          required: true
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MeshAuditReport"
+        responses:
+          "200":
+            $ref: "#/components/responses/OkResponse"
+
+    MeshTerminalDetail:
+      post:
+        tags: [MeshV1]
+        operationId: meshV1TerminalDetail
+        summary: Fetch details of one terminal node
+        security:
+          - bearerAuth: []
+        requestBody:
+          required: true
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MeshTerminalDetailRequest"
+        responses:
+          "200":
+            description: Terminal device record
+            content:
+              application/json:
+                schema:
+                  $ref: "#/components/schemas/MeshDevice"
+          "404":
+            $ref: "#/components/responses/Error"
+
+    MeshTerminalUpdate:
+      post:
+        tags: [MeshV1]
+        operationId: meshV1TerminalUpdate
+        summary: Update terminal remote-access permission or display name
+        security:
+          - bearerAuth: []
+        requestBody:
+          required: true
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MeshTerminalUpdateRequest"
+        responses:
+          "200":
+            description: Updated terminal device record
+            content:
+              application/json:
+                schema:
+                  $ref: "#/components/schemas/MeshDevice"
+          "404":
+            $ref: "#/components/responses/Error"
+
+    MeshReportRegister:
+      post:
+        tags: [MeshV1]
+        operationId: meshV1ReportRegister
+        summary: Register a terminal boot generation for heartbeat reporting
+        security:
+          - bearerAuth: []
+        requestBody:
+          required: true
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MeshReportRegisterRequest"
+        responses:
+          "200":
+            description: Assigned terminal_id and heartbeat interval
+            content:
+              application/json:
+                schema:
+                  $ref: "#/components/schemas/MeshReportRegisterResponse"
+
+    MeshReportHeartbeat:
+      post:
+        tags: [MeshV1]
+        operationId: meshV1ReportHeartbeat
+        summary: Periodic terminal heartbeat (HTTP 409 indicates stale boot_id)
+        security:
+          - bearerAuth: []
+        requestBody:
+          required: true
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MeshReportHeartbeatRequest"
+        responses:
+          "200":
+            description: Heartbeat accepted
+            content:
+              application/json:
+                schema:
+                  $ref: "#/components/schemas/MeshReportHeartbeatResponse"
+          "409":
+            description: Stale boot_id; client MUST re-register
+            content:
+              application/json:
+                schema:
+                  $ref: "#/components/schemas/Error"
+
+    MeshReportClose:
+      post:
+        tags: [MeshV1]
+        operationId: meshV1ReportClose
+        summary: Close a terminal boot generation
+        security:
+          - bearerAuth: []
+        requestBody:
+          required: true
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MeshReportCloseRequest"
+        responses:
+          "200":
+            $ref: "#/components/responses/OkResponse"
+
+  schemas:
+    # -------------------------------------------------------------------------
+    # Northbound controlv1 schemas (camelCase)
+    # -------------------------------------------------------------------------
+    DesiredState:
+      type: string
+      enum: [Active, Stopped, Revoked]
+
+    Pool:
+      type: string
+      enum: [shared, agent-sandbox]
+
+    NodeKind:
+      type: string
+      enum: [desktop, byo_server, cloud_sandbox, agent_sandbox]
+
+    Presence:
+      type: string
+      enum: [online, offline, suspended, waking]
+
+    Owner:
+      type: object
+      required: [tenantId, userId]
+      properties:
+        tenantId:
+          type: string
+        userId:
+          type: string
+
+    SandboxLimits:
+      type: object
+      properties:
+        memoryMiB:
+          type: integer
+        cpuMilli:
+          type: integer
+        pids:
+          type: integer
+        tmpMiB:
+          type: integer
+        heapMiB:
+          type: integer
+
+    IdlePolicy:
+      type: object
+      properties:
+        suspendAfterSeconds:
+          type: integer
+
+    SandboxIntent:
+      type: object
+      required: [sandboxId, owner, mode, desired, pool, limits]
+      properties:
+        sandboxId:
+          type: string
+        owner:
+          $ref: "#/components/schemas/Owner"
+        mode:
+          type: string
+          enum: [cloud_host, autonomous_agent, standalone_pair]
+        desired:
+          $ref: "#/components/schemas/DesiredState"
+        pool:
+          $ref: "#/components/schemas/Pool"
+        limits:
+          $ref: "#/components/schemas/SandboxLimits"
+        network:
+          type: string
+          enum: [shared, isolated]
+        idle:
+          $ref: "#/components/schemas/IdlePolicy"
+        pluginContext:
+          description: Opaque JSON payload forwarded untouched to overlay plugins
+        labels:
+          type: object
+          additionalProperties:
+            type: string
+
+    SandboxView:
+      type: object
+      required: [sandboxId, owner, desired, observed, generation, leaseEpoch, updatedAt]
+      properties:
+        sandboxId:
+          type: string
+        owner:
+          $ref: "#/components/schemas/Owner"
+        desired:
+          $ref: "#/components/schemas/DesiredState"
+        observed:
+          type: string
+          enum: [Free, Preparing, Starting, Ready, Busy, Draining, Stopping, Revoking, Failed]
+        generation:
+          type: integer
+          format: int64
+        leaseEpoch:
+          type: integer
+          format: int64
+        pod:
+          type: string
+        slot:
+          type: integer
+        nodeId:
+          type: string
+        tunnelBase:
+          type: string
+        updatedAt:
+          type: string
+          format: date-time
+
+    SandboxRef:
+      type: object
+      required: [sandboxId, pool, intent]
+      properties:
+        sandboxId:
+          type: string
+        pool:
+          $ref: "#/components/schemas/Pool"
+        intent:
+          $ref: "#/components/schemas/DesiredState"
+
+    NodeView:
+      type: object
+      required:
+        - nodeId
+        - deviceNetId
+        - publicKey
+        - kind
+        - owner
+        - allowRemoteAccess
+        - presence
+        - configVersion
+        - lastSeenAt
+        - leaseExpiresAt
+      properties:
+        nodeId:
+          type: string
+        deviceNetId:
+          type: string
+        publicKey:
+          type: string
+        kind:
+          $ref: "#/components/schemas/NodeKind"
+        owner:
+          $ref: "#/components/schemas/Owner"
+        displayName:
+          type: string
+        hostname:
+          type: string
+        capabilities:
+          type: array
+          items:
+            type: string
+        endpoints:
+          type: array
+          items:
+            type: string
+        allowRemoteAccess:
+          type: boolean
+        presence:
+          $ref: "#/components/schemas/Presence"
+        bootId:
+          type: string
+        configVersion:
+          type: integer
+          format: int64
+        lastSeenAt:
+          type: string
+          format: date-time
+        leaseExpiresAt:
+          type: string
+          format: date-time
+        sandboxRef:
+          $ref: "#/components/schemas/SandboxRef"
+
+    GrantRole:
+      type: string
+      enum: [owner, app_locked, guest]
+
+    Grant:
+      type: object
+      properties:
+        ID:
+          type: string
+        Resource:
+          type: object
+          properties:
+            Owner:
+              type: object
+              properties:
+                TenantID:
+                  type: string
+                UserID:
+                  type: string
+            NodeID:
+              type: string
+        Grantee:
+          type: object
+          properties:
+            TenantID:
+              type: string
+            UserID:
+              type: string
+        Role:
+          $ref: "#/components/schemas/GrantRole"
+        Scopes:
+          type: array
+          items:
+            type: string
+        ExpiresAt:
+          type: string
+          format: date-time
+        CreatedAt:
+          type: string
+          format: date-time
+
+    CreateGrantRequest:
+      type: object
+      required: [nodeId, granteeUserId, role]
+      properties:
+        nodeId:
+          type: string
+        granteeTenantId:
+          type: string
+        granteeUserId:
+          type: string
+        role:
+          $ref: "#/components/schemas/GrantRole"
+        scopes:
+          type: array
+          items:
+            type: string
+        expiresAt:
+          type: string
+          format: date-time
+
+    IssueTicketRequest:
+      type: object
+      required: [nodeId]
+      properties:
+        ownerTenantId:
+          type: string
+        ownerUserId:
+          type: string
+        nodeId:
+          type: string
+        sessionId:
+          type: string
+
+    TicketClaims:
+      type: object
+      properties:
+        Node:
+          type: object
+        Subject:
+          type: object
+        Role:
+          $ref: "#/components/schemas/GrantRole"
+        AllowedSessions:
+          type: array
+          items:
+            type: string
+        AllowedPaths:
+          type: array
+          items:
+            type: string
+        ExpiresAt:
+          type: string
+          format: date-time
+
+    SupervisorCapacity:
+      type: object
+      properties:
+        slotsTotal:
+          type: integer
+        slotsUsed:
+          type: integer
+        slotsWarm:
+          type: integer
+        activeTurns:
+          type: integer
+        draining:
+          type: boolean
+        isolationLevel:
+          type: string
+          enum: [L0, L1, L1+, L2, L3]
+        memoryAvailableBytes:
+          type: integer
+          format: int64
+
+    SupervisorNode:
+      type: object
+      required: [pod, baseUrl, backend, draining, lastCapacity, lastHeartbeat]
+      properties:
+        pod:
+          type: string
+        baseUrl:
+          type: string
+          format: uri
+        backend:
+          $ref: "#/components/schemas/Pool"
+        draining:
+          type: boolean
+        lastCapacity:
+          $ref: "#/components/schemas/SupervisorCapacity"
+        lastHeartbeat:
+          type: string
+          format: date-time
+
+    ScalerMetrics:
+      type: object
+      required: [value, slotsTotal, slotsUsed, slotsWarm, activeTurns, desiredReplicas]
+      properties:
+        value:
+          type: number
+          format: double
+        slotsTotal:
+          type: integer
+        slotsUsed:
+          type: integer
+        slotsWarm:
+          type: integer
+        activeTurns:
+          type: integer
+        desiredReplicas:
+          type: integer
+
+    PoolSummary:
+      type: object
+      required:
+        - totalSlots
+        - usedSlots
+        - freeWarmSlots
+        - activeTurns
+        - pendingWakes
+        - desiredReplicas
+        - scaleDeficit
+        - deletionCosts
+      properties:
+        totalSlots:
+          type: integer
+        usedSlots:
+          type: integer
+        freeWarmSlots:
+          type: integer
+        activeTurns:
+          type: integer
+        pendingWakes:
+          type: integer
+        desiredReplicas:
+          type: integer
+        scaleDeficit:
+          type: integer
+        deletionCosts:
+          type: object
+          additionalProperties:
+            type: integer
+
+    WebhookEventType:
+      type: string
+      enum:
+        - node.online
+        - node.offline
+        - sandbox.state_changed
+        - sandbox.wake_failed
+        - metering.usage
+
+    WebhookEvent:
+      type: object
+      required: [id, type, occurredAt, owner, subject]
+      properties:
+        id:
+          type: string
+        type:
+          $ref: "#/components/schemas/WebhookEventType"
+        occurredAt:
+          type: string
+          format: date-time
+        owner:
+          $ref: "#/components/schemas/Owner"
+        subject:
+          type: string
+        data:
+          description: Event-specific JSON payload
+
+    Error:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+
+    # -------------------------------------------------------------------------
+    # DeviceNet meshv1 wire schemas (snake_case)
+    # -------------------------------------------------------------------------
+    MeshChallengeRequest:
+      type: object
+      required: [terminal_id, device_net_id, public_key]
+      properties:
+        terminal_id:
+          type: string
+        device_net_id:
+          type: string
+        public_key:
+          type: string
+
+    MeshChallengeResponse:
+      type: object
+      required: [nonce, expires_at]
+      properties:
+        nonce:
+          type: string
+          description: Base64-encoded challenge nonce
+        expires_at:
+          type: string
+          format: date-time
+
+    MeshRegisterRequest:
+      type: object
+      required: [terminal_id, device_net_id, public_key, nonce, signature, boot_id]
+      properties:
+        terminal_id:
+          type: string
+        device_net_id:
+          type: string
+        public_key:
+          type: string
+        nonce:
+          type: string
+        signature:
+          type: string
+        boot_id:
+          type: string
+        kind:
+          $ref: "#/components/schemas/NodeKind"
+        display_name:
+          type: string
+        hostname:
+          type: string
+        capabilities:
+          type: array
+          items:
+            type: string
+        endpoints:
+          type: array
+          items:
+            type: string
+
+    MeshControlPlane:
+      type: object
+      required: [websocket_url, token, expires_at]
+      properties:
+        websocket_url:
+          type: string
+          format: uri
+        token:
+          type: string
+        expires_at:
+          type: string
+          format: date-time
+
+    MeshICEServer:
+      type: object
+      required: [urls]
+      properties:
+        urls:
+          type: array
+          items:
+            type: string
+        username:
+          type: string
+        credential:
+          type: string
+
+    MeshRelayService:
+      type: object
+      required: [id, multiaddrs]
+      properties:
+        id:
+          type: string
+        multiaddrs:
+          type: array
+          items:
+            type: string
+
+    MeshRegisterResponse:
+      type: object
+      required: [control_plane, ice_servers, relay_urls, relay_services, config_version]
+      properties:
+        control_plane:
+          $ref: "#/components/schemas/MeshControlPlane"
+        ice_servers:
+          type: array
+          items:
+            $ref: "#/components/schemas/MeshICEServer"
+        relay_urls:
+          type: array
+          items:
+            type: string
+        relay_services:
+          type: array
+          items:
+            $ref: "#/components/schemas/MeshRelayService"
+        config_version:
+          type: integer
+          format: int64
+
+    MeshEndpointsRequest:
+      type: object
+      required: [terminal_id, boot_id, endpoints]
+      properties:
+        terminal_id:
+          type: string
+        boot_id:
+          type: string
+        endpoints:
+          type: array
+          items:
+            type: string
+
+    MeshReadyRequest:
+      type: object
+      required: [terminal_id, boot_id]
+      properties:
+        terminal_id:
+          type: string
+        boot_id:
+          type: string
+
+    MeshTokenResponse:
+      type: object
+      required: [control_plane]
+      properties:
+        control_plane:
+          $ref: "#/components/schemas/MeshControlPlane"
+
+    MeshICEServersResponse:
+      type: object
+      required: [ice_servers]
+      properties:
+        ice_servers:
+          type: array
+          items:
+            $ref: "#/components/schemas/MeshICEServer"
+
+    MeshDevice:
+      type: object
+      required: [terminal_id, device_net_id, kind, online, presence, allow_remote_access]
+      properties:
+        terminal_id:
+          type: string
+        device_net_id:
+          type: string
+        kind:
+          $ref: "#/components/schemas/NodeKind"
+        display_name:
+          type: string
+        hostname:
+          type: string
+        online:
+          type: boolean
+        presence:
+          $ref: "#/components/schemas/Presence"
+        allow_remote_access:
+          type: boolean
+        endpoints:
+          type: array
+          items:
+            type: string
+
+    MeshDevicesResponse:
+      type: object
+      required: [devices]
+      properties:
+        devices:
+          type: array
+          items:
+            $ref: "#/components/schemas/MeshDevice"
+
+    MeshSignalRequest:
+      type: object
+      required: [from_terminal_id, to_terminal_id, kind, payload]
+      properties:
+        from_terminal_id:
+          type: string
+        to_terminal_id:
+          type: string
+        to_boot_id:
+          type: string
+        kind:
+          type: string
+        payload:
+          description: Opaque JSON signaling payload
+        signature:
+          type: string
+
+    MeshSignalResponse:
+      type: object
+      required: [ok]
+      properties:
+        ok:
+          type: boolean
+        waking:
+          type: boolean
+        retry_after_ms:
+          type: integer
+          format: int64
+
+    MeshCloseRequest:
+      type: object
+      required: [terminal_id]
+      properties:
+        terminal_id:
+          type: string
+        peer_id:
+          type: string
+        reason:
+          type: string
+
+    MeshAuditReport:
+      type: object
+      required: [terminal_id, event, at]
+      properties:
+        terminal_id:
+          type: string
+        event:
+          type: string
+        at:
+          type: string
+          format: date-time
+        detail:
+          description: Event detail JSON payload
+
+    MeshTerminalDetailRequest:
+      type: object
+      required: [terminal_id]
+      properties:
+        terminal_id:
+          type: string
+
+    MeshTerminalUpdateRequest:
+      type: object
+      required: [terminal_id]
+      properties:
+        terminal_id:
+          type: string
+        allow_remote_access:
+          type: boolean
+        display_name:
+          type: string
+
+    MeshReportRegisterRequest:
+      type: object
+      required: [boot_id]
+      properties:
+        boot_id:
+          type: string
+        hostname:
+          type: string
+        platform:
+          type: string
+        version:
+          type: string
+        extra:
+          description: Optional opaque metadata
+
+    MeshReportRegisterResponse:
+      type: object
+      required: [terminal_id]
+      properties:
+        terminal_id:
+          type: string
+        heartbeat_interval_seconds:
+          type: integer
+
+    MeshReportHeartbeatRequest:
+      type: object
+      required: [terminal_id, boot_id]
+      properties:
+        terminal_id:
+          type: string
+        boot_id:
+          type: string
+
+    MeshReportHeartbeatResponse:
+      type: object
+      properties:
+        heartbeat_interval_seconds:
+          type: integer
+
+    MeshReportCloseRequest:
+      type: object
+      required: [boot_id]
+      properties:
+        boot_id:
+          type: string
