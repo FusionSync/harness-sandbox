@@ -14,10 +14,17 @@ go.work
 go.work.sum
 vendor/
 
-# Node (packages/harness-mesh/*)
+# Node (packages/harness-mesh/*, sdks/node/*)
 node_modules/
 *.tsbuildinfo
 packages/harness-mesh/*/lib/
+
+# Python (sdks/python/*)
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
 
 # Helm
 deploy/helm/**/charts/*.tgz

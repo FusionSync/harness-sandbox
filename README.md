@@ -9,6 +9,7 @@
 | **`harness-control` (v2 Control Plane)** | PostgreSQL 16 (pure-Go SQLite for tests/local dev), `goose/v3`, `GORM`, `Gin`, `go-redis/v9`, `gorilla/websocket` | Minimal 6-table schema (`users`, `nodes`, `relay_endpoints`, `connection_records`, `instances`, `policy_rules`); retired nodes are archived (`status='archived'`) and never hard-deleted; zero-FK `instances.node_id` loose coupling with sub-second Click-to-Wake (`WakeHook`); dynamically extensible Policy Capability Registry + Ed25519 signed policy tickets |
 | **`harness-supervisor` (Slot Supervisor)** | Go PID 1 + `bubblewrap` + `0600` UDS + `fd3` memory-only secrets | Multi-isolated DSH slots inside a fixed host container, `.harness-lock.json` CAS epoch fencing, single-entry Gatekeeper UDS, zero-false-kill idle suspend, sub-2s forced revocation |
 | **`packages/harness-mesh/*` (L1 Plugin Suite)** | TypeScript ESM (9 packages + reproducible overlay packager) | Open-source DSH plugins for device pairing, Ed25519 challenge-register, WebSocket signaling, Gatekeeper PEP, headless control, and remote sessions/files |
+| **`sdks/python` & `sdks/node` (Client SDKs)** | Python 3.10+ (`httpx` + `pydantic` v2) & Node.js 20+ TypeScript (dual ESM/CJS, zero runtime deps) | Production-grade, strongly typed client SDKs with 1:1 coverage across all 7 `harness-control` v2 business API groups, typed errors, and `Accept-Language` (`en-US` / `zh-CN`) support |
 
 ---
 
@@ -60,7 +61,16 @@ Machine-readable OpenAPI 3.1 contract: [`api/openapi/control-v1.yaml`](api/opena
 4. **Relays**: `GET|POST /v1/relays`, `PATCH|DELETE /v1/relays/:id`
 5. **Connections**: `GET /v1/connections`, `POST /v1/connections/report`
 6. **Instances & Hosts**: `GET|POST /v1/instances`, `GET|DELETE /v1/instances/:id`, `POST /v1/instances/:id/{start,suspend,stop}`, `ANY /v1/instances/:id/proxy/*path`, `GET /v1/hosts`, `POST /v1/hosts/{register,heartbeat}`
-7. **Policies**: `GET|POST /v1/policies`, `DELETE /v1/policies/:id`, `GET|POST /v1/policy/capabilities`, `POST /v1/policy/ticket`
+7. **Policies**: `GET|POST /v1/policies`, `PATCH|DELETE /v1/policies/:id`, `GET|POST /v1/policy/capabilities`, `POST /v1/policy/ticket`
+
+---
+
+## Client SDKs
+
+Official, strongly typed client SDKs mirror all 7 `harness-control` v2 business API domains (`auth`, `users`, `nodes`, `relays`, `connections`, `instances`, `policies`) and support per-client and per-call `Accept-Language` localization (`en-US` / `zh-CN`):
+
+- **Python SDK** ([`sdks/python/`](sdks/python/README.md)) — package `harness-control-sdk` (import `harness_control`), built on `httpx` and `pydantic` v2 with both synchronous (`HarnessClient`) and asynchronous (`AsyncHarnessClient`) clients for FastAPI, Django, and async workers.
+- **Node.js / TypeScript SDK** ([`sdks/node/`](sdks/node/README.md)) — package `@harness-sandbox/control-sdk`, dual ESM + CJS + `.d.ts` output using native Node 20+ `fetch` with zero runtime dependencies for Electron desktop apps, plugins, and TypeScript backends.
 
 ---
 
@@ -80,6 +90,13 @@ go test -v -race -count=1 ./internal/control/store/... ./internal/control/lease/
 node packages/harness-mesh/scripts/build-and-typecheck.mjs
 node packages/harness-mesh/scripts/verify-harness-mesh-fullstack.mjs
 node scripts/verify-fullstack-e2e.mjs
+
+# 4. Python & Node.js client SDK tests (unit + live E2E against harness-control)
+CGO_ENABLED=0 go build -o /tmp/harness-control ./cmd/harness-control
+pip install -e "sdks/python[dev]"
+HARNESS_CONTROL_BIN=/tmp/harness-control pytest sdks/python/tests
+(cd sdks/node && npm ci && npm run typecheck && npm run build && HARNESS_CONTROL_BIN=/tmp/harness-control npm test)
+rm -f /tmp/harness-control
 ```
 
 ---

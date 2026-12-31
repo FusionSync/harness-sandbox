@@ -139,6 +139,55 @@ jobs:
       - name: Ensure clean working tree
         run: test -z "$(git status --short)"
 
+  sdks-verify:
+    name: Client SDKs (Python pytest + Node.js TS build & live E2E)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go 1.23
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+          cache: true
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Build temporary harness-control binary for live SDK E2E
+        run: CGO_ENABLED=0 go build -o /tmp/harness-control ./cmd/harness-control
+
+      - name: Install and test Python SDK (sync + async + live E2E)
+        env:
+          HARNESS_CONTROL_BIN: /tmp/harness-control
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e "sdks/python[dev]"
+          pytest -v sdks/python/tests
+
+      - name: Typecheck, build, and test Node.js SDK (unit + live E2E)
+        working-directory: sdks/node
+        env:
+          HARNESS_CONTROL_BIN: /tmp/harness-control
+        run: |
+          npm ci --no-audit --no-fund
+          npm run typecheck
+          npm run build
+          npm test
+
+      - name: Clean up temporary binary and ensure clean working tree
+        run: |
+          rm -f /tmp/harness-control
+          test -z "$(git status --short)"
+
   oss-hygiene:
     name: Open-Source Hygiene & Sanitization Gate
     runs-on: ubuntu-latest
