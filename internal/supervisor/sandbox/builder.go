@@ -208,9 +208,9 @@ func buildWhitelistedEnv(spec OuterSpec) (map[string]string, []string, error) {
 	}
 
 	out := map[string]string{
-		"HOME":                      SandboxHome,
-		"DSH_HOME":                  SandboxDSHHome,
-		"PATH":                      defaultSandboxPathEnv,
+		"HOME":                     SandboxHome,
+		"DSH_HOME":                 SandboxDSHHome,
+		"PATH":                     defaultSandboxPathEnv,
 		"FUSION_MODE":              string(spec.Mode),
 		"FUSION_GATEKEEPER_SOCKET": GatekeeperSocket,
 		"FUSION_SLOT":              strconv.Itoa(spec.Slot),

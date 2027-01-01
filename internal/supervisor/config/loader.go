@@ -49,7 +49,7 @@ func Defaults() Config {
 			HeapMiB:   768,
 		},
 		Paths: Paths{
-			FusionRoot: "/opt/fusion",
+			FusionRoot:  "/opt/fusion",
 			NodeBin:     "/opt/fusion/node/bin/node",
 			DSHEntry:    "/opt/fusion/dsh/lib/bin.js",
 			Bootstrap:   "/opt/fusion/serve/bootstrap.mjs",

@@ -21,15 +21,15 @@ const (
 	EnvAPIAuth               = "FUSION_SUPERVISOR_API_AUTH"     // mtls | bearer
 	EnvAPIKeyFile            = "FUSION_SUPERVISOR_API_KEY_FILE" // bearer key file (never an env value)
 	EnvSlotsMax              = "FUSION_SLOTS_MAX"
-	EnvStorageRoot           = "FUSION_STORAGE_ROOT"    // mount sources must resolve under it
-	EnvMode                  = "FUSION_MODE"            // default mode
+	EnvStorageRoot           = "FUSION_STORAGE_ROOT"     // mount sources must resolve under it
+	EnvMode                  = "FUSION_MODE"             // default mode
 	EnvAllowLandlockFallback = "ALLOW_LANDLOCK_FALLBACK" // L3, dev only
-	EnvNetworkDefault        = "FUSION_NETWORK_DEFAULT" // shared | isolated
+	EnvNetworkDefault        = "FUSION_NETWORK_DEFAULT"  // shared | isolated
 )
 
 // Paths groups the runtime layout (docs/architecture/08 §3.3).
 type Paths struct {
-	FusionRoot string // /opt/fusion
+	FusionRoot  string // /opt/fusion
 	NodeBin     string // /opt/fusion/node/bin/node
 	DSHEntry    string // /opt/fusion/dsh/lib/bin.js
 	Bootstrap   string // /opt/fusion/serve/bootstrap.mjs
