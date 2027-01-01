@@ -2,7 +2,7 @@
 // the isolation level and resource tier (docs/architecture/08 §4.7). Layer L2.
 //
 // Probes: unshare(CLONE_NEWUSER); bwrap --unshare-user --unshare-pid --proc /proc -- true;
-// nested DSH profile inside the outer profile; /sys/fs/cgroup writability;
+// nested inner bwrap profile inside the outer profile; /sys/fs/cgroup writability;
 // landlock-run --probe; pasta --version.
 //
 // Output: Result, exported via /v1/capacity.isolationLevel and /readyz reasons.

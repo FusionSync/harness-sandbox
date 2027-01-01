@@ -209,6 +209,7 @@ func (s *HTTPServer) handleGet(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, southboundv1.SlotStatus{
 		InstanceID:     sl.SandboxID,
 		Generation:     sl.Generation,
+		Profile:        sl.Profile,
 		Slot:           sl.Index,
 		State:          sl.State,
 		Mode:           sl.Mode,
@@ -310,6 +311,8 @@ func writeMappedError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusServiceUnavailable, southboundv1.ErrorCodeDraining, err.Error())
 	case errors.Is(err, slot.ErrInvalidMount), errors.Is(err, slot.ErrInvalidSandboxID):
 		writeError(w, http.StatusBadRequest, southboundv1.ErrorCodeInvalidMount, err.Error())
+	case errors.Is(err, slot.ErrInvalidProfile):
+		writeError(w, http.StatusBadRequest, southboundv1.ErrorCodeInvalidProfile, err.Error())
 	case errors.Is(err, slot.ErrModeRejected):
 		writeError(w, http.StatusForbidden, southboundv1.ErrorCodeModeRejected, err.Error())
 	default:

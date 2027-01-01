@@ -1,0 +1,41 @@
+apiVersion: fusion.supervisor/v1
+kind: RuntimeProfile
+metadata:
+  name: static-web
+  description: Generic zero-dependency Node.js HTTP static file and health server
+  labels:
+    category: example
+    runtime: node
+command:
+  - "{{.Paths.NodeBin}}"
+  - "{{.ProfileDir}}/server.mjs"
+workingDir: /home/sandbox/workspace
+env:
+  STATIC_ROOT: "{{.Mounts.Workspace}}"
+  HOST: "127.0.0.1"
+  PORT: "{{.IngressPort}}"
+mounts:
+  app-home: /home/sandbox/.app
+  workspace: /home/sandbox/workspace
+  cache: /home/sandbox/.cache
+  shared: /home/sandbox/shared
+tmpfs:
+  - /home/sandbox/.cache
+ingress:
+  type: tcp
+  port: 0
+  auth: none
+healthCheck:
+  type: http
+  path: /healthz
+  method: GET
+  expectedStatus: 200
+  auth: none
+  readinessTimeoutSeconds: 5
+  intervalMs: 25
+resources:
+  memoryMiB: 256
+  cpuMilli: 500
+  pids: 64
+  tmpMiB: 64
+idleSuspendSeconds: 600

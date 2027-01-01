@@ -13,8 +13,8 @@ const (
 	MaskTmpfs MaskKind = "tmpfs"
 )
 
-// Mask hides one path from the inner sandbox. Target may contain $DSH_HOME,
-// expanded by the binary from its environment before calling Rewrite.
+// Mask hides one path from the inner sandbox. Target may reference environment
+// variables ($VAR or ${VAR}), expanded by ExpandMasks before calling Rewrite.
 type Mask struct {
 	Kind   MaskKind
 	Target string
@@ -30,16 +30,16 @@ type Plan struct {
 	Masks []Mask
 }
 
-// Default paths of the runtime layout (/opt/fusion, docs/architecture/08 §3.3).
+// Default paths of the runtime layout (/opt/fusion).
 const (
 	DefaultBwrapPath = "/usr/bin/bwrap"
 	DefaultEmptyFile = "/opt/fusion/empty"
 )
 
-// DefaultMasks is the frozen minimum mask set. Stage 2A may append the
-// headless-control credential storage domain once its path is fixed.
+// DefaultMasks is the domain-agnostic baseline mask set applied by every
+// fusion-inner-bwrap invocation. Application-specific sensitive file masks are
+// supplied by the active runtime profile via FUSION_INNER_BWRAP_MASKS.
 var DefaultMasks = []Mask{
-	{Kind: MaskROBindEmpty, Target: "$DSH_HOME/.credentials.yaml"},
 	{Kind: MaskTmpfs, Target: "/run/fusion"},
 }
 
@@ -50,7 +50,7 @@ var (
 	ErrRelativePath = errors.New("innerbwrap: mask target must be absolute after expansion")
 )
 
-// Rewriter rewrites a DSH-produced bwrap argv (argv[0] excluded).
+// Rewriter rewrites a caller-produced bwrap argv (argv[0] excluded).
 type Rewriter interface {
 	// Rewrite returns the new argument list (without the bwrap path) with
 	// masks inserted before the last "--".

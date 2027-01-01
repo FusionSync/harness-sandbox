@@ -83,7 +83,7 @@ func (p *SystemProber) Probe(ctx context.Context) (Result, error) {
 		}
 	}
 
-	// 3. Nested bwrap probe (outer profile invoking inner DSH-like bwrap profile)
+	// 3. Nested bwrap probe (outer profile invoking nested inner bwrap profile)
 	if caps.FreshProc {
 		if _, err := p.runCmd(ctx, bwrap,
 			"--unshare-user", "--uid", "1000", "--gid", "1000",

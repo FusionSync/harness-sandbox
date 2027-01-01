@@ -11,16 +11,17 @@ import (
 	southboundv1 "github.com/FusionSync/fusion-control/pkg/southbound/v1"
 )
 
-// Fixed in-sandbox default mount targets for the DSH slot runtime profile.
+// Domain-agnostic default in-sandbox mount targets used when a runtime profile
+// does not override an individual mount kind.
 const (
-	DefaultDSHHomeTarget   = "/home/sandbox/.dsh"
+	DefaultAppHomeTarget   = "/home/sandbox/.app"
 	DefaultWorkspaceTarget = "/home/sandbox/workspace"
 	DefaultCacheTarget     = "/home/sandbox/.cache"
-	DefaultSharedTarget    = "/home/sandbox/clouddrive"
+	DefaultSharedTarget    = "/home/sandbox/shared"
 )
 
 // MountProfile maps domain-agnostic southboundv1.MountKind values to concrete
-// in-slot filesystem targets for a specific slot runtime image.
+// in-slot filesystem targets declared by a runtime profile.
 type MountProfile struct {
 	AppHomeTarget   string
 	WorkspaceTarget string
@@ -28,11 +29,11 @@ type MountProfile struct {
 	SharedTarget    string
 }
 
-// DSHMountProfile returns the default slot runtime profile for DSH containers,
-// mapping logical `app-home` to `/home/sandbox/.dsh`.
-func DSHMountProfile() MountProfile {
+// DefaultMountProfile returns the generic fallback mount profile mapping
+// logical mount kinds to neutral paths under /home/sandbox.
+func DefaultMountProfile() MountProfile {
 	return MountProfile{
-		AppHomeTarget:   DefaultDSHHomeTarget,
+		AppHomeTarget:   DefaultAppHomeTarget,
 		WorkspaceTarget: DefaultWorkspaceTarget,
 		CacheTarget:     DefaultCacheTarget,
 		SharedTarget:    DefaultSharedTarget,
@@ -52,9 +53,9 @@ type RootResolver struct {
 	profile  MountProfile
 }
 
-// NewResolver creates a Resolver anchored at storageRoot using the default DSHMountProfile.
+// NewResolver creates a Resolver anchored at storageRoot using DefaultMountProfile.
 func NewResolver(storageRoot string) (*RootResolver, error) {
-	return NewResolverWithProfile(storageRoot, DSHMountProfile())
+	return NewResolverWithProfile(storageRoot, DefaultMountProfile())
 }
 
 // NewResolverWithProfile creates a Resolver anchored at storageRoot with an explicit MountProfile.
@@ -62,18 +63,7 @@ func NewResolverWithProfile(storageRoot string, profile MountProfile) (*RootReso
 	if !filepath.IsAbs(storageRoot) {
 		return nil, fmt.Errorf("%w: root %q must be absolute", ErrOutsideRoot, storageRoot)
 	}
-	if profile.AppHomeTarget == "" {
-		profile.AppHomeTarget = DefaultDSHHomeTarget
-	}
-	if profile.WorkspaceTarget == "" {
-		profile.WorkspaceTarget = DefaultWorkspaceTarget
-	}
-	if profile.CacheTarget == "" {
-		profile.CacheTarget = DefaultCacheTarget
-	}
-	if profile.SharedTarget == "" {
-		profile.SharedTarget = DefaultSharedTarget
-	}
+	profile = normalizeProfile(profile)
 	clean := filepath.Clean(storageRoot)
 	realRoot := clean
 	if resolved, err := filepath.EvalSymlinks(clean); err == nil {
@@ -82,8 +72,14 @@ func NewResolverWithProfile(storageRoot string, profile MountProfile) (*RootReso
 	return &RootResolver{root: clean, realRoot: realRoot, profile: profile}, nil
 }
 
-// Resolve maps a domain-agnostic southbound Mount into a validated MountPlan under the storage root.
+// Resolve maps a domain-agnostic southbound Mount using the resolver's default MountProfile.
 func (r *RootResolver) Resolve(sandboxID string, m southboundv1.Mount) (MountPlan, error) {
+	return r.ResolveWithProfile(sandboxID, m, r.profile)
+}
+
+// ResolveWithProfile maps a domain-agnostic southbound Mount into a validated MountPlan
+// under the storage root using the supplied per-slot MountProfile.
+func (r *RootResolver) ResolveWithProfile(sandboxID string, m southboundv1.Mount, profile MountProfile) (MountPlan, error) {
 	rawSrc := strings.TrimSpace(m.Source)
 	if rawSrc == "" {
 		return MountPlan{}, fmt.Errorf("%w: empty source for kind %q", ErrInvalidSource, m.Kind)
@@ -109,7 +105,7 @@ func (r *RootResolver) Resolve(sandboxID string, m southboundv1.Mount) (MountPla
 		return MountPlan{}, err
 	}
 
-	target, err := resolveTarget(r.profile, m)
+	target, err := resolveTarget(normalizeProfile(profile), m)
 	if err != nil {
 		return MountPlan{}, err
 	}
@@ -151,6 +147,22 @@ func (r *RootResolver) Prepare(ctx context.Context, plans []MountPlan) error {
 		}
 	}
 	return nil
+}
+
+func normalizeProfile(profile MountProfile) MountProfile {
+	if profile.AppHomeTarget == "" {
+		profile.AppHomeTarget = DefaultAppHomeTarget
+	}
+	if profile.WorkspaceTarget == "" {
+		profile.WorkspaceTarget = DefaultWorkspaceTarget
+	}
+	if profile.CacheTarget == "" {
+		profile.CacheTarget = DefaultCacheTarget
+	}
+	if profile.SharedTarget == "" {
+		profile.SharedTarget = DefaultSharedTarget
+	}
+	return profile
 }
 
 func stripMountScheme(src string) string {

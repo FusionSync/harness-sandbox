@@ -14,10 +14,10 @@
 /home/sandbox/workspace
 --ro-bind
 /opt/fusion/empty
-/home/sandbox/.dsh/.credentials.yaml
+/home/sandbox/.app/.credentials.yaml
 --tmpfs
 /run/fusion
 --
 /bin/sh
 -lc
-cat /home/sandbox/.dsh/.credentials.yaml
+cat /home/sandbox/.app/.credentials.yaml

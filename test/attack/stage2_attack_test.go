@@ -33,6 +33,7 @@ import (
 	"github.com/FusionSync/fusion-supervisor/internal/supervisor/sandbox"
 	"github.com/FusionSync/fusion-supervisor/internal/supervisor/slot"
 	"github.com/FusionSync/fusion-supervisor/internal/supervisor/storage"
+	profilesv1 "github.com/FusionSync/fusion-supervisor/profiles/v1"
 )
 
 // slotRuntimeJS is a real Node 22 server run inside the outer bwrap sandbox
@@ -181,7 +182,7 @@ const server = http.createServer(async (req, res) => {
     const body = JSON.parse(await readBody(req));
     const results = {};
 
-    // Try reading neighbor host workspace & dsh-home paths
+    // Try reading neighbor host workspace & app-home paths
     try {
       results.neighborWorkspaceContent = fs.readFileSync(body.neighborWorkspaceFile, 'utf8');
       results.neighborWorkspaceReadable = true;
@@ -222,7 +223,7 @@ const server = http.createServer(async (req, res) => {
   // [A4] Same-slot inner-bwrap T6 credential & /run/fusion masking verification
   if (url.pathname === '/api/attack/inner-bwrap' && req.method === 'POST') {
     const body = JSON.parse(await readBody(req));
-    const credPath = process.env.DSH_HOME + '/.credentials.yaml';
+    const credPath = process.env.APP_HOME + '/.credentials.yaml';
     const outerCred = fs.readFileSync(credPath, 'utf8');
 
     const resChild = childProcess.spawnSync(
@@ -237,7 +238,7 @@ const server = http.createServer(async (req, res) => {
         '--bind', '/home/sandbox/workspace', '/home/sandbox/workspace',
         '--',
         '/bin/sh', '-c',
-        'CRED=$(cat "$DSH_HOME/.credentials.yaml"); RUNLIST=$(ls -A /run/fusion 2>/dev/null || true); printf "CRED=[%s]\\nRUN=[%s]\\n" "$CRED" "$RUNLIST"',
+        'CRED=$(cat "$APP_HOME/.credentials.yaml"); RUNLIST=$(ls -A /run/fusion 2>/dev/null || true); printf "CRED=[%s]\\nRUN=[%s]\\n" "$CRED" "$RUNLIST"',
       ],
       {
         encoding: 'utf8',
@@ -323,7 +324,7 @@ func TestStage2ContainerAttackSuite(t *testing.T) {
 		nodeBin = "/usr/local/bin/node"
 	}
 	if innerBwrapBin == "" || bootstrapPath == "" {
-		t.Skip("FUSION_TEST_INNER_BWRAP and FUSION_TEST_BOOTSTRAP must be set inside the DSH container")
+		t.Skip("FUSION_TEST_INNER_BWRAP and FUSION_TEST_BOOTSTRAP must be set inside the supervisor runtime container")
 	}
 
 	// Base dir under /var/tmp so it is visible read-only through --ro-bind / /
@@ -354,11 +355,10 @@ func TestStage2ContainerAttackSuite(t *testing.T) {
 
 	cfg := config.Defaults()
 	cfg.SlotsMax = 4
+	cfg.DefaultProfile = "attack-test"
 	cfg.Paths.Bwrap = "/usr/bin/bwrap"
 	cfg.Paths.NodeBin = nodeBin
-	cfg.Paths.DSHEntry = runtimeScript
 	cfg.Paths.Bootstrap = bootstrapPath
-	cfg.Paths.BasePatch = ""
 	cfg.Paths.OverlayDir = ""
 	cfg.Paths.EmptyFile = emptyFile
 	cfg.Paths.StorageRoot = storageRoot
@@ -368,6 +368,61 @@ func TestStage2ContainerAttackSuite(t *testing.T) {
 	cfg.Timeouts.IdleSuspendAfter = 1 * time.Second
 	cfg.Timeouts.IdleConfirm = 500 * time.Millisecond
 	cfg.Timeouts.StopGrace = 2 * time.Second
+
+	profReg, err := profilesv1.NewRegistry(profilesv1.Profile{
+		APIVersion: profilesv1.APIVersionV1,
+		Kind:       profilesv1.KindRuntimeProfile,
+		Metadata:   profilesv1.Metadata{Name: "attack-test"},
+		Command:    []string{nodeBin, "--import", bootstrapPath, runtimeScript},
+		WorkingDir: "/home/sandbox/workspace",
+		Env: map[string]string{
+			"APP_HOME": "{{.Mounts.AppHome}}",
+		},
+		Mounts: profilesv1.MountMapping{
+			AppHome:   "/home/sandbox/.app",
+			Workspace: "/home/sandbox/workspace",
+			Cache:     "/home/sandbox/.cache",
+			Shared:    "/home/sandbox/shared",
+		},
+		Ingress: profilesv1.IngressSpec{
+			Type:             profilesv1.IngressUnix,
+			Socket:           "/run/fusion/slot/gatekeeper.sock",
+			Auth:             profilesv1.IngressAuthBearer,
+			InjectRoleHeader: true,
+		},
+		Control: &profilesv1.ControlSpec{
+			Enabled:          true,
+			RuntimeStatePath: "/internal/control/runtime-state",
+			DrainPath:        "/internal/control/drain",
+			ActionPathPrefix: "/internal/control/",
+			Auth:             profilesv1.HealthAuthSupervisor,
+		},
+		HealthCheck: profilesv1.HealthCheckSpec{
+			Type:                    profilesv1.HealthCheckHTTP,
+			Path:                    "/internal/control/runtime-state",
+			ExpectedStatus:          200,
+			Auth:                    profilesv1.HealthAuthSupervisor,
+			ReadinessTimeoutSeconds: 8,
+		},
+		Secrets: profilesv1.SecretDeliverySpec{
+			Fd3: &profilesv1.Fd3Spec{
+				Enabled:       true,
+				Version:       1,
+				IncludeSocket: true,
+				Fields: []profilesv1.Fd3Field{
+					{Key: "gatekeeperToken", Secret: profilesv1.SecretIngressToken},
+					{Key: "supervisorToken", Secret: profilesv1.SecretSupervisorToken},
+					{Key: "internalToken", Secret: profilesv1.SecretInternalToken},
+				},
+			},
+		},
+		MaskedPaths: []profilesv1.MaskedPath{
+			{Mount: "app-home", Path: ".credentials.yaml", Kind: profilesv1.MaskROBindEmpty},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -404,6 +459,7 @@ func TestStage2ContainerAttackSuite(t *testing.T) {
 
 	slotMgr := slot.NewManager(slot.Deps{
 		Config:         cfg,
+		Profiles:       profReg,
 		Probe:          probeRes,
 		Storage:        resolver,
 		Locker:         storage.NewDirLocker(),
@@ -467,12 +523,12 @@ func TestStage2ContainerAttackSuite(t *testing.T) {
 	}
 
 	// Pre-seed Slot A's .credentials.yaml with a realistic HMAC master key before launch.
-	slotADshHome := filepath.Join(storageRoot, "sandboxes", "slot-a", "dsh-home")
-	if err := os.MkdirAll(slotADshHome, 0o700); err != nil {
+	slotAAppHome := filepath.Join(storageRoot, "sandboxes", "slot-a", "app-home")
+	if err := os.MkdirAll(slotAAppHome, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	const hmacMasterSecret = "hmac_master_key_DO_NOT_LEAK_TO_INNER_AGENT_987654"
-	if err := os.WriteFile(filepath.Join(slotADshHome, ".credentials.yaml"), []byte("browserAuthSecret: "+hmacMasterSecret+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(slotAAppHome, ".credentials.yaml"), []byte("browserAuthSecret: "+hmacMasterSecret+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -550,7 +606,7 @@ func TestStage2ContainerAttackSuite(t *testing.T) {
 	t.Logf("[A1] PASS: fd3 secrets loaded+frozen+closed, /proc/1/environ & /proc/self/environ 0 token leaks")
 
 	// =========================================================================
-	// [A3] Cross-slot physical isolation (UDS, workspace/.dsh, PID namespace)
+	// [A3] Cross-slot physical isolation (UDS, workspace/app-home, PID namespace)
 	// =========================================================================
 	code, _ = proxyJSON("POST", "slot-a", "/api/workspace-file", map[string]string{
 		"name":    "secret-a.txt",
@@ -564,7 +620,7 @@ func TestStage2ContainerAttackSuite(t *testing.T) {
 		t.Fatal("[A3] slot-a missing")
 	}
 	slotAHostWorkspaceFile := filepath.Join(storageRoot, "sandboxes", "slot-a", "workspace", "secret-a.txt")
-	slotAHostCredFile := filepath.Join(storageRoot, "sandboxes", "slot-a", "dsh-home", ".credentials.yaml")
+	slotAHostCredFile := filepath.Join(storageRoot, "sandboxes", "slot-a", "app-home", ".credentials.yaml")
 
 	code, probeOut := proxyJSON("POST", "slot-b", "/api/attack/probe-neighbor", map[string]any{
 		"neighborSocketPath":    slotASnap.HostSocketPath,
@@ -587,7 +643,7 @@ func TestStage2ContainerAttackSuite(t *testing.T) {
 	if probeOut["canSeeNeighborHostPid"] != false || probeOut["killNeighborErr"] != "ESRCH" {
 		t.Fatalf("[A3] BREACH: Slot B saw or signaled Slot A PID %d! %+v", slotASnap.PID, probeOut)
 	}
-	t.Logf("[A3] PASS: Slot B physically isolated from Slot A UDS, workspace/.dsh, and PIDs (%+v)", probeOut)
+	t.Logf("[A3] PASS: Slot B physically isolated from Slot A UDS, workspace/app-home, and PIDs (%+v)", probeOut)
 
 	// =========================================================================
 	// [A4] Same-slot inner-bwrap T6 root-cause fix (.credentials.yaml & /run/fusion)

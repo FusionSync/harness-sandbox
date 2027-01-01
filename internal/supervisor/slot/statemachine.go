@@ -13,6 +13,7 @@ var (
 	ErrStaleEpoch        = errors.New("slot: lease epoch is stale")
 	ErrModeRejected      = errors.New("slot: isolation level insufficient for requested mode")
 	ErrInvalidMount      = errors.New("slot: invalid mount configuration")
+	ErrInvalidProfile    = errors.New("slot: invalid or unknown runtime profile")
 	ErrDraining          = errors.New("slot: supervisor is draining")
 	ErrInvalidTransition = errors.New("slot: illegal state machine transition")
 	ErrInvalidSandboxID  = errors.New("slot: invalid sandbox id")

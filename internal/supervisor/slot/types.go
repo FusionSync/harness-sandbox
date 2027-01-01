@@ -8,12 +8,13 @@ import (
 
 	southboundv1 "github.com/FusionSync/fusion-control/pkg/southbound/v1"
 	"github.com/FusionSync/fusion-supervisor/internal/pkg/secret"
+	profilesv1 "github.com/FusionSync/fusion-supervisor/profiles/v1"
 )
 
 // State aliases the wire slot state.
 type State = southboundv1.SlotState
 
-// AllowedTransitions is the frozen state machine (docs/architecture/08 §4.2).
+// AllowedTransitions is the frozen slot state machine.
 // Any transition not listed here is a bug and MUST be rejected.
 var AllowedTransitions = map[State][]State{
 	southboundv1.SlotFree:      {southboundv1.SlotPreparing},
@@ -29,32 +30,44 @@ var AllowedTransitions = map[State][]State{
 
 // Secrets are generated per slot start (32 bytes each, crypto/rand).
 type Secrets struct {
-	GatekeeperToken secret.Secret // data-plane bearer injected by proxy
-	SupervisorToken secret.Secret // supervisor control-channel bearer
-	InternalToken   secret.Secret // headless-control internal token
+	GatekeeperToken secret.Secret // data-plane ingress bearer token (secret name: ingressToken)
+	SupervisorToken secret.Secret // supervisor control-channel bearer (secret name: supervisorToken)
+	InternalToken   secret.Secret // optional internal service token (secret name: internalToken)
 }
 
-// Fd3Payload is the exact JSON written once to fd 3 and then closed.
-// The writer obtains raw values through secret.Revealer only.
+// Fd3Payload represents the standard v1 JSON shape written once to fd 3.
 type Fd3Payload struct {
 	V               int    `json:"v"` // = 1
-	GatekeeperToken string `json:"gatekeeperToken"`
-	SupervisorToken string `json:"supervisorToken"`
-	InternalToken   string `json:"internalToken"`
-	Socket          string `json:"socket"` // /run/fusion/slot/gatekeeper.sock
+	GatekeeperToken string `json:"gatekeeperToken,omitempty"`
+	SupervisorToken string `json:"supervisorToken,omitempty"`
+	InternalToken   string `json:"internalToken,omitempty"`
+	Socket          string `json:"socket,omitempty"`
+	Port            int    `json:"port,omitempty"`
+}
+
+// ProxyTarget describes how the northbound proxy connects to and authenticates with a running slot.
+type ProxyTarget struct {
+	Dialer           func(ctx context.Context) (net.Conn, error)
+	Auth             string        // profilesv1.IngressAuthNone | profilesv1.IngressAuthBearer
+	Token            secret.Secret // non-zero when Auth == bearer
+	InjectRoleHeader bool
+	Mode             southboundv1.Mode
 }
 
 // Slot is a read-only snapshot.
 type Slot struct {
 	Index          int
 	SandboxID      string
+	Profile        string
 	Generation     int64
 	State          State
 	Mode           southboundv1.Mode
 	Network        southboundv1.NetworkMode
 	Limits         southboundv1.Limits
 	LeaseEpoch     int64
-	HostSocketPath string // host-side path of gatekeeper.sock
+	IngressType    string
+	IngressAddr    string
+	HostSocketPath string // host-side path of unix socket when IngressType == unix
 	PID            int
 	StartedAt      time.Time
 	LastActiveAt   time.Time
@@ -69,7 +82,7 @@ type Transition struct {
 	At        time.Time
 }
 
-// IdleSignals are the four zero-false-kill signals (docs/architecture/08 §4.5).
+// IdleSignals are the four zero-false-kill signals.
 type IdleSignals struct {
 	ActiveTurns     int
 	ActiveTerminals int
@@ -86,13 +99,13 @@ type IdleJudge interface {
 	Observe(sandboxID string, s IdleSignals, now time.Time) (shouldDrain bool)
 }
 
-// SecretDeliverer writes Fd3Payload to the pipe write end and closes it.
+// SecretDeliverer writes profile-configured JSON secrets to the fd 3 pipe write end and closes it.
 type SecretDeliverer interface {
-	Deliver(w io.WriteCloser, s Secrets, socket string) error
+	Deliver(w io.WriteCloser, spec profilesv1.Fd3Spec, s Secrets, socket string, port int) error
 }
 
-// ControlClient talks to the in-slot headless-control through the Gatekeeper
-// UDS supervisor channel (/internal/control/*).
+// ControlClient talks to an optional in-slot control service over the slot's
+// ingress transport (e.g. /internal/control/*).
 type ControlClient interface {
 	RuntimeState(ctx context.Context) (southboundv1.RuntimeSnapshot, error)
 	Drain(ctx context.Context) error
@@ -109,8 +122,8 @@ type Manager interface {
 	Control(sandboxID string) (ControlClient, error)
 	Capacity() southboundv1.Capacity
 	Transitions() <-chan Transition
-	// Dialer returns a UDS dialer to the slot Gatekeeper (used by proxy).
+	// Dialer returns a dialer to the slot ingress endpoint (unix or tcp).
 	Dialer(sandboxID string) (func(ctx context.Context) (net.Conn, error), error)
-	// GatekeeperToken returns the data-plane token of a running slot.
+	// GatekeeperToken returns the data-plane token of a running slot (zero if ingress auth is none).
 	GatekeeperToken(sandboxID string) (secret.Secret, error)
 }

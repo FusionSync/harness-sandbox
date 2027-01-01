@@ -81,6 +81,8 @@ supervisor:
   terminationGracePeriodSeconds: 180
   preStopSleepSeconds: 5
   slotsMax: 8
+  profilesDir: /opt/fusion/profiles
+  defaultProfile: static-web
   defaultMode: cloud_host
   networkDefault: shared   # shared | isolated (pasta)
   allowLandlockFallback: false

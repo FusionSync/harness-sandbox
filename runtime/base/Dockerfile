@@ -1,8 +1,9 @@
 # syntax=docker/dockerfile:1.7
-# Multi-stage open-source execution runtime image for fusion-supervisor.
-# Contains ONLY the execution binaries (fusion-supervisor + fusion-inner-bwrap),
-# Node 22 runtime, bubblewrap, neutral base patch, and optional @fusionsync/dsh-* overlay.
-# fusion-control is NOT built here; it ships in its own repository/image.
+# Multi-stage open-source generic execution runtime image for fusion-supervisor.
+# Contains ONLY the generic execution binaries (fusion-supervisor + fusion-inner-bwrap),
+# Node 22 runtime, bubblewrap, generic fd3 bootstrap helper, and the static-web example profile.
+# Application-specific images (such as Jupyter, code-server, or custom web services) extend this image by
+# adding their application binaries and a fusion.supervisor/v1 runtime profile under /opt/fusion/profiles.
 #
 # Build from repository root (after publishing fusion-control tag):
 #   docker build -f runtime/base/Dockerfile -t fusion-supervisor/runtime:local .
@@ -22,6 +23,7 @@ COPY --from=fusion-control . /workspace/fusion-control
 RUN go mod download
 COPY cmd ./cmd
 COPY internal ./internal
+COPY profiles ./profiles
 
 ARG TARGETOS=linux
 ARG TARGETARCH=amd64
@@ -44,7 +46,7 @@ RUN rm -rf /usr/local/lib/node_modules/corepack \
            /usr/local/bin/pnpx
 
 # -----------------------------------------------------------------------------
-# Stage 3: Final non-root, readOnlyRootFilesystem-compatible supervisor runtime
+# Stage 3: Final non-root, readOnlyRootFilesystem-compatible generic supervisor runtime
 # -----------------------------------------------------------------------------
 FROM debian:bookworm-slim AS runtime
 
@@ -52,6 +54,7 @@ ARG INSTALL_PASST=false
 
 ENV DEBIAN_FRONTEND=noninteractive \
     FUSION_ROOT=/opt/fusion \
+    FUSION_PROFILES_DIR=/opt/fusion/profiles \
     PATH=/opt/fusion/bin:/opt/fusion/node/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 RUN apt-get update && \
@@ -70,14 +73,13 @@ RUN groupadd --gid 1000 sandbox && \
     useradd --uid 1000 --gid 1000 --create-home --home-dir /home/sandbox --shell /bin/bash sandbox
 
 # Assemble /opt/fusion read-only asset layout.
-# Pre-packed @fusionsync/dsh-* overlay bundles (from ../dsh-harness-mesh via scripts/pack-mesh-overlay.mjs)
-# are mounted or extracted read-only into /opt/fusion/overlay.
+# External runtime profiles can be baked into derived images or mounted read-only into /opt/fusion/profiles.
 RUN mkdir -p \
       /opt/fusion/bin \
       /opt/fusion/serve \
       /opt/fusion/base \
       /opt/fusion/overlay \
-      /opt/fusion/dsh \
+      /opt/fusion/profiles \
       /opt/fusion/node \
       /var/lib/fusion/storage \
       /run/fusion/slots && \
@@ -90,11 +92,12 @@ COPY --from=node-runtime /usr/local/bin/npm /opt/fusion/node/bin/npm
 COPY --from=node-runtime /usr/local/bin/npx /opt/fusion/node/bin/npx
 COPY --from=node-runtime /usr/local/lib/node_modules /opt/fusion/node/lib/node_modules
 
-# Copy statically linked execution binaries and neutral slot assets.
+# Copy statically linked execution binaries, generic fd3 bootstrap, profile schema, and example profile.
 COPY --from=go-builder /out/fusion-supervisor /opt/fusion/bin/fusion-supervisor
 COPY --from=go-builder /out/fusion-inner-bwrap /opt/fusion/bin/fusion-inner-bwrap
 COPY runtime/serve/bootstrap.mjs /opt/fusion/serve/bootstrap.mjs
-COPY runtime/base/cordis.base.yml /opt/fusion/base/cordis.base.yml
+COPY profiles/v1/profile.schema.json /opt/fusion/profiles/profile.schema.json
+COPY examples/profiles/static-web /opt/fusion/profiles/static-web
 
 # Enforce strict ownership and read-only permissions on /opt/fusion,
 # writable 0700 directories for UID 1000 runtime storage and slot sockets,
@@ -102,7 +105,7 @@ COPY runtime/base/cordis.base.yml /opt/fusion/base/cordis.base.yml
 RUN chown -R 0:0 /opt/fusion && \
     chmod -R a+rX,go-w /opt/fusion && \
     chmod 0555 /opt/fusion/bin/fusion-supervisor /opt/fusion/bin/fusion-inner-bwrap && \
-    chmod 0444 /opt/fusion/empty /opt/fusion/serve/bootstrap.mjs /opt/fusion/base/cordis.base.yml && \
+    chmod 0444 /opt/fusion/empty /opt/fusion/serve/bootstrap.mjs && \
     chown -R 1000:1000 /home/sandbox /var/lib/fusion/storage /run/fusion && \
     chmod 0700 /var/lib/fusion/storage /run/fusion /run/fusion/slots && \
     find / -xdev -perm /6000 -type f -exec chmod a-s {} +

@@ -1,14 +1,13 @@
-// Package innerbwrap is the pure argv-rewriting core of cmd/fusion-inner-bwrap
-// (docs/architecture/08 §1.4, Stage 2A).
+// Package innerbwrap is the pure argv-rewriting core of cmd/fusion-inner-bwrap.
 //
-// Responsibility: given the bwrap argv DSH produced for its inner Agent
-// sandbox, insert masking mounts immediately before the LAST "--" so the
-// Agent cannot read the DSH credential store or see /run/fusion.
+// Responsibility: given a bwrap argv produced by an in-slot program for a nested
+// sandbox, insert masking mounts immediately before the LAST "--" so inner
+// child processes cannot read sensitive host/slot files or see /run/fusion.
 //
 // Red lines:
 //   - standard library only; MUST NOT import any other internal package
 //     (the wrapper binary must stay tiny and auditable);
 //   - Rewrite is a pure function: no I/O, golden-tested in testdata/;
-//   - never drop or reorder DSH's own arguments; never emit mounts under /proc;
+//   - never drop or reorder the caller's arguments; never emit mounts under /proc;
 //   - on any doubt return an error (the binary then fails closed with "bwrap: ...").
 package innerbwrap

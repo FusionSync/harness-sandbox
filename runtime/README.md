@@ -1,33 +1,28 @@
-# runtime/ — In-Container Runtime Asset Contracts
+# Runtime Assets
 
-This directory defines the `/opt/fusion/` container layout, Dockerfiles, `bootstrap.mjs`, and overlay protocol.
+This directory contains the generic execution runtime image and bootstrap assets for `fusion-supervisor`.
 
-| Subdirectory | Container Path | Ownership | Contents |
-|---|---|---|---|
-| [`base/`](base/README.md) | `/opt/fusion/{node,dsh,bin,empty,base}` | Open-source base | Base & control Dockerfiles, neutral `cordis.base.yml` |
-| [`serve/`](serve/README.md) | `/opt/fusion/serve/` | Open-source base | `bootstrap.mjs` `fd3` memory-only secret handoff |
-| [`overlay/`](overlay/README.md) | `/opt/fusion/overlay/` (read-only mount) | Third-party / L1 mesh | `overlay-manifest.schema.json` and neutral examples |
+| Directory | Container Path | Purpose |
+|---|---|---|
+| [`base/`](base/README.md) | `/opt/fusion/{bin,node,profiles,empty}` | Generic multi-stage base image (`fusion-supervisor` + `fusion-inner-bwrap` + Node 22 + `static-web` example profile) |
+| [`serve/`](serve/README.md) | `/opt/fusion/serve/bootstrap.mjs` | Optional zero-dependency Node.js `fd3` secret bootstrap helper |
+
+## On-Disk Layout (`/opt/fusion`, root-owned `0555`/`0444` read-only)
 
 ```text
 /opt/fusion/
-├── node/                  # Pinned Node 22.x runtime
-├── dsh/                   # Vanilla @deepseek-ai/dsh web composition
-├── bin/                   # fusion-supervisor, fusion-inner-bwrap, fusion-control, optional pasta
-├── empty                  # 0-byte sentinel file used for inner bwrap read-only secret masking
-├── base/cordis.base.yml   # Neutral default Cordis patch
-├── mesh/                  # Pre-installed L1 dsh-harness-mesh bundle
-├── serve/bootstrap.mjs
-└── overlay/               # Read-only mount validated against overlay-manifest.json
+├── bin/
+│   ├── fusion-supervisor       # PID 1 multi-slot executor
+│   └── fusion-inner-bwrap      # Inner sandbox masking wrapper
+├── node/                       # Fixed Node.js 22 runtime
+├── serve/
+│   └── bootstrap.mjs           # Generic fd3 secret reader & scrubber
+├── profiles/
+│   ├── profile.schema.json     # fusion.supervisor/v1 JSON Schema
+│   └── static-web/             # Built-in generic example profile
+├── base/                       # Reserved for derived application image base configs
+├── overlay/                    # Reserved for read-only application overlays
+└── empty                       # 0-byte 0444 file used by fusion-inner-bwrap --ro-bind
 ```
 
-## Patch Application Order (`--patch`)
-
-1. `/opt/fusion/base/cordis.base.yml`
-2. `/opt/fusion/overlay/<manifest.patches[]>` (in order)
-3. `/opt/fusion/overlay/<manifest.modes[mode]>` (if present)
-
-## Invariants
-
-- The base image contains only open-source components; business plugins live strictly in external overlays.
-- Overlays are mounted read-only; manifest/checksum failures prevent slot startup and report `503` on `/readyz`.
-- Never store SQLite databases on shared network storage; `session-query-sqlite` uses `:memory:`.
+Application-specific images extend `fusion-supervisor/runtime` by adding their workload binaries and placing one or more `fusion.supervisor/v1` YAML profiles under `/opt/fusion/profiles` (or mounting external profile directories configured via `FUSION_PROFILES_DIR`).

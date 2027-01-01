@@ -1,14 +1,14 @@
-// Command fusion-inner-bwrap is the inner-sandbox masking wrapper injected
-// into DSH through the official `runnerCommand` configuration of
-// dsh-sandbox-local (Stage 2A, docs/architecture/08 §1.4).
+// Command fusion-inner-bwrap is the generic inner-sandbox masking wrapper
+// invoked by in-slot tools that launch nested bubblewrap sandboxes.
 //
 // Contract:
-//   - argv[1:] is exactly what DSH would pass to bwrap: <profile args> -- <command...>
-//   - the wrapper inserts masking mounts (see internal/innerbwrap.DefaultMasks)
-//     immediately before the LAST "--" and then execve(2)s the real bwrap;
-//   - it never falls back to Landlock and never runs the command unmasked:
-//     any failure exits non-zero with a message prefixed "bwrap: " so that
-//     DSH's runnerFailureSignatures treat it as a sandbox failure (fail-closed);
+//   - argv[1:] is the caller's bwrap argument list: <bwrap args> -- <command...>
+//   - the wrapper inserts baseline masking mounts (internal/innerbwrap.DefaultMasks)
+//     plus any profile-configured masks from FUSION_INNER_BWRAP_MASKS (and
+//     FUSION_INNER_BWRAP_EXTRA_MASKS) immediately before the LAST "--" and then
+//     execve(2)s the real bwrap;
+//   - it never falls back to unmasked execution: any failure exits non-zero
+//     with a message prefixed "bwrap: " (fail-closed);
 //   - it must stay tiny: depends only on internal/innerbwrap and the standard library.
 package main
 
@@ -25,6 +25,7 @@ import (
 const (
 	envRealBwrap  = "FUSION_REAL_BWRAP"
 	envEmptyFile  = "FUSION_EMPTY_FILE"
+	envMasks      = "FUSION_INNER_BWRAP_MASKS"
 	envExtraMasks = "FUSION_INNER_BWRAP_EXTRA_MASKS"
 )
 
@@ -54,11 +55,23 @@ func run(args []string) error {
 		return fmt.Errorf("empty mask file %q is not a regular file", emptyFile)
 	}
 
-	masks := make([]innerbwrap.Mask, len(innerbwrap.DefaultMasks))
-	copy(masks, innerbwrap.DefaultMasks)
+	var masks []innerbwrap.Mask
+	seen := make(map[string]bool)
+	addMask := func(m innerbwrap.Mask) {
+		key := string(m.Kind) + ":" + m.Target
+		if !seen[key] {
+			seen[key] = true
+			masks = append(masks, m)
+		}
+	}
 
-	if extra := strings.TrimSpace(os.Getenv(envExtraMasks)); extra != "" {
-		for _, entry := range strings.Split(extra, ",") {
+	// Profile-supplied masks first, followed by baseline DefaultMasks (/run/fusion).
+	for _, envKey := range []string{envMasks, envExtraMasks} {
+		raw := strings.TrimSpace(os.Getenv(envKey))
+		if raw == "" {
+			continue
+		}
+		for _, entry := range strings.Split(raw, ",") {
 			entry = strings.TrimSpace(entry)
 			if entry == "" {
 				continue
@@ -74,11 +87,14 @@ func run(args []string) error {
 					kind = innerbwrap.MaskROBindEmpty
 					target = t
 				default:
-					return fmt.Errorf("unknown extra mask kind %q", k)
+					return fmt.Errorf("unknown mask kind %q", k)
 				}
 			}
-			masks = append(masks, innerbwrap.Mask{Kind: kind, Target: target})
+			addMask(innerbwrap.Mask{Kind: kind, Target: target})
 		}
+	}
+	for _, m := range innerbwrap.DefaultMasks {
+		addMask(m)
 	}
 
 	expanded, err := innerbwrap.ExpandMasks(masks, os.LookupEnv)

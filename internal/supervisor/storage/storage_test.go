@@ -35,13 +35,21 @@ func TestResolverAndTraversalPrevention(t *testing.T) {
 		t.Fatalf("Target = %q", plan.Target)
 	}
 
-	// Verify DSH runtime profile maps generic southbound mount kinds to concrete paths.
+	// Verify generic default mount profile maps southbound mount kinds to neutral paths.
 	appHomePlan, err := r.Resolve("sb1", southboundv1.Mount{
 		Kind:   southboundv1.MountAppHome,
 		Source: "instances/sb1/app-home",
 	})
-	if err != nil || appHomePlan.Target != DefaultDSHHomeTarget {
+	if err != nil || appHomePlan.Target != DefaultAppHomeTarget {
 		t.Fatalf("Resolve MountAppHome: plan=%+v err=%v", appHomePlan, err)
+	}
+	// Verify per-slot custom MountProfile overrides targets dynamically.
+	customPlan, err := r.ResolveWithProfile("sb1", southboundv1.Mount{
+		Kind:   southboundv1.MountAppHome,
+		Source: "instances/sb1/app-home",
+	}, MountProfile{AppHomeTarget: "/home/sandbox/.custom"})
+	if err != nil || customPlan.Target != "/home/sandbox/.custom" {
+		t.Fatalf("ResolveWithProfile: plan=%+v err=%v", customPlan, err)
 	}
 	cachePlan, err := r.Resolve("sb1", southboundv1.Mount{
 		Kind:   southboundv1.MountCache,

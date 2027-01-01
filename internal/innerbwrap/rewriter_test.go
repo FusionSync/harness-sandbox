@@ -9,11 +9,14 @@ import (
 	"testing"
 )
 
-func TestRewriteDefaultGolden(t *testing.T) {
+func TestRewriteProfileMasksGolden(t *testing.T) {
 	rw := NewRewriter()
-	masks, err := ExpandMasks(DefaultMasks, func(k string) (string, bool) {
-		if k == "DSH_HOME" {
-			return "/home/sandbox/.dsh", true
+	inputMasks := append([]Mask{
+		{Kind: MaskROBindEmpty, Target: "$APP_HOME/.credentials.yaml"},
+	}, DefaultMasks...)
+	masks, err := ExpandMasks(inputMasks, func(k string) (string, bool) {
+		if k == "APP_HOME" {
+			return "/home/sandbox/.app", true
 		}
 		return "", false
 	})
@@ -30,7 +33,7 @@ func TestRewriteDefaultGolden(t *testing.T) {
 		"--tmpfs", "/tmp",
 		"--bind", "/home/sandbox/workspace", "/home/sandbox/workspace",
 		"--",
-		"/bin/sh", "-lc", "cat /home/sandbox/.dsh/.credentials.yaml",
+		"/bin/sh", "-lc", "cat /home/sandbox/.app/.credentials.yaml",
 	}
 	got, err := rw.Rewrite(in, Plan{
 		BwrapPath: DefaultBwrapPath,
@@ -89,8 +92,13 @@ func TestRewriteErrors(t *testing.T) {
 		t.Fatalf("expected ErrRelativePath, got %v", err)
 	}
 	if _, err := rw.Rewrite([]string{"--", "true"}, Plan{
-		Masks: []Mask{{Kind: MaskROBindEmpty, Target: "$DSH_HOME/.credentials.yaml"}},
+		Masks: []Mask{{Kind: MaskROBindEmpty, Target: "$APP_HOME/.credentials.yaml"}},
 	}); !errors.Is(err, ErrUnexpandedVar) {
 		t.Fatalf("expected ErrUnexpandedVar, got %v", err)
+	}
+	if _, err := ExpandMasks([]Mask{{Kind: MaskROBindEmpty, Target: "$UNSET_VAR/secret"}}, func(string) (string, bool) {
+		return "", false
+	}); !errors.Is(err, ErrUnexpandedVar) {
+		t.Fatalf("expected ErrUnexpandedVar from ExpandMasks, got %v", err)
 	}
 }

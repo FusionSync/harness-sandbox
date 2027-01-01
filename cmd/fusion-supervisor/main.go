@@ -1,16 +1,17 @@
-// Command fusion-supervisor is the per-Pod PID 1 "building manager" that runs
-// many isolated DSH sandbox slots inside one container (Stage 2B).
+// Command fusion-supervisor is the per-Pod PID 1 multi-slot executor that runs
+// isolated application slots driven by versioned runtime profiles (profiles/v1).
 //
-// Wiring order (see ARCHITECTURE_DIRECTORY.md §3.2 and docs/architecture/08 §4):
+// Wiring order:
 //
 //  1. config.Loader          load env + file configuration
-//  2. probe.Prober           detect isolation level (L0/L1/L1+/L3) and resource tier (R1/R2)
-//  3. procs.Reaper           become child subreaper, reap SIGCHLD
-//  4. resources.Controller   cgroup v2 delegation or user-space watchdog
-//  5. storage / sandbox      mount resolution, .fusion-lock.json, outer bwrap argv builder
-//  6. slot.Manager           slot state machine, fd3 secret delivery, readiness, idle judge
-//  7. proxy.Proxy            northbound HTTP/WS reverse proxy to slot Gatekeeper UDS
-//  8. api.Server             /v1/sandboxes, /v1/capacity, /v1/metrics, /healthz, /readyz
+//  2. profilesv1.Registry    load runtime profiles from FUSION_PROFILES_DIR
+//  3. probe.Prober           detect isolation level (L0/L1/L1+/L3) and resource tier (R1/R2)
+//  4. procs.Reaper           become child subreaper, reap SIGCHLD
+//  5. resources.Controller   cgroup v2 delegation or user-space watchdog
+//  6. storage / sandbox      profile-driven mount resolution, .fusion-lock.json, outer bwrap argv builder
+//  7. slot.Manager           slot state machine, fd3/file secret delivery, health checks, idle judge
+//  8. proxy.Proxy            northbound HTTP/WS reverse proxy to slot UDS or TCP ingress
+//  9. api.Server             /v1/slots, /v1/capacity, /v1/metrics, /healthz, /readyz
 package main
 
 import (
@@ -41,6 +42,7 @@ import (
 	"github.com/FusionSync/fusion-supervisor/internal/supervisor/sandbox"
 	"github.com/FusionSync/fusion-supervisor/internal/supervisor/slot"
 	"github.com/FusionSync/fusion-supervisor/internal/supervisor/storage"
+	profilesv1 "github.com/FusionSync/fusion-supervisor/profiles/v1"
 )
 
 func main() {
@@ -60,6 +62,18 @@ func run(logger *slog.Logger) error {
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
 	}
+
+	// 2. Load runtime profiles from FUSION_PROFILES_DIR (or default /opt/fusion/profiles).
+	skipMissingProfiles := os.Getenv(config.EnvProfilesDir) == ""
+	profReg, err := profilesv1.LoadRegistryFromPaths(cfg.Paths.ProfilesDir, skipMissingProfiles)
+	if err != nil {
+		return fmt.Errorf("load runtime profiles: %w", err)
+	}
+	logger.Info("loaded runtime profiles",
+		"profilesDir", cfg.Paths.ProfilesDir,
+		"defaultProfile", cfg.DefaultProfile,
+		"profiles", profReg.Names(),
+	)
 
 	// 2. Startup capability probe.
 	probeRes, err := probe.NewProber(cfg).Probe(ctx)
@@ -97,6 +111,7 @@ func run(logger *slog.Logger) error {
 	revealer := secret.NewRevealer()
 	slotMgr := slot.NewManager(slot.Deps{
 		Config:    cfg,
+		Profiles:  profReg,
 		Probe:     probeRes,
 		Storage:   resolver,
 		Locker:    locker,

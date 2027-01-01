@@ -33,6 +33,12 @@ type Resolver interface {
 	Prepare(ctx context.Context, plans []MountPlan) error
 }
 
+// ProfiledResolver extends Resolver to resolve mounts against a per-slot MountProfile.
+type ProfiledResolver interface {
+	Resolver
+	ResolveWithProfile(sandboxID string, m southboundv1.Mount, profile MountProfile) (MountPlan, error)
+}
+
 // LockFile is the JSON content of LockFileName.
 type LockFile struct {
 	SandboxID  string    `json:"instanceId"`

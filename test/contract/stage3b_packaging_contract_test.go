@@ -153,6 +153,7 @@ func TestRepositorySanitizationClean(t *testing.T) {
 	emailRe := regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}`)
 	privateTermRe := regexp.MustCompile(`(?i)\b(baocode|deepseek-internal|internal\.corp|corp\.local|feishu|larksuite|bytedance|alibaba|tencent|huawei)\b`)
 	forbiddenOldNameRe := regexp.MustCompile(`(?i)` + "har" + "ness")
+	forbiddenCoreDshRe := regexp.MustCompile(`(?i)\bdsh\b|\.dsh|dsh_home|dsh-home|dsh-auth`)
 	cjkRe := regexp.MustCompile(`[\p{Han}\x{3000}-\x{303F}\x{FF00}-\x{FFEF}]`)
 
 	allowedEmails := map[string]bool{
@@ -191,6 +192,17 @@ func TestRepositorySanitizationClean(t *testing.T) {
 		noRepoName := strings.ReplaceAll(strings.ToLower(scanText), "dsh-"+"har"+"ness-mesh", "")
 		if m := forbiddenOldNameRe.FindString(noRepoName); m != "" {
 			t.Errorf("sanitization failure (forbidden old name outside repo name) in %s: %q", rel, m)
+		}
+		isCoreCode := strings.HasPrefix(rel, "cmd"+string(os.PathSeparator)) ||
+			strings.HasPrefix(rel, "internal"+string(os.PathSeparator)) ||
+			strings.HasPrefix(rel, "profiles"+string(os.PathSeparator)) ||
+			strings.HasPrefix(rel, "runtime"+string(os.PathSeparator)) ||
+			strings.HasPrefix(rel, "examples"+string(os.PathSeparator)) ||
+			strings.HasPrefix(rel, "test"+string(os.PathSeparator))
+		if isCoreCode {
+			if m := forbiddenCoreDshRe.FindString(scanText); m != "" {
+				t.Errorf("sanitization failure (DSH token in generic supervisor core) in %s: %q", rel, m)
+			}
 		}
 		if m := cjkRe.FindString(text); m != "" {
 			t.Errorf("sanitization failure (non-English CJK character) in %s: %q", rel, m)

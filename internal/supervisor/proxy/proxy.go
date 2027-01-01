@@ -20,7 +20,12 @@ import (
 	"github.com/FusionSync/fusion-supervisor/internal/pkg/secret"
 	supmetrics "github.com/FusionSync/fusion-supervisor/internal/supervisor/metrics"
 	"github.com/FusionSync/fusion-supervisor/internal/supervisor/slot"
+	profilesv1 "github.com/FusionSync/fusion-supervisor/profiles/v1"
 )
+
+type proxyTargetProvider interface {
+	ProxyTarget(sandboxID string) (slot.ProxyTarget, error)
+}
 
 // RFC 6455 unmasked server->client Close frame with status code 1008 (Policy Violation: 0x03F0).
 var wsCloseFrame1008 = []byte{0x88, 0x02, 0x03, 0xF0}
@@ -241,31 +246,64 @@ func (p *UDSProxy) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	dialer, err := p.slots.Dialer(sandboxID)
-	if err != nil {
-		status := http.StatusNotFound
-		code := southboundv1.ErrorCodeNotFound
-		if errors.Is(err, slot.ErrNotReady) {
-			status = http.StatusServiceUnavailable
-			code = southboundv1.ErrorCodeDraining
+	var (
+		dialer           func(ctx context.Context) (net.Conn, error)
+		gkToken          secret.Secret
+		injectAuth       bool
+		injectRoleHeader bool
+		role             Role
+	)
+
+	if ptp, ok := p.slots.(proxyTargetProvider); ok {
+		pt, err := ptp.ProxyTarget(sandboxID)
+		if err != nil {
+			status := http.StatusNotFound
+			code := southboundv1.ErrorCodeNotFound
+			if errors.Is(err, slot.ErrNotReady) {
+				status = http.StatusServiceUnavailable
+				code = southboundv1.ErrorCodeDraining
+			}
+			writeProxyError(w, status, code, err.Error())
+			return
 		}
-		writeProxyError(w, status, code, err.Error())
-		return
-	}
+		dialer = pt.Dialer
+		gkToken = pt.Token
+		injectAuth = pt.Auth == profilesv1.IngressAuthBearer && !pt.Token.IsZero()
+		injectRoleHeader = pt.InjectRoleHeader
+		if pt.Mode == southboundv1.ModeAutonomousAgent {
+			role = RoleAppLocked
+		} else {
+			role = RoleOwner
+		}
+	} else {
+		var err error
+		dialer, err = p.slots.Dialer(sandboxID)
+		if err != nil {
+			status := http.StatusNotFound
+			code := southboundv1.ErrorCodeNotFound
+			if errors.Is(err, slot.ErrNotReady) {
+				status = http.StatusServiceUnavailable
+				code = southboundv1.ErrorCodeDraining
+			}
+			writeProxyError(w, status, code, err.Error())
+			return
+		}
 
-	gkToken, err := p.slots.GatekeeperToken(sandboxID)
-	if err != nil {
-		writeProxyError(w, http.StatusServiceUnavailable, southboundv1.ErrorCodeDraining, err.Error())
-		return
+		gkToken, err = p.slots.GatekeeperToken(sandboxID)
+		if err != nil {
+			writeProxyError(w, http.StatusServiceUnavailable, southboundv1.ErrorCodeDraining, err.Error())
+			return
+		}
+		injectAuth = !gkToken.IsZero()
+		injectRoleHeader = injectAuth
+		role = p.roleForSandbox(sandboxID)
 	}
-
-	role := p.roleForSandbox(sandboxID)
 
 	if isWebSocketUpgrade(r) {
-		p.serveWebSocket(w, r, sandboxID, subPath, dialer, gkToken, role)
+		p.serveWebSocket(w, r, sandboxID, subPath, dialer, gkToken, injectAuth, injectRoleHeader, role)
 		return
 	}
-	p.serveHTTPStream(w, r, sandboxID, subPath, dialer, gkToken, role)
+	p.serveHTTPStream(w, r, sandboxID, subPath, dialer, gkToken, injectAuth, injectRoleHeader, role)
 }
 
 func (p *UDSProxy) roleForSandbox(sandboxID string) Role {
@@ -281,6 +319,8 @@ func (p *UDSProxy) serveWebSocket(
 	sandboxID, subPath string,
 	dialer func(context.Context) (net.Conn, error),
 	gkToken secret.Secret,
+	injectAuth bool,
+	injectRoleHeader bool,
 	role Role,
 ) {
 	hj, ok := w.(http.Hijacker)
@@ -320,7 +360,7 @@ func (p *UDSProxy) serveWebSocket(
 	outReq.URL.Host = ""
 	outReq.URL.Path = subPath
 	outReq.Host = "slot.local"
-	outReq.Header = sanitizeAndInjectHeaders(r.Header, p.revealer, gkToken, role)
+	outReq.Header = sanitizeAndInjectHeaders(r.Header, p.revealer, gkToken, injectAuth, injectRoleHeader, role)
 
 	if err := outReq.Write(upstreamConn); err != nil {
 		return
@@ -381,6 +421,8 @@ func (p *UDSProxy) serveHTTPStream(
 	sandboxID, subPath string,
 	dialer func(context.Context) (net.Conn, error),
 	gkToken secret.Secret,
+	injectAuth bool,
+	injectRoleHeader bool,
 	role Role,
 ) {
 	reqCtx, cancel := context.WithCancel(r.Context())
@@ -433,7 +475,7 @@ func (p *UDSProxy) serveHTTPStream(
 			pr.Out.URL.Path = subPath
 			pr.Out.URL.RawPath = ""
 			pr.Out.Host = "slot.local"
-			pr.Out.Header = sanitizeAndInjectHeaders(pr.In.Header, p.revealer, gkToken, role)
+			pr.Out.Header = sanitizeAndInjectHeaders(pr.In.Header, p.revealer, gkToken, injectAuth, injectRoleHeader, role)
 		},
 		ErrorHandler: func(rw http.ResponseWriter, _ *http.Request, err error) {
 			if errors.Is(err, context.Canceled) {
@@ -468,9 +510,10 @@ func (c *countingConn) Write(b []byte) (int, error) {
 	return n, err
 }
 
-// sanitizeAndInjectHeaders strips every header matching StripInbound and injects
-// the slot's Gatekeeper bearer token and role header.
-func sanitizeAndInjectHeaders(in http.Header, rev secret.Revealer, gkToken secret.Secret, role Role) http.Header {
+// sanitizeAndInjectHeaders strips every header matching StripInbound and
+// optionally injects the slot's bearer token and role header as configured by
+// the active runtime profile.
+func sanitizeAndInjectHeaders(in http.Header, rev secret.Revealer, gkToken secret.Secret, injectAuth, injectRoleHeader bool, role Role) http.Header {
 	out := make(http.Header, len(in)+2)
 	for k, vals := range in {
 		if shouldStripHeader(k) {
@@ -481,10 +524,14 @@ func sanitizeAndInjectHeaders(in http.Header, rev secret.Revealer, gkToken secre
 		out[k] = cp
 	}
 
-	tok := rev.Reveal(gkToken)
-	defer secret.Zeroize(tok)
-	out.Set("Authorization", "Bearer "+string(tok))
-	out.Set(HeaderRole, string(role))
+	if injectAuth {
+		tok := rev.Reveal(gkToken)
+		defer secret.Zeroize(tok)
+		out.Set("Authorization", "Bearer "+string(tok))
+	}
+	if injectRoleHeader {
+		out.Set(HeaderRole, string(role))
+	}
 	return out
 }
 

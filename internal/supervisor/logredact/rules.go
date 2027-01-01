@@ -9,12 +9,13 @@ type Rule struct {
 	Replacement string
 }
 
-// DefaultRules is the frozen minimum rule set.
+// DefaultRules is the domain-agnostic baseline redaction rule set.
+// Application-specific patterns (such as custom session cookies) are supplied
+// by each runtime profile's logRedaction entries.
 var DefaultRules = []Rule{
 	{Name: "query-token", Pattern: `(?i)(token=)[^&\s"']+`, Replacement: "${1}[REDACTED]"},
 	{Name: "bearer", Pattern: `(?i)(bearer\s+)[A-Za-z0-9._~+/=-]+`, Replacement: "${1}[REDACTED]"},
 	{Name: "cookie", Pattern: `(?i)(cookie:\s*)[^\r\n]+`, Replacement: "${1}[REDACTED]"},
-	{Name: "dsh-auth-cookie", Pattern: `(dsh-auth-[A-Za-z0-9_-]*=)[^;\s]+`, Replacement: "${1}[REDACTED]"},
 }
 
 // Redactor scrubs byte streams line by line.

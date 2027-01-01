@@ -19,9 +19,7 @@ const (
 	EnvBwrapBin          = "FUSION_BWRAP_BIN"
 	EnvPastaBin          = "FUSION_PASTA_BIN"
 	EnvNodeBin           = "FUSION_NODE_BIN"
-	EnvDSHEntry          = "FUSION_DSH_ENTRY"
 	EnvBootstrapPath     = "FUSION_BOOTSTRAP_PATH"
-	EnvBasePatch         = "FUSION_BASE_PATCH"
 	EnvOverlayDir        = "FUSION_OVERLAY_DIR"
 	EnvEmptyFile         = "FUSION_EMPTY_FILE"
 	EnvTLSCertFile       = "FUSION_TLS_CERT_FILE"
@@ -33,12 +31,13 @@ const (
 	EnvRevokeDeadline    = "FUSION_REVOKE_DEADLINE"
 )
 
-// Defaults returns the frozen default supervisor configuration.
+// Defaults returns the default generic supervisor configuration.
 func Defaults() Config {
 	return Config{
 		ListenAddr:     ":8443",
 		APIAuth:        APIAuthBearer,
 		SlotsMax:       8,
+		DefaultProfile: "",
 		DefaultMode:    southboundv1.ModeCloudHost,
 		DefaultNetwork: southboundv1.NetworkShared,
 		DefaultLimits: southboundv1.Limits{
@@ -51,10 +50,9 @@ func Defaults() Config {
 		Paths: Paths{
 			FusionRoot:  "/opt/fusion",
 			NodeBin:     "/opt/fusion/node/bin/node",
-			DSHEntry:    "/opt/fusion/dsh/lib/bin.js",
 			Bootstrap:   "/opt/fusion/serve/bootstrap.mjs",
-			BasePatch:   "/opt/fusion/base/cordis.base.yml",
 			OverlayDir:  "/opt/fusion/overlay",
+			ProfilesDir: "/opt/fusion/profiles",
 			EmptyFile:   "/opt/fusion/empty",
 			Bwrap:       "/usr/bin/bwrap",
 			Pasta:       "pasta",
@@ -123,6 +121,12 @@ func (EnvLoader) Load(environ []string) (Config, error) {
 	if v := strings.TrimSpace(env[EnvStorageRoot]); v != "" {
 		cfg.Paths.StorageRoot = v
 	}
+	if v := strings.TrimSpace(env[EnvDefaultProfile]); v != "" {
+		cfg.DefaultProfile = v
+	}
+	if v := strings.TrimSpace(env[EnvProfilesDir]); v != "" {
+		cfg.Paths.ProfilesDir = v
+	}
 	if v := strings.TrimSpace(env[EnvMode]); v != "" {
 		cfg.DefaultMode = southboundv1.Mode(v)
 	}
@@ -149,14 +153,8 @@ func (EnvLoader) Load(environ []string) (Config, error) {
 	if v := strings.TrimSpace(env[EnvNodeBin]); v != "" {
 		cfg.Paths.NodeBin = v
 	}
-	if v := strings.TrimSpace(env[EnvDSHEntry]); v != "" {
-		cfg.Paths.DSHEntry = v
-	}
 	if v := strings.TrimSpace(env[EnvBootstrapPath]); v != "" {
 		cfg.Paths.Bootstrap = v
-	}
-	if v := strings.TrimSpace(env[EnvBasePatch]); v != "" {
-		cfg.Paths.BasePatch = v
 	}
 	if v := strings.TrimSpace(env[EnvOverlayDir]); v != "" {
 		cfg.Paths.OverlayDir = v

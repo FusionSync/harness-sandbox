@@ -28,18 +28,25 @@ func (b *Builder) Build(spec OuterSpec) (Argv, error) {
 	if !filepath.IsAbs(spec.HostSlotRunDir) {
 		return Argv{}, fmt.Errorf("sandbox: hostSlotRunDir %q must be absolute", spec.HostSlotRunDir)
 	}
+	if len(spec.Command) == 0 || strings.TrimSpace(spec.Command[0]) == "" {
+		return Argv{}, ErrEmptyCommand
+	}
 
 	bwrapPath := b.paths.Bwrap
 	if bwrapPath == "" {
 		bwrapPath = "/usr/bin/bwrap"
 	}
-	nodeBin := b.paths.NodeBin
-	if nodeBin == "" {
-		nodeBin = "/opt/fusion/node/bin/node"
+
+	workingDir := strings.TrimSpace(spec.WorkingDir)
+	if workingDir == "" {
+		workingDir = SandboxWorkspace
 	}
-	dshEntry := b.paths.DSHEntry
-	if dshEntry == "" {
-		dshEntry = "/opt/fusion/dsh/lib/bin.js"
+	if !filepath.IsAbs(workingDir) {
+		return Argv{}, fmt.Errorf("sandbox: workingDir %q must be absolute", workingDir)
+	}
+	workingDir = filepath.Clean(workingDir)
+	if isProcPath(workingDir) {
+		return Argv{}, fmt.Errorf("%w: workingDir=%q", ErrProcOvermount, workingDir)
 	}
 
 	envMap, envSlice, err := buildWhitelistedEnv(spec)
@@ -57,8 +64,16 @@ func (b *Builder) Build(spec OuterSpec) (Argv, error) {
 			return Argv{}, fmt.Errorf("%w: host=%q target=%q", ErrProcOvermount, cleanHost, cleanTarget)
 		}
 	}
+	for _, tp := range spec.Tmpfs {
+		if !filepath.IsAbs(tp) {
+			return Argv{}, fmt.Errorf("sandbox: tmpfs target %q must be absolute", tp)
+		}
+		if isProcPath(filepath.Clean(tp)) {
+			return Argv{}, fmt.Errorf("%w: tmpfs=%q", ErrProcOvermount, tp)
+		}
+	}
 
-	args := make([]string, 0, 64)
+	args := make([]string, 0, 64+len(spec.Command))
 	args = append(args,
 		"--unshare-user",
 		"--uid", strconv.Itoa(SandboxUID),
@@ -89,7 +104,7 @@ func (b *Builder) Build(spec OuterSpec) (Argv, error) {
 	)
 
 	// Mask host storage root and custom run dir so --ro-bind / / never exposes
-	// sibling slots' workspaces, dsh-home directories, or UDS sockets.
+	// sibling slots' workspaces, app-home directories, or UDS sockets.
 	if sr := filepath.Clean(b.paths.StorageRoot); sr != "" && sr != "." && sr != "/" && !isProcPath(sr) && !isUnder(sr, "/tmp") && !isUnder(sr, "/run") && !isUnder(sr, "/home") {
 		args = append(args, "--tmpfs", sr)
 	}
@@ -107,11 +122,11 @@ func (b *Builder) Build(spec OuterSpec) (Argv, error) {
 		args = append(args, flag, filepath.Clean(m.HostPath), filepath.Clean(m.Target))
 	}
 
-	args = append(args,
-		"--tmpfs", filepath.Join(SandboxHome, ".cache"),
-		"--tmpfs", filepath.Join(SandboxHome, ".npm"),
-		"--clearenv",
-	)
+	for _, tp := range spec.Tmpfs {
+		args = append(args, "--tmpfs", filepath.Clean(tp))
+	}
+
+	args = append(args, "--clearenv")
 
 	envKeys := make([]string, 0, len(envMap))
 	for k := range envMap {
@@ -123,24 +138,10 @@ func (b *Builder) Build(spec OuterSpec) (Argv, error) {
 	}
 
 	args = append(args,
-		"--chdir", SandboxWorkspace,
+		"--chdir", workingDir,
 		"--",
-		nodeBin,
 	)
-	if spec.HeapMiB > 0 {
-		args = append(args, fmt.Sprintf("--max-old-space-size=%d", spec.HeapMiB))
-	}
-	if b.paths.Bootstrap != "" {
-		args = append(args, "--import", b.paths.Bootstrap)
-	}
-	args = append(args, dshEntry, "web")
-	for _, patch := range spec.Patches {
-		if strings.TrimSpace(patch) == "" {
-			continue
-		}
-		args = append(args, "--patch", patch)
-	}
-	args = append(args, "--host", "127.0.0.1", "--port", "0", "--no-open")
+	args = append(args, spec.Command...)
 
 	if err := ValidateOuterArgs(args); err != nil {
 		return Argv{}, err
@@ -202,18 +203,25 @@ func isUnder(p, prefix string) bool {
 }
 
 func buildWhitelistedEnv(spec OuterSpec) (map[string]string, []string, error) {
-	allowed := make(map[string]struct{}, len(EnvWhitelist))
+	allowed := make(map[string]struct{}, len(EnvWhitelist)+len(spec.AllowedEnvKeys))
 	for _, k := range EnvWhitelist {
 		allowed[k] = struct{}{}
 	}
+	for _, k := range spec.AllowedEnvKeys {
+		k = strings.TrimSpace(k)
+		if k != "" {
+			allowed[k] = struct{}{}
+		}
+	}
 
 	out := map[string]string{
-		"HOME":                     SandboxHome,
-		"DSH_HOME":                 SandboxDSHHome,
-		"PATH":                     defaultSandboxPathEnv,
-		"FUSION_MODE":              string(spec.Mode),
-		"FUSION_GATEKEEPER_SOCKET": GatekeeperSocket,
-		"FUSION_SLOT":              strconv.Itoa(spec.Slot),
+		"HOME":        SandboxHome,
+		"PATH":        defaultSandboxPathEnv,
+		"FUSION_MODE": string(spec.Mode),
+		"FUSION_SLOT": strconv.Itoa(spec.Slot),
+	}
+	if strings.TrimSpace(spec.Profile) != "" {
+		out["FUSION_PROFILE"] = strings.TrimSpace(spec.Profile)
 	}
 
 	for k, v := range spec.Env {
@@ -241,7 +249,7 @@ func buildWhitelistedEnv(spec OuterSpec) (map[string]string, []string, error) {
 
 func looksLikeSecret(v string) bool {
 	lower := strings.ToLower(v)
-	for _, marker := range []string{"bearer ", "token=", "dsh-auth-", "cookie:", "secret=", "password="} {
+	for _, marker := range []string{"bearer ", "token=", "cookie:", "secret=", "password="} {
 		if strings.Contains(lower, marker) {
 			return true
 		}

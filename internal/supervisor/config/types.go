@@ -25,16 +25,17 @@ const (
 	EnvMode                  = "FUSION_MODE"             // default mode
 	EnvAllowLandlockFallback = "ALLOW_LANDLOCK_FALLBACK" // L3, dev only
 	EnvNetworkDefault        = "FUSION_NETWORK_DEFAULT"  // shared | isolated
+	EnvProfilesDir           = "FUSION_PROFILES_DIR"     // list-separated profile dirs/files
+	EnvDefaultProfile        = "FUSION_DEFAULT_PROFILE"  // default runtime profile name
 )
 
-// Paths groups the runtime layout (docs/architecture/08 §3.3).
+// Paths groups the generic runtime layout under /opt/fusion.
 type Paths struct {
 	FusionRoot  string // /opt/fusion
-	NodeBin     string // /opt/fusion/node/bin/node
-	DSHEntry    string // /opt/fusion/dsh/lib/bin.js
-	Bootstrap   string // /opt/fusion/serve/bootstrap.mjs
-	BasePatch   string // /opt/fusion/base/cordis.base.yml
-	OverlayDir  string // /opt/fusion/overlay
+	NodeBin     string // /opt/fusion/node/bin/node (optional template helper)
+	Bootstrap   string // /opt/fusion/serve/bootstrap.mjs (optional template helper)
+	OverlayDir  string // /opt/fusion/overlay (optional read-only overlay directory)
+	ProfilesDir string // /opt/fusion/profiles (list-separated runtime profile dirs/files)
 	EmptyFile   string // /opt/fusion/empty
 	Bwrap       string // /usr/bin/bwrap
 	Pasta       string // optional
@@ -61,6 +62,7 @@ type Config struct {
 	TLSKeyFile            string
 	TLSClientCAFile       string
 	SlotsMax              int
+	DefaultProfile        string
 	DefaultMode           southboundv1.Mode
 	DefaultNetwork        southboundv1.NetworkMode
 	DefaultLimits         southboundv1.Limits

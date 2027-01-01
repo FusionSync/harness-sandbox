@@ -33,7 +33,60 @@ import (
 	"github.com/FusionSync/fusion-supervisor/internal/supervisor/sandbox"
 	"github.com/FusionSync/fusion-supervisor/internal/supervisor/slot"
 	"github.com/FusionSync/fusion-supervisor/internal/supervisor/storage"
+	profilesv1 "github.com/FusionSync/fusion-supervisor/profiles/v1"
 )
+
+func testContractProfileRegistry(t *testing.T) *profilesv1.Registry {
+	t.Helper()
+	reg, err := profilesv1.NewRegistry(profilesv1.Profile{
+		APIVersion: profilesv1.APIVersionV1,
+		Kind:       profilesv1.KindRuntimeProfile,
+		Metadata:   profilesv1.Metadata{Name: "contract-uds"},
+		Command:    []string{"/opt/fusion/node/bin/node", "/opt/app/server.mjs"},
+		Mounts: profilesv1.MountMapping{
+			AppHome:   "/home/sandbox/.app",
+			Workspace: "/home/sandbox/workspace",
+			Cache:     "/home/sandbox/.cache",
+			Shared:    "/home/sandbox/shared",
+		},
+		Ingress: profilesv1.IngressSpec{
+			Type:             profilesv1.IngressUnix,
+			Socket:           "/run/fusion/slot/gatekeeper.sock",
+			Auth:             profilesv1.IngressAuthBearer,
+			InjectRoleHeader: true,
+		},
+		Control: &profilesv1.ControlSpec{
+			Enabled:          true,
+			RuntimeStatePath: "/internal/control/runtime-state",
+			DrainPath:        "/internal/control/drain",
+			ActionPathPrefix: "/internal/control/",
+			Auth:             profilesv1.HealthAuthSupervisor,
+		},
+		HealthCheck: profilesv1.HealthCheckSpec{
+			Type:                    profilesv1.HealthCheckHTTP,
+			Path:                    "/internal/control/runtime-state",
+			ExpectedStatus:          200,
+			Auth:                    profilesv1.HealthAuthSupervisor,
+			ReadinessTimeoutSeconds: 3,
+		},
+		Secrets: profilesv1.SecretDeliverySpec{
+			Fd3: &profilesv1.Fd3Spec{
+				Enabled:       true,
+				Version:       1,
+				IncludeSocket: true,
+				Fields: []profilesv1.Fd3Field{
+					{Key: "gatekeeperToken", Secret: profilesv1.SecretIngressToken},
+					{Key: "supervisorToken", Secret: profilesv1.SecretSupervisorToken},
+					{Key: "internalToken", Secret: profilesv1.SecretInternalToken},
+				},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return reg
+}
 
 // inProcessSlotSpawner simulates spawning a slot by starting a real Unix domain
 // socket HTTP+WS server at the slot's private HostSlotRunDir/gatekeeper.sock
@@ -233,6 +286,7 @@ func TestSupervisorV1ContractRoundTrip(t *testing.T) {
 
 	slotMgr := slot.NewManager(slot.Deps{
 		Config:    cfg,
+		Profiles:  testContractProfileRegistry(t),
 		Probe:     probeRes,
 		Storage:   resolver,
 		Locker:    storage.NewDirLocker(),

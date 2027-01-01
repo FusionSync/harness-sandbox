@@ -23,11 +23,16 @@ func TestLoadEnvAndFile(t *testing.T) {
 		EnvStorageRoot + "=" + dir,
 		EnvMode + "=autonomous_agent",
 		EnvNetworkDefault + "=isolated",
+		EnvProfilesDir + "=" + dir,
+		EnvDefaultProfile + "=static-web",
 		EnvAllowLandlockFallback + "=true",
 		EnvIdleConfirm + "=5s",
 	})
 	if err != nil {
 		t.Fatalf("Load: %v", err)
+	}
+	if cfg.DefaultProfile != "static-web" || cfg.Paths.ProfilesDir != dir {
+		t.Fatalf("profile config = (%q, %q)", cfg.DefaultProfile, cfg.Paths.ProfilesDir)
 	}
 	if cfg.ListenAddr != ":9443" {
 		t.Fatalf("ListenAddr = %q", cfg.ListenAddr)

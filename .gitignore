@@ -14,10 +14,9 @@ go.work
 go.work.sum
 vendor/
 
-# Node (packages/dsh-mesh/*, sdks/node/*)
+# Node
 node_modules/
 *.tsbuildinfo
-packages/dsh-mesh/*/lib/
 
 # Python (sdks/python/*)
 __pycache__/
@@ -30,11 +29,10 @@ __pycache__/
 deploy/helm/**/charts/*.tgz
 deploy/helm/**/Chart.lock
 
-# Overlay / runtime artifacts
+# Runtime artifacts
 artifacts/cache/
 artifacts/downloads/
 *.tar.gz
-*.dsh-plugin.zip
 
 # Secrets and local env
 .env

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"strings"
 )
 
@@ -14,6 +15,8 @@ var (
 	ErrUnexpandedVar   = errors.New("innerbwrap: unresolved environment variable in mask target")
 )
 
+var envVarRefRe = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)`)
+
 // DefaultRewriter is the standard pure Rewriter implementation.
 type DefaultRewriter struct{}
 
@@ -23,7 +26,7 @@ func NewRewriter() Rewriter {
 }
 
 // Rewrite inserts masking mounts immediately before the LAST "--" in args.
-// It never drops or reorders DSH's own arguments and never emits mounts under /proc.
+// It never drops or reorders caller arguments and never emits mounts under /proc.
 func (DefaultRewriter) Rewrite(args []string, p Plan) ([]string, error) {
 	sepIdx := -1
 	for i := len(args) - 1; i >= 0; i-- {
@@ -75,28 +78,40 @@ func (DefaultRewriter) Rewrite(args []string, p Plan) ([]string, error) {
 	return out, nil
 }
 
-// ExpandMasks expands $DSH_HOME references in mask targets using lookupEnv.
-// If $DSH_HOME is referenced and unset, it falls back to $HOME/.dsh when $HOME
-// is absolute; otherwise it returns an error (fail-closed).
+// ExpandMasks expands any $VAR or ${VAR} references in mask targets using lookupEnv.
+// Unset variables, empty values, or non-absolute targets fail closed with an error.
 func ExpandMasks(masks []Mask, lookupEnv func(string) (string, bool)) ([]Mask, error) {
 	out := make([]Mask, len(masks))
 	for i, m := range masks {
 		target := m.Target
-		if strings.Contains(target, "$DSH_HOME") {
-			dshHome, ok := lookupEnv("DSH_HOME")
-			if !ok || dshHome == "" {
-				home, hok := lookupEnv("HOME")
-				if !hok || home == "" || !filepath.IsAbs(home) {
-					return nil, fmt.Errorf("%w: DSH_HOME is not set", ErrUnexpandedVar)
-				}
-				dshHome = filepath.Join(home, ".dsh")
+		var expandErr error
+		target = envVarRefRe.ReplaceAllStringFunc(target, func(match string) string {
+			if expandErr != nil {
+				return match
 			}
-			if !filepath.IsAbs(dshHome) {
-				return nil, fmt.Errorf("%w: DSH_HOME=%q", ErrRelativePath, dshHome)
+			var key string
+			if strings.HasPrefix(match, "${") {
+				key = match[2 : len(match)-1]
+			} else {
+				key = match[1:]
 			}
-			target = strings.ReplaceAll(target, "$DSH_HOME", filepath.Clean(dshHome))
+			val, ok := lookupEnv(key)
+			if !ok || strings.TrimSpace(val) == "" {
+				expandErr = fmt.Errorf("%w: %s is not set", ErrUnexpandedVar, key)
+				return match
+			}
+			return filepath.Clean(val)
+		})
+		if expandErr != nil {
+			return nil, expandErr
 		}
-		out[i] = Mask{Kind: m.Kind, Target: target}
+		if strings.Contains(target, "$") {
+			return nil, fmt.Errorf("%w: %q", ErrUnexpandedVar, target)
+		}
+		if !filepath.IsAbs(target) {
+			return nil, fmt.Errorf("%w: %q", ErrRelativePath, target)
+		}
+		out[i] = Mask{Kind: m.Kind, Target: filepath.Clean(target)}
 	}
 	return out, nil
 }

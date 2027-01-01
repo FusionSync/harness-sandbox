@@ -1,0 +1,278 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/FusionSync/fusion-supervisor/profiles/v1/profile.schema.json",
+  "title": "Fusion Supervisor Runtime Profile (v1)",
+  "description": "Versioned declarative runtime profile instructing fusion-supervisor how to isolate, launch, probe, proxy, mask, and redact an arbitrary slot workload.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["apiVersion", "kind", "metadata", "command", "ingress"],
+  "properties": {
+    "apiVersion": {
+      "type": "string",
+      "const": "fusion.supervisor/v1"
+    },
+    "kind": {
+      "type": "string",
+      "const": "RuntimeProfile"
+    },
+    "metadata": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "description": "Unique profile name referenced by fusion-control instances."
+        },
+        "description": {
+          "type": "string"
+        },
+        "labels": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        }
+      }
+    },
+    "command": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "type": "string", "minLength": 1 },
+      "description": "Entrypoint command (executable followed by fixed arguments)."
+    },
+    "args": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Additional arguments appended after command."
+    },
+    "optionalArgs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["ifExists", "args"],
+        "properties": {
+          "ifExists": { "type": "string", "minLength": 1 },
+          "args": {
+            "type": "array",
+            "minItems": 1,
+            "items": { "type": "string" }
+          }
+        }
+      },
+      "description": "Conditional arguments appended only when ifExists points to an existing host path."
+    },
+    "workingDir": {
+      "type": "string",
+      "pattern": "^/",
+      "description": "In-slot working directory passed to bwrap --chdir."
+    },
+    "env": {
+      "type": "object",
+      "additionalProperties": { "type": "string" },
+      "description": "Non-secret environment variables injected into the slot (supports safe template placeholders)."
+    },
+    "envSecrets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "secret"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+          },
+          "secret": {
+            "type": "string",
+            "enum": ["ingressToken", "supervisorToken", "internalToken"]
+          }
+        }
+      },
+      "description": "Environment variables whose values are set to the in-slot tmpfs file path of a declared secret file."
+    },
+    "mounts": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Mapping of domain-agnostic southbound mount kinds to concrete absolute in-slot paths.",
+      "properties": {
+        "app-home": { "type": "string", "pattern": "^/" },
+        "workspace": { "type": "string", "pattern": "^/" },
+        "cache": { "type": "string", "pattern": "^/" },
+        "shared": { "type": "string", "pattern": "^/" }
+      }
+    },
+    "tmpfs": {
+      "type": "array",
+      "items": { "type": "string", "pattern": "^/" },
+      "description": "Additional ephemeral tmpfs directories mounted inside the slot."
+    },
+    "ingress": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type"],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": ["unix", "tcp", "none"]
+        },
+        "socket": {
+          "type": "string",
+          "pattern": "^/run/fusion/slot/.+",
+          "description": "In-slot Unix domain socket path when type is unix."
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 65535,
+          "description": "Loopback TCP port when type is tcp (0 auto-allocates a free port per slot)."
+        },
+        "auth": {
+          "type": "string",
+          "enum": ["none", "bearer"],
+          "default": "none"
+        },
+        "injectRoleHeader": {
+          "type": "boolean",
+          "default": false
+        }
+      }
+    },
+    "control": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "runtimeStatePath": { "type": "string", "pattern": "^/" },
+        "drainPath": { "type": "string", "pattern": "^/" },
+        "actionPathPrefix": { "type": "string", "pattern": "^/" },
+        "auth": {
+          "type": "string",
+          "enum": ["none", "supervisor", "ingress"]
+        }
+      }
+    },
+    "healthCheck": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": ["http", "socket", "exec"],
+          "default": "socket"
+        },
+        "path": { "type": "string", "pattern": "^/" },
+        "method": { "type": "string" },
+        "expectedStatus": { "type": "integer", "minimum": 0, "maximum": 599 },
+        "auth": {
+          "type": "string",
+          "enum": ["none", "supervisor", "ingress"],
+          "default": "none"
+        },
+        "command": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "readinessTimeoutSeconds": { "type": "integer", "minimum": 0 },
+        "intervalMs": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "secrets": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "fd3": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "version": { "type": "integer", "minimum": 1 },
+            "fields": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["key", "secret"],
+                "properties": {
+                  "key": { "type": "string", "minLength": 1 },
+                  "secret": {
+                    "type": "string",
+                    "enum": ["ingressToken", "supervisorToken", "internalToken"]
+                  }
+                }
+              }
+            },
+            "includeSocket": { "type": "boolean" },
+            "includePort": { "type": "boolean" }
+          }
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["path", "secret"],
+            "properties": {
+              "path": { "type": "string", "pattern": "^/run/fusion/slot/.+" },
+              "secret": {
+                "type": "string",
+                "enum": ["ingressToken", "supervisorToken", "internalToken"]
+              },
+              "mode": { "type": "string", "pattern": "^0?[0-7]{3,4}$" }
+            }
+          }
+        }
+      }
+    },
+    "maskedPaths": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "mount": {
+            "type": "string",
+            "enum": ["", "app-home", "workspace", "cache", "shared"]
+          },
+          "path": { "type": "string", "minLength": 1 },
+          "kind": {
+            "type": "string",
+            "enum": ["ro-bind-empty", "tmpfs"],
+            "default": "ro-bind-empty"
+          }
+        }
+      },
+      "description": "Sensitive files or directories relative to mount kinds (or absolute paths) masked inside inner sandboxes."
+    },
+    "logRedaction": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "pattern", "replacement"],
+        "properties": {
+          "name": { "type": "string", "minLength": 1 },
+          "pattern": { "type": "string", "minLength": 1 },
+          "replacement": { "type": "string" }
+        }
+      }
+    },
+    "resources": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "memoryMiB": { "type": "integer", "minimum": 0 },
+        "cpuMilli": { "type": "integer", "minimum": 0 },
+        "pids": { "type": "integer", "minimum": 0 },
+        "tmpMiB": { "type": "integer", "minimum": 0 },
+        "heapMiB": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "idleSuspendSeconds": {
+      "type": "integer",
+      "minimum": 0
+    }
+  }
+}

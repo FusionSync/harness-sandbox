@@ -65,7 +65,7 @@ func (h *hookableSlotSpawner) Spawn(ctx context.Context, spec procs.SpawnSpec) (
 	}
 	var instID string
 	for i := 0; i+2 < len(spec.Args); i++ {
-		if spec.Args[i] == "--bind" && strings.HasSuffix(spec.Args[i+2], "/.dsh") {
+		if spec.Args[i] == "--bind" && strings.HasSuffix(spec.Args[i+2], "/.app") {
 			parts := strings.Split(filepath.ToSlash(spec.Args[i+1]), "/")
 			for j := 0; j+1 < len(parts); j++ {
 				if (parts[j] == "instances" || parts[j] == "sandboxes") && j+1 < len(parts) {
@@ -162,6 +162,7 @@ func newControlSupervisorRig(t *testing.T, slotsPerSup int) *controlSupervisorRi
 		}
 		mgr := slot.NewManager(slot.Deps{
 			Config:    cfg,
+			Profiles:  testContractProfileRegistry(t),
 			Probe:     probeRes,
 			Storage:   resolver,
 			Locker:    storage.NewDirLocker(),

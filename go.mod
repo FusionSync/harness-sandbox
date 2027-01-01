@@ -9,6 +9,7 @@ toolchain go1.23.12
 require (
 	github.com/FusionSync/fusion-control v0.0.0
 	github.com/gorilla/websocket v1.5.3
+	gopkg.in/yaml.v3 v3.0.1
 )
 
 // Temporary local workspace replace while fusion-control is developed alongside

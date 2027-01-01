@@ -17,18 +17,29 @@ func TestBuildOuterGolden(t *testing.T) {
 	b := NewBuilder(config.Defaults().Paths)
 	spec := OuterSpec{
 		Slot:           3,
+		Profile:        "static-web",
 		Mode:           southboundv1.ModeAutonomousAgent,
 		Network:        southboundv1.NetworkIsolated,
 		HostSlotRunDir: "/run/fusion/slots/3",
 		Mounts: []storage.MountPlan{
-			{Kind: southboundv1.MountAppHome, HostPath: "/var/lib/fusion/storage/sb1/dsh-home", Target: SandboxDSHHome},
+			{Kind: southboundv1.MountAppHome, HostPath: "/var/lib/fusion/storage/sb1/app-home", Target: SandboxAppHome},
 			{Kind: southboundv1.MountWorkspace, HostPath: "/var/lib/fusion/storage/sb1/workspace", Target: SandboxWorkspace},
-			{Kind: southboundv1.MountShared, HostPath: "/var/lib/fusion/storage/shared/t1", Target: "/home/sandbox/clouddrive", ReadOnly: true},
+			{Kind: southboundv1.MountShared, HostPath: "/var/lib/fusion/storage/shared/t1", Target: "/home/sandbox/shared", ReadOnly: true},
 		},
-		TmpBytes: 268435456,
-		HeapMiB:  768,
-		Env:      map[string]string{"TZ": "UTC"},
-		Patches:  []string{"/opt/fusion/base/cordis.base.yml", "/opt/fusion/overlay/cordis.mode.autonomous_agent.yml"},
+		Tmpfs:      []string{"/home/sandbox/.cache"},
+		TmpBytes:   268435456,
+		WorkingDir: SandboxWorkspace,
+		Command: []string{
+			"/opt/fusion/node/bin/node",
+			"/opt/fusion/profiles/static-web/server.mjs",
+			"--host", "127.0.0.1",
+			"--port", "8080",
+		},
+		Env: map[string]string{
+			"TZ":          "UTC",
+			"STATIC_ROOT": SandboxWorkspace,
+		},
+		AllowedEnvKeys: []string{"STATIC_ROOT"},
 	}
 
 	got, err := b.Build(spec)
@@ -52,12 +63,22 @@ func TestBuildOuterGolden(t *testing.T) {
 func TestBuildRejectsRedLines(t *testing.T) {
 	b := NewBuilder(config.Defaults().Paths)
 
+	// Empty command rejected.
+	if _, err := b.Build(OuterSpec{
+		Slot:           0,
+		Mode:           southboundv1.ModeCloudHost,
+		HostSlotRunDir: "/run/fusion/slots/0",
+	}); !errors.Is(err, ErrEmptyCommand) {
+		t.Fatalf("expected ErrEmptyCommand, got %v", err)
+	}
+
 	// /proc overmount rejected.
 	_, err := b.Build(OuterSpec{
 		Slot:           0,
 		Mode:           southboundv1.ModeCloudHost,
 		Network:        southboundv1.NetworkShared,
 		HostSlotRunDir: "/run/fusion/slots/0",
+		Command:        []string{"/bin/true"},
 		Mounts: []storage.MountPlan{
 			{Kind: southboundv1.MountShared, HostPath: "/var/lib/fusion/storage/x", Target: "/proc/kcore"},
 		},
@@ -71,6 +92,7 @@ func TestBuildRejectsRedLines(t *testing.T) {
 		Slot:           0,
 		Mode:           southboundv1.ModeCloudHost,
 		HostSlotRunDir: "/run/fusion/slots/0",
+		Command:        []string{"/bin/true"},
 		Env:            map[string]string{"AWS_SECRET_ACCESS_KEY": "abc"},
 	})
 	if !errors.Is(err, ErrEnvNotWhitelist) {
@@ -82,6 +104,7 @@ func TestBuildRejectsRedLines(t *testing.T) {
 		Slot:           0,
 		Mode:           southboundv1.ModeCloudHost,
 		HostSlotRunDir: "/run/fusion/slots/0",
+		Command:        []string{"/bin/true"},
 		Env:            map[string]string{"NODE_OPTIONS": "Bearer supersecret"},
 	})
 	if !errors.Is(err, ErrSecretInEnv) {

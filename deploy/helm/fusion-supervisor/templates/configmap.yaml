@@ -55,6 +55,10 @@ data:
   FUSION_SUPERVISOR_API_AUTH: {{ .Values.supervisor.apiAuth | quote }}
   FUSION_SLOTS_MAX: {{ .Values.supervisor.slotsMax | quote }}
   FUSION_STORAGE_ROOT: "/var/lib/fusion/storage"
+  FUSION_PROFILES_DIR: {{ .Values.supervisor.profilesDir | default "/opt/fusion/profiles" | quote }}
+  {{- if .Values.supervisor.defaultProfile }}
+  FUSION_DEFAULT_PROFILE: {{ .Values.supervisor.defaultProfile | quote }}
+  {{- end }}
   FUSION_MODE: {{ .Values.supervisor.defaultMode | quote }}
   FUSION_NETWORK_DEFAULT: {{ .Values.supervisor.networkDefault | quote }}
   ALLOW_LANDLOCK_FALLBACK: {{ .Values.supervisor.allowLandlockFallback | quote }}

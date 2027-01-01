@@ -1,5 +1,7 @@
-// runtime/serve/bootstrap.mjs — Node >= 22 zero-dependency headless fd3 bootstrap.
-// Contract: runtime/serve/README.md and docs/architecture/08-stage2-supervisor-and-fullstack-oss-spec.md §1.5.
+// runtime/serve/bootstrap.mjs — Node >= 22 zero-dependency generic fd3 secret bootstrap.
+// Reads one-shot v1 JSON secrets from anonymous pipe fd 3, freezes them onto
+// Symbol.for('fusion.secrets'), closes fd 3 immediately, and scrubs secrets
+// from uncaught exception reports.
 
 import fs from 'node:fs';
 
@@ -8,6 +10,24 @@ const FD_SECRETS = 3;
 const EXIT_CONFIG_ERROR = 78;
 
 const secretLiterals = [];
+const extraPatterns = [];
+
+function loadExtraPatterns() {
+  const raw = process.env.FUSION_BOOTSTRAP_REDACT_PATTERNS;
+  if (!raw) return;
+  try {
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      for (const item of parsed) {
+        if (item && typeof item.pattern === 'string' && typeof item.replacement === 'string') {
+          extraPatterns.push({ re: new RegExp(item.pattern, 'g'), repl: item.replacement });
+        }
+      }
+    }
+  } catch {
+    // Ignore malformed optional patterns; baseline scrubbing still applies.
+  }
+}
 
 function redactText(input) {
   let out = String(input ?? '');
@@ -19,7 +39,9 @@ function redactText(input) {
   out = out.replace(/(token=)[^&\s"']+/gi, '$1[REDACTED]');
   out = out.replace(/(bearer\s+)[A-Za-z0-9._~+/=-]+/gi, '$1[REDACTED]');
   out = out.replace(/(cookie:\s*)[^\r\n]+/gi, '$1[REDACTED]');
-  out = out.replace(/(dsh-auth-[A-Za-z0-9_-]*=)[^;\s]+/g, '$1[REDACTED]');
+  for (const rule of extraPatterns) {
+    out = out.replace(rule.re, rule.repl);
+  }
   return out;
 }
 
@@ -28,7 +50,7 @@ function readAllFd3() {
     fs.fstatSync(FD_SECRETS);
   } catch (err) {
     if (err && err.code === 'EBADF') {
-      // fd 3 is absent in standalone_pair local dev mode; skip cleanly.
+      // fd 3 is absent when running outside a supervisor slot; skip cleanly.
       return null;
     }
     throw err;
@@ -83,32 +105,20 @@ function bootstrapSecrets() {
     process.exit(EXIT_CONFIG_ERROR);
   }
 
-  if (
-    !parsed ||
-    typeof parsed !== 'object' ||
-    parsed.v !== 1 ||
-    typeof parsed.gatekeeperToken !== 'string' || parsed.gatekeeperToken.length === 0 ||
-    typeof parsed.supervisorToken !== 'string' || parsed.supervisorToken.length === 0 ||
-    typeof parsed.internalToken !== 'string' || parsed.internalToken.length === 0 ||
-    typeof parsed.socket !== 'string' || parsed.socket.length === 0
-  ) {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || parsed.v !== 1) {
     process.stderr.write('fusion-bootstrap: fd 3 payload failed v1 schema validation\n');
     process.exit(EXIT_CONFIG_ERROR);
   }
 
-  secretLiterals.push(
-    parsed.gatekeeperToken,
-    parsed.supervisorToken,
-    parsed.internalToken,
-  );
+  const frozenCopy = {};
+  for (const [k, v] of Object.entries(parsed)) {
+    frozenCopy[k] = v;
+    if (k !== 'socket' && typeof v === 'string' && v.length >= 6) {
+      secretLiterals.push(v);
+    }
+  }
 
-  const frozen = Object.freeze({
-    v: 1,
-    gatekeeperToken: parsed.gatekeeperToken,
-    supervisorToken: parsed.supervisorToken,
-    internalToken: parsed.internalToken,
-    socket: parsed.socket,
-  });
+  const frozen = Object.freeze(frozenCopy);
 
   Object.defineProperty(globalThis, SECRETS_SYMBOL, {
     value: frozen,
@@ -134,5 +144,6 @@ function installExceptionHandlers() {
 }
 
 process.title = 'fusion-serve';
+loadExtraPatterns();
 bootstrapSecrets();
 installExceptionHandlers();

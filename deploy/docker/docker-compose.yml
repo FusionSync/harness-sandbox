@@ -166,6 +166,8 @@ services:
       FUSION_SUPERVISOR_API_KEY_FILE: "/run/fusion/secrets/supervisor-api-key"
       FUSION_SLOTS_MAX: "${FUSION_SLOTS_MAX:-8}"
       FUSION_STORAGE_ROOT: "/var/lib/fusion/storage"
+      FUSION_PROFILES_DIR: "${FUSION_PROFILES_DIR:-/opt/fusion/profiles}"
+      FUSION_DEFAULT_PROFILE: "${FUSION_DEFAULT_PROFILE:-static-web}"
       FUSION_MODE: "${FUSION_MODE:-cloud_host}"
       FUSION_NETWORK_DEFAULT: "${FUSION_NETWORK_DEFAULT:-shared}"
       ALLOW_LANDLOCK_FALLBACK: "${ALLOW_LANDLOCK_FALLBACK:-false}"

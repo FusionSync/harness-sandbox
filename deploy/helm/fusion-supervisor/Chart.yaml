@@ -1,6 +1,6 @@
 apiVersion: v2
 name: fusion-supervisor
-description: Open-source all-in-one DSH sandbox middleware — DeviceNet control plane and relay, multi-instance sandbox supervisor, and KEDA autoscaling.
+description: Open-source generic multi-slot sandbox executor driven by versioned runtime profiles, with DeviceNet control plane integration and KEDA autoscaling.
 type: application
 version: 0.1.0
 appVersion: "0.1.0"
@@ -9,8 +9,9 @@ home: https://github.com/FusionSync/fusion-supervisor
 sources:
   - https://github.com/FusionSync/fusion-supervisor
 keywords:
-  - dsh
+  - fusion
   - sandbox
+  - supervisor
   - devicenet
   - keda
   - bubblewrap

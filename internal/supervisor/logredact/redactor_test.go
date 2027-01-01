@@ -6,8 +6,15 @@ import (
 	"testing"
 )
 
-func TestRedactDefaultRules(t *testing.T) {
-	r := NewDefault()
+func TestRedactDefaultAndProfileRules(t *testing.T) {
+	r, err := New(Rule{
+		Name:        "app-auth-cookie",
+		Pattern:     `(app-auth-[A-Za-z0-9_-]*=)[^;\s]+`,
+		Replacement: "${1}[REDACTED]",
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
 	cases := []struct {
 		in      string
 		forbid  string
@@ -16,7 +23,7 @@ func TestRedactDefaultRules(t *testing.T) {
 		{"url=http://127.0.0.1:9999/?token=abc123XYZ&foo=1", "abc123XYZ", "token=[REDACTED]&foo=1"},
 		{"Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.secret", "eyJhbGciOiJIUzI1NiJ9", "Bearer [REDACTED]"},
 		{"Cookie: session=topsecret; other=val\n", "topsecret", "Cookie: [REDACTED]"},
-		{"set dsh-auth-main=deadbeef0123; Path=/", "deadbeef0123", "dsh-auth-main=[REDACTED]"},
+		{"set app-auth-main=deadbeef0123; Path=/", "deadbeef0123", "app-auth-main=[REDACTED]"},
 	}
 
 	for _, tc := range cases {

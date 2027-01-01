@@ -21,6 +21,7 @@ import (
 	"github.com/FusionSync/fusion-supervisor/internal/supervisor/procs"
 	"github.com/FusionSync/fusion-supervisor/internal/supervisor/sandbox"
 	"github.com/FusionSync/fusion-supervisor/internal/supervisor/storage"
+	profilesv1 "github.com/FusionSync/fusion-supervisor/profiles/v1"
 )
 
 func TestStateMachineTransitions(t *testing.T) {
@@ -187,8 +188,55 @@ func TestSlotManagerLifecycleAndRevoke(t *testing.T) {
 	revokedHookCalled := 0
 	reg := pkgmetrics.NewRegistry()
 
+	profReg, err := profilesv1.NewRegistry(profilesv1.Profile{
+		APIVersion: profilesv1.APIVersionV1,
+		Kind:       profilesv1.KindRuntimeProfile,
+		Metadata:   profilesv1.Metadata{Name: "test-uds"},
+		Command:    []string{"/opt/fusion/node/bin/node", "/opt/app/index.mjs"},
+		Mounts: profilesv1.MountMapping{
+			AppHome:   "/home/sandbox/.app",
+			Workspace: "/home/sandbox/workspace",
+		},
+		Ingress: profilesv1.IngressSpec{
+			Type:             profilesv1.IngressUnix,
+			Socket:           "/run/fusion/slot/gatekeeper.sock",
+			Auth:             profilesv1.IngressAuthBearer,
+			InjectRoleHeader: true,
+		},
+		Control: &profilesv1.ControlSpec{
+			Enabled:          true,
+			RuntimeStatePath: "/internal/control/runtime-state",
+			DrainPath:        "/internal/control/drain",
+			ActionPathPrefix: "/internal/control/",
+			Auth:             profilesv1.HealthAuthSupervisor,
+		},
+		HealthCheck: profilesv1.HealthCheckSpec{
+			Type:                    profilesv1.HealthCheckHTTP,
+			Path:                    "/internal/control/runtime-state",
+			ExpectedStatus:          200,
+			Auth:                    profilesv1.HealthAuthSupervisor,
+			ReadinessTimeoutSeconds: 2,
+		},
+		Secrets: profilesv1.SecretDeliverySpec{
+			Fd3: &profilesv1.Fd3Spec{
+				Enabled:       true,
+				Version:       1,
+				IncludeSocket: true,
+				Fields: []profilesv1.Fd3Field{
+					{Key: "gatekeeperToken", Secret: profilesv1.SecretIngressToken},
+					{Key: "supervisorToken", Secret: profilesv1.SecretSupervisorToken},
+					{Key: "internalToken", Secret: profilesv1.SecretInternalToken},
+				},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	mgr := NewManager(Deps{
-		Config: cfg,
+		Config:   cfg,
+		Profiles: profReg,
 		Probe: probe.Result{
 			Level:        southboundv1.IsolationL1,
 			Tier:         probe.TierR2,
@@ -215,6 +263,7 @@ func TestSlotManagerLifecycleAndRevoke(t *testing.T) {
 	s1, err := mgr.Ensure(ctx, southboundv1.EnsureRequest{
 		InstanceID: "sb-alpha",
 		Generation: 1,
+		Profile:    "test-uds",
 		Mode:       southboundv1.ModeCloudHost,
 		Lease:      southboundv1.Lease{Epoch: 10, Holder: "pod-1"},
 		Auth:       &southboundv1.AuthInjection{ControlPlaneURL: "https://cp.example", AccessToken: "tok-secret"},
@@ -222,8 +271,19 @@ func TestSlotManagerLifecycleAndRevoke(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Ensure: %v", err)
 	}
-	if s1.State != southboundv1.SlotReady || s1.Index != 0 {
+	if s1.State != southboundv1.SlotReady || s1.Index != 0 || s1.Profile != "test-uds" {
 		t.Fatalf("unexpected slot: %+v", s1)
+	}
+
+	// Unknown profile must be rejected with ErrInvalidProfile.
+	if _, err := mgr.Ensure(ctx, southboundv1.EnsureRequest{
+		InstanceID: "sb-unknown-prof",
+		Generation: 1,
+		Profile:    "does-not-exist",
+		Mode:       southboundv1.ModeCloudHost,
+		Lease:      southboundv1.Lease{Epoch: 1, Holder: "pod-1"},
+	}); !errors.Is(err, ErrInvalidProfile) {
+		t.Fatalf("expected ErrInvalidProfile, got %v", err)
 	}
 
 	// Verify fd3 payload contained v=1 and all three tokens.
@@ -279,4 +339,157 @@ func TestSlotManagerLifecycleAndRevoke(t *testing.T) {
 	if cap := mgr.Capacity(); cap.SlotsUsed != 0 || cap.SlotsWarm != 2 {
 		t.Fatalf("unexpected capacity after revoke: %+v", cap)
 	}
+}
+
+func TestSlotManagerProfileDrivenTCPAndRedaction(t *testing.T) {
+	tmp := t.TempDir()
+	cfg := config.Defaults()
+	cfg.SlotsMax = 2
+	cfg.Paths.StorageRoot = tmp + "/storage"
+	cfg.Paths.RunDir = tmp + "/run"
+	cfg.Timeouts.StartReady = 2 * time.Second
+	cfg.Timeouts.RevokeDeadline = 2 * time.Second
+
+	resolver, err := storage.NewResolver(cfg.Paths.StorageRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	profReg, err := profilesv1.NewRegistry(profilesv1.Profile{
+		APIVersion: profilesv1.APIVersionV1,
+		Kind:       profilesv1.KindRuntimeProfile,
+		Metadata:   profilesv1.Metadata{Name: "web-tcp"},
+		Command:    []string{"/usr/bin/env", "node", "/opt/web/server.mjs"},
+		Env: map[string]string{
+			"APP_HOME": "{{.Mounts.AppHome}}",
+			"PORT":     "{{.IngressPort}}",
+		},
+		EnvSecrets: []profilesv1.EnvSecretRef{
+			{Name: "APP_TOKEN_FILE", Secret: profilesv1.SecretIngressToken},
+		},
+		Mounts: profilesv1.MountMapping{
+			AppHome:   "/home/sandbox/.customapp",
+			Workspace: "/home/sandbox/workspace",
+		},
+		Ingress: profilesv1.IngressSpec{
+			Type: profilesv1.IngressTCP,
+			Port: 0,
+			Auth: profilesv1.IngressAuthNone,
+		},
+		HealthCheck: profilesv1.HealthCheckSpec{
+			Type:                    profilesv1.HealthCheckExec,
+			Command:                 []string{"/bin/true"},
+			ReadinessTimeoutSeconds: 2,
+		},
+		Secrets: profilesv1.SecretDeliverySpec{
+			Files: []profilesv1.SecretFileSpec{
+				{Path: "/run/fusion/slot/secrets/ingress.token", Secret: profilesv1.SecretIngressToken, Mode: "0600"},
+			},
+		},
+		MaskedPaths: []profilesv1.MaskedPath{
+			{Mount: "app-home", Path: "secret.key", Kind: profilesv1.MaskROBindEmpty},
+		},
+		LogRedaction: []profilesv1.RedactionRule{
+			{Name: "custom-cookie", Pattern: `(custom-cookie=)[^;\s]+`, Replacement: "${1}[REDACTED]"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var capturedSpec procs.SpawnSpec
+	var logBuf bytes.Buffer
+	spawner := &capturingSpawner{
+		onSpawn: func(spec procs.SpawnSpec) {
+			capturedSpec = spec
+			if spec.Stdout != nil {
+				spec.Stdout([]byte("set custom-cookie=SUPERSECRET99; Path=/\n"))
+			}
+		},
+	}
+	killer := &fakeKiller{}
+
+	mgr := NewManager(Deps{
+		Config:   cfg,
+		Profiles: profReg,
+		Probe: probe.Result{
+			Level:        southboundv1.IsolationL1,
+			Tier:         probe.TierR2,
+			AllowedModes: []southboundv1.Mode{southboundv1.ModeCloudHost},
+		},
+		Storage:   resolver,
+		Locker:    storage.NewDirLocker(),
+		Builder:   sandbox.NewBuilder(cfg.Paths),
+		Spawner:   spawner,
+		Killer:    killer,
+		Clock:     clock.Real(),
+		LogOutput: &logBuf,
+	})
+
+	sl, err := mgr.Ensure(context.Background(), southboundv1.EnsureRequest{
+		InstanceID: "sb-tcp-1",
+		Generation: 1,
+		Profile:    "web-tcp",
+		Mode:       southboundv1.ModeCloudHost,
+		Lease:      southboundv1.Lease{Epoch: 1, Holder: "pod-1"},
+	})
+	if err != nil {
+		t.Fatalf("Ensure web-tcp: %v", err)
+	}
+	if sl.Profile != "web-tcp" || sl.IngressType != profilesv1.IngressTCP || sl.IngressAddr == "" {
+		t.Fatalf("unexpected tcp slot: %+v", sl)
+	}
+
+	// Verify profile-specific mount target, masks env, secret file path env, and log redaction.
+	envJoined := string(bytes.Join(toByteSlices(capturedSpec.Env), []byte("\n")))
+	for _, want := range []string{
+		"APP_HOME=/home/sandbox/.customapp",
+		"APP_TOKEN_FILE=/run/fusion/slot/secrets/ingress.token",
+		"FUSION_INNER_BWRAP_MASKS=ro-bind-empty:/home/sandbox/.customapp/secret.key",
+		"FUSION_PROFILE=web-tcp",
+	} {
+		if !bytes.Contains([]byte(envJoined), []byte(want)) {
+			t.Fatalf("spawn env missing %q:\n%s", want, envJoined)
+		}
+	}
+	if bytes.Contains(logBuf.Bytes(), []byte("SUPERSECRET99")) || !bytes.Contains(logBuf.Bytes(), []byte("custom-cookie=[REDACTED]")) {
+		t.Fatalf("profile log redaction failed: %q", logBuf.String())
+	}
+
+	// Verify ProxyTarget has auth=none and zero token.
+	pt, err := mgr.ProxyTarget("sb-tcp-1")
+	if err != nil || pt.Auth != profilesv1.IngressAuthNone || !pt.Token.IsZero() {
+		t.Fatalf("unexpected ProxyTarget: %+v err=%v", pt, err)
+	}
+
+	// Verify secret file created in hostRunDir and removed on Revoke.
+	secretHostFile := cfg.Paths.RunDir + "/0/secrets/ingress.token"
+	if info, err := os.Stat(secretHostFile); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("expected 0600 secret file at %s, err=%v", secretHostFile, err)
+	}
+	if err := mgr.Revoke(context.Background(), "sb-tcp-1"); err != nil {
+		t.Fatalf("Revoke: %v", err)
+	}
+	if _, err := os.Stat(secretHostFile); !os.IsNotExist(err) {
+		t.Fatalf("expected secret file removed on Revoke, err=%v", err)
+	}
+}
+
+type capturingSpawner struct {
+	onSpawn func(procs.SpawnSpec)
+}
+
+func (c *capturingSpawner) Spawn(_ context.Context, spec procs.SpawnSpec) (procs.Group, error) {
+	if c.onSpawn != nil {
+		c.onSpawn(spec)
+	}
+	return procs.Group{PID: 20001, PGID: 20001}, nil
+}
+
+func toByteSlices(ss []string) [][]byte {
+	out := make([][]byte, len(ss))
+	for i, s := range ss {
+		out[i] = []byte(s)
+	}
+	return out
 }

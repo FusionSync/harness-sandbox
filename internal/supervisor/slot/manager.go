@@ -9,7 +9,9 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -30,6 +32,7 @@ import (
 	"github.com/FusionSync/fusion-supervisor/internal/supervisor/resources"
 	"github.com/FusionSync/fusion-supervisor/internal/supervisor/sandbox"
 	"github.com/FusionSync/fusion-supervisor/internal/supervisor/storage"
+	profilesv1 "github.com/FusionSync/fusion-supervisor/profiles/v1"
 )
 
 // ProxyStatsFunc is an optional callback wired by cmd/fusion-supervisor so
@@ -42,6 +45,7 @@ type RevokeHook func(sandboxID string) int
 // Deps bundles all L1/L2 collaborators of the slot Manager.
 type Deps struct {
 	Config    config.Config
+	Profiles  *profilesv1.Registry
 	Probe     probe.Result
 	Storage   storage.Resolver
 	Locker    storage.DirLocker
@@ -68,27 +72,33 @@ type Deps struct {
 }
 
 type slotEntry struct {
-	index          int
-	sandboxID      string
-	generation     int64
-	state          State
-	mode           southboundv1.Mode
-	network        southboundv1.NetworkMode
-	limits         southboundv1.Limits
-	leaseEpoch     int64
-	leaseHolder    string
-	lockDir        string
-	hostRunDir     string
-	hostSocketPath string
-	group          procs.Group
-	secrets        Secrets
-	ctrl           ControlClient
-	netnsCloser    io.Closer
-	startedAt      time.Time
-	lastActiveAt   time.Time
-	lastRuntime    southboundv1.RuntimeSnapshot
-	lastCPU        time.Duration
-	hasLastCPU     bool
+	index            int
+	sandboxID        string
+	profileName      string
+	generation       int64
+	state            State
+	mode             southboundv1.Mode
+	network          southboundv1.NetworkMode
+	limits           southboundv1.Limits
+	leaseEpoch       int64
+	leaseHolder      string
+	lockDir          string
+	hostRunDir       string
+	ingressType      string
+	ingressAddr      string
+	ingressAuth      string
+	injectRoleHeader bool
+	hostSocketPath   string
+	secretFiles      []string
+	group            procs.Group
+	secrets          Secrets
+	ctrl             ControlClient
+	netnsCloser      io.Closer
+	startedAt        time.Time
+	lastActiveAt     time.Time
+	lastRuntime      southboundv1.RuntimeSnapshot
+	lastCPU          time.Duration
+	hasLastCPU       bool
 
 	readyCh  chan struct{}
 	startErr error
@@ -140,6 +150,10 @@ func NewManager(deps Deps) *SlotManager {
 	if deps.Redactor == nil {
 		deps.Redactor = logredact.NewDefault()
 	}
+	if deps.Profiles == nil {
+		reg, _ := profilesv1.NewRegistry()
+		deps.Profiles = reg
+	}
 	if deps.IdleJudge == nil {
 		deps.IdleJudge = NewIdleJudge(
 			deps.Config.Timeouts.IdleSuspendAfter,
@@ -155,12 +169,6 @@ func NewManager(deps Deps) *SlotManager {
 	}
 	if deps.IdleCheckEvery <= 0 {
 		deps.IdleCheckEvery = 10 * time.Second
-	}
-	if deps.ControlFactory == nil {
-		rev := deps.Revealer
-		deps.ControlFactory = func(socketPath string, tok secret.Secret) ControlClient {
-			return NewUDSControlClient(socketPath, tok, rev)
-		}
 	}
 
 	slotsMax := deps.Config.SlotsMax
@@ -218,13 +226,18 @@ func (m *SlotManager) Transitions() <-chan Transition {
 	return m.transitions
 }
 
-// Ensure idempotently ensures sandboxID is running in a slot.
+// Ensure idempotently ensures sandboxID is running in a slot using the selected runtime profile.
 func (m *SlotManager) Ensure(ctx context.Context, req southboundv1.EnsureRequest) (Slot, error) {
 	if m.podDraining.Load() {
 		return Slot{}, ErrDraining
 	}
 	if err := ids.ValidateSandboxID(ids.SandboxID(req.InstanceID)); err != nil {
 		return Slot{}, fmt.Errorf("%w: %v", ErrInvalidSandboxID, err)
+	}
+
+	prof, err := m.deps.Profiles.Resolve(req.Profile, m.deps.Config.DefaultProfile)
+	if err != nil {
+		return Slot{}, fmt.Errorf("%w: %v", ErrInvalidProfile, err)
 	}
 
 	mode := req.Mode
@@ -246,7 +259,7 @@ func (m *SlotManager) Ensure(ctx context.Context, req southboundv1.EnsureRequest
 		return Slot{}, fmt.Errorf("%w: isolated network requested but pasta is unavailable", ErrModeRejected)
 	}
 
-	limits := mergeLimits(m.deps.Config.DefaultLimits, req.Limits)
+	limits := mergeLimits(mergeLimits(m.deps.Config.DefaultLimits, profileLimits(prof.Resources)), req.Limits)
 	startTime := m.deps.Clock.Now()
 
 	for {
@@ -314,21 +327,24 @@ func (m *SlotManager) Ensure(ctx context.Context, req southboundv1.EnsureRequest
 
 		now := m.deps.Clock.Now()
 		entry := &slotEntry{
-			index:          slotIdx,
-			sandboxID:      req.InstanceID,
-			generation:     req.Generation,
-			state:          southboundv1.SlotFree,
-			mode:           mode,
-			network:        network,
-			limits:         limits,
-			leaseEpoch:     req.Lease.Epoch,
-			leaseHolder:    req.Lease.Holder,
-			hostRunDir:     filepath.Join(m.deps.Config.Paths.RunDir, strconv.Itoa(slotIdx)),
-			hostSocketPath: filepath.Join(m.deps.Config.Paths.RunDir, strconv.Itoa(slotIdx), "gatekeeper.sock"),
-			startedAt:      now,
-			lastActiveAt:   now,
-			readyCh:        make(chan struct{}),
-			freedCh:        make(chan struct{}),
+			index:            slotIdx,
+			sandboxID:        req.InstanceID,
+			profileName:      prof.Metadata.Name,
+			generation:       req.Generation,
+			state:            southboundv1.SlotFree,
+			mode:             mode,
+			network:          network,
+			limits:           limits,
+			leaseEpoch:       req.Lease.Epoch,
+			leaseHolder:      req.Lease.Holder,
+			hostRunDir:       filepath.Join(m.deps.Config.Paths.RunDir, strconv.Itoa(slotIdx)),
+			ingressType:      prof.Ingress.Type,
+			ingressAuth:      prof.Ingress.Auth,
+			injectRoleHeader: prof.Ingress.InjectRoleHeader,
+			startedAt:        now,
+			lastActiveAt:     now,
+			readyCh:          make(chan struct{}),
+			freedCh:          make(chan struct{}),
 		}
 		if err := m.transitionLocked(entry, southboundv1.SlotPreparing, "ensure"); err != nil {
 			m.mu.Unlock()
@@ -340,7 +356,7 @@ func (m *SlotManager) Ensure(ctx context.Context, req southboundv1.EnsureRequest
 		m.mu.Unlock()
 
 		// Perform out-of-lock preparation and startup.
-		err := m.startSlot(ctx, entry, req, startTime)
+		err := m.startSlot(ctx, entry, prof, req, startTime)
 		if err != nil {
 			entry.startErr = err
 			close(entry.readyCh)
@@ -348,9 +364,13 @@ func (m *SlotManager) Ensure(ctx context.Context, req southboundv1.EnsureRequest
 			return Slot{}, err
 		}
 
-		if req.Idle.SuspendAfterSeconds > 0 {
+		idleSec := req.Idle.SuspendAfterSeconds
+		if idleSec <= 0 {
+			idleSec = prof.IdleSuspendSeconds
+		}
+		if idleSec > 0 {
 			if judge, ok := m.deps.IdleJudge.(*FourSignalIdleJudge); ok {
-				judge.SetSuspendAfter(req.InstanceID, time.Duration(req.Idle.SuspendAfterSeconds)*time.Second)
+				judge.SetSuspendAfter(req.InstanceID, time.Duration(idleSec)*time.Second)
 			}
 		}
 
@@ -362,18 +382,33 @@ func (m *SlotManager) Ensure(ctx context.Context, req southboundv1.EnsureRequest
 	}
 }
 
-func (m *SlotManager) startSlot(ctx context.Context, entry *slotEntry, req southboundv1.EnsureRequest, startTime time.Time) error {
-	// 1. Resolve & prepare mounts.
+func (m *SlotManager) startSlot(ctx context.Context, entry *slotEntry, prof profilesv1.Profile, req southboundv1.EnsureRequest, startTime time.Time) error {
+	// 1. Resolve & prepare mounts using the profile's mount mapping.
 	mounts := req.Mounts
 	if len(mounts) == 0 {
 		mounts = []southboundv1.Mount{
-			{Kind: southboundv1.MountAppHome, Source: filepath.Join("sandboxes", req.InstanceID, "dsh-home")},
+			{Kind: southboundv1.MountAppHome, Source: filepath.Join("sandboxes", req.InstanceID, "app-home")},
 			{Kind: southboundv1.MountWorkspace, Source: filepath.Join("sandboxes", req.InstanceID, "workspace")},
 		}
 	}
+	mountProfile := storage.MountProfile{
+		AppHomeTarget:   prof.Mounts.AppHome,
+		WorkspaceTarget: prof.Mounts.Workspace,
+		CacheTarget:     prof.Mounts.Cache,
+		SharedTarget:    prof.Mounts.Shared,
+	}
 	plans := make([]storage.MountPlan, 0, len(mounts))
+	profiledResolver, hasProfiled := m.deps.Storage.(storage.ProfiledResolver)
 	for _, mt := range mounts {
-		plan, err := m.deps.Storage.Resolve(req.InstanceID, mt)
+		var (
+			plan storage.MountPlan
+			err  error
+		)
+		if hasProfiled {
+			plan, err = profiledResolver.ResolveWithProfile(req.InstanceID, mt, mountProfile)
+		} else {
+			plan, err = m.deps.Storage.Resolve(req.InstanceID, mt)
+		}
 		if err != nil {
 			return fmt.Errorf("%w: %v", ErrInvalidMount, err)
 		}
@@ -403,19 +438,43 @@ func (m *SlotManager) startSlot(ctx context.Context, entry *slotEntry, req south
 		return err
 	}
 
-	// 3. Prepare host-side private 0700 slot run dir and clean stale socket.
+	// 3. Prepare host-side private 0700 slot run dir and configure ingress endpoint.
 	if err := os.MkdirAll(entry.hostRunDir, 0o700); err != nil {
 		return fmt.Errorf("slot: mkdir run dir %q: %w", entry.hostRunDir, err)
 	}
 	if err := os.Chmod(entry.hostRunDir, 0o700); err != nil {
 		return fmt.Errorf("slot: chmod run dir %q: %w", entry.hostRunDir, err)
 	}
-	_ = os.Remove(entry.hostSocketPath)
+
+	var ingressSocketInSlot string
+	var ingressPort int
+	switch prof.Ingress.Type {
+	case profilesv1.IngressUnix:
+		ingressSocketInSlot = filepath.Clean(prof.Ingress.Socket)
+		relSock := strings.TrimPrefix(ingressSocketInSlot, sandbox.SandboxSlotRun+"/")
+		entry.hostSocketPath = filepath.Join(entry.hostRunDir, relSock)
+		entry.ingressAddr = entry.hostSocketPath
+		if err := os.MkdirAll(filepath.Dir(entry.hostSocketPath), 0o700); err != nil {
+			return fmt.Errorf("slot: mkdir socket dir: %w", err)
+		}
+		_ = os.Remove(entry.hostSocketPath)
+	case profilesv1.IngressTCP:
+		port := prof.Ingress.Port
+		if port == 0 {
+			var err error
+			port, err = allocateLoopbackPort()
+			if err != nil {
+				return fmt.Errorf("slot: allocate ingress tcp port: %w", err)
+			}
+		}
+		ingressPort = port
+		entry.ingressAddr = fmt.Sprintf("127.0.0.1:%d", port)
+	}
 
 	// 4. Generate 3 CSPRNG secrets.
 	gkTok, err := m.deps.Secrets.Generate(ctx, secret.DefaultTokenBytes)
 	if err != nil {
-		return fmt.Errorf("slot: generate gatekeeper token: %w", err)
+		return fmt.Errorf("slot: generate ingress token: %w", err)
 	}
 	supTok, err := m.deps.Secrets.Generate(ctx, secret.DefaultTokenBytes)
 	if err != nil {
@@ -431,68 +490,182 @@ func (m *SlotManager) startSlot(ctx context.Context, entry *slotEntry, req south
 		InternalToken:   intTok,
 	}
 
-	// 5. Build outer bwrap argv.
-	patches := collectExistingPatches(m.deps.Config.Paths, entry.mode)
+	// 5. Write any profile-declared tmpfs secret files inside hostRunDir (0600, cleaned up on exit).
+	if len(prof.Secrets.Files) > 0 {
+		for _, sf := range prof.Secrets.Files {
+			relPath := strings.TrimPrefix(filepath.Clean(sf.Path), sandbox.SandboxSlotRun+"/")
+			hostPath := filepath.Join(entry.hostRunDir, relPath)
+			if err := os.MkdirAll(filepath.Dir(hostPath), 0o700); err != nil {
+				return fmt.Errorf("slot: mkdir secret dir: %w", err)
+			}
+			sec, ok := entry.secretByName(sf.Secret)
+			if !ok {
+				return fmt.Errorf("slot: unknown secret %q", sf.Secret)
+			}
+			raw := m.deps.Revealer.Reveal(sec)
+			mode := os.FileMode(0o600)
+			if strings.TrimSpace(sf.Mode) != "" {
+				if parsed, perr := strconv.ParseUint(strings.TrimSpace(sf.Mode), 8, 32); perr == nil {
+					mode = os.FileMode(parsed)
+				}
+			}
+			werr := os.WriteFile(hostPath, raw, mode)
+			secret.Zeroize(raw)
+			if werr != nil {
+				return fmt.Errorf("slot: write secret file %q: %w", sf.Path, werr)
+			}
+			entry.secretFiles = append(entry.secretFiles, hostPath)
+		}
+	}
+
+	// 6. Render profile command, env, and inner-bwrap masks.
+	vars := profilesv1.TemplateVars{
+		Profile:       prof.Metadata.Name,
+		ProfileDir:    prof.SourceDir,
+		InstanceID:    req.InstanceID,
+		Slot:          entry.index,
+		Mode:          string(entry.mode),
+		SlotRunDir:    sandbox.SandboxSlotRun,
+		IngressSocket: ingressSocketInSlot,
+		IngressPort:   ingressPort,
+		Mounts:        prof.Mounts,
+		Limits: profilesv1.ResourceDefaults{
+			MemoryMiB: entry.limits.MemoryMiB,
+			CPUMilli:  entry.limits.CPUMilli,
+			Pids:      entry.limits.Pids,
+			TmpMiB:    entry.limits.TmpMiB,
+			HeapMiB:   entry.limits.HeapMiB,
+		},
+		FusionRoot: m.deps.Config.Paths.FusionRoot,
+		NodeBin:    m.deps.Config.Paths.NodeBin,
+		Bootstrap:  m.deps.Config.Paths.Bootstrap,
+		OverlayDir: m.deps.Config.Paths.OverlayDir,
+	}
+
+	renderedCmd := prof.RenderCommand(vars)
+	slotEnv := make(map[string]string, len(prof.Env)+len(prof.EnvSecrets)+4)
+	allowedKeys := make([]string, 0, len(prof.Env)+len(prof.EnvSecrets))
+	for k, v := range prof.Env {
+		slotEnv[k] = profilesv1.RenderString(v, vars)
+		allowedKeys = append(allowedKeys, k)
+	}
+	for _, ref := range prof.EnvSecrets {
+		if pathInSlot, ok := prof.SecretFilePath(ref.Secret); ok {
+			slotEnv[ref.Name] = pathInSlot
+			allowedKeys = append(allowedKeys, ref.Name)
+		}
+	}
+	if ingressSocketInSlot != "" {
+		slotEnv["FUSION_INGRESS_SOCKET"] = ingressSocketInSlot
+	}
+	if ingressPort > 0 {
+		slotEnv["FUSION_INGRESS_PORT"] = strconv.Itoa(ingressPort)
+	}
+	if resolvedMasks, merr := prof.ResolveMaskedPaths(); merr == nil && len(resolvedMasks) > 0 {
+		parts := make([]string, 0, len(resolvedMasks))
+		for _, rm := range resolvedMasks {
+			parts = append(parts, rm.Kind+":"+rm.Target)
+		}
+		slotEnv["FUSION_INNER_BWRAP_MASKS"] = strings.Join(parts, ",")
+	}
+	if m.deps.Config.Paths.EmptyFile != "" {
+		slotEnv["FUSION_EMPTY_FILE"] = m.deps.Config.Paths.EmptyFile
+	}
+
 	argv, err := m.deps.Builder.Build(sandbox.OuterSpec{
 		Slot:           entry.index,
+		Profile:        prof.Metadata.Name,
 		Mode:           entry.mode,
 		Network:        entry.network,
 		HostSlotRunDir: entry.hostRunDir,
 		Mounts:         plans,
+		Tmpfs:          prof.Tmpfs,
 		TmpBytes:       int64(entry.limits.TmpMiB) * 1024 * 1024,
-		HeapMiB:        entry.limits.HeapMiB,
-		Patches:        patches,
+		WorkingDir:     profilesv1.RenderString(prof.WorkingDir, vars),
+		Command:        renderedCmd,
+		Env:            slotEnv,
+		AllowedEnvKeys: allowedKeys,
 	})
 	if err != nil {
 		return fmt.Errorf("slot: build outer argv: %w", err)
 	}
 
-	// 6. Create fd3 secret pipe.
-	pipeR, pipeW, err := os.Pipe()
-	if err != nil {
-		return fmt.Errorf("slot: create fd3 pipe: %w", err)
+	// 7. Create optional fd3 secret pipe when enabled by the profile.
+	var (
+		pipeR, pipeW *os.File
+		extraFiles   []*os.File
+	)
+	fd3Enabled := prof.Secrets.Fd3 != nil && prof.Secrets.Fd3.Enabled
+	if fd3Enabled {
+		pipeR, pipeW, err = os.Pipe()
+		if err != nil {
+			return fmt.Errorf("slot: create fd3 pipe: %w", err)
+		}
+		extraFiles = []*os.File{pipeR}
 	}
 
 	m.mu.Lock()
 	if err := m.transitionLocked(entry, southboundv1.SlotStarting, "spawning"); err != nil {
 		m.mu.Unlock()
-		_ = pipeR.Close()
-		_ = pipeW.Close()
+		if pipeR != nil {
+			_ = pipeR.Close()
+		}
+		if pipeW != nil {
+			_ = pipeW.Close()
+		}
 		return err
 	}
 	m.mu.Unlock()
 
-	// 7. Spawn outer bwrap with redacted stdout/stderr and fd 3 = pipeR.
-	stdoutW := m.deps.Redactor.Wrap(m.deps.LogOutput)
-	stderrW := m.deps.Redactor.Wrap(m.deps.LogOutput)
+	// 8. Build per-slot log redactor merging supervisor defaults with profile rules.
+	slotRedactor, err := m.redactorForProfile(prof)
+	if err != nil {
+		if pipeR != nil {
+			_ = pipeR.Close()
+		}
+		if pipeW != nil {
+			_ = pipeW.Close()
+		}
+		return fmt.Errorf("slot: init log redactor: %w", err)
+	}
+
+	// 9. Spawn outer bwrap with redacted stdout/stderr and optional fd 3 = pipeR.
+	stdoutW := slotRedactor.Wrap(m.deps.LogOutput)
+	stderrW := slotRedactor.Wrap(m.deps.LogOutput)
 	group, err := m.deps.Spawner.Spawn(ctx, procs.SpawnSpec{
 		Path:       argv.Path,
 		Args:       argv.Args,
 		Env:        argv.Env,
-		ExtraFiles: []*os.File{pipeR},
+		ExtraFiles: extraFiles,
 		Stdout:     func(b []byte) { _, _ = stdoutW.Write(b) },
 		Stderr:     func(b []byte) { _, _ = stderrW.Write(b) },
 	})
-	_ = pipeR.Close()
+	if pipeR != nil {
+		_ = pipeR.Close()
+	}
 	if err != nil {
-		_ = pipeW.Close()
+		if pipeW != nil {
+			_ = pipeW.Close()
+		}
 		return fmt.Errorf("slot: spawn process: %w", err)
 	}
 	entry.group = group
 
-	// 8. Deliver secrets over fd 3 and close write end immediately.
-	if err := m.deps.Deliverer.Deliver(pipeW, entry.secrets, sandbox.GatekeeperSocket); err != nil {
-		return fmt.Errorf("slot: deliver fd3 secrets: %w", err)
+	// 10. Deliver secrets over fd 3 and close write end immediately.
+	if fd3Enabled {
+		if err := m.deps.Deliverer.Deliver(pipeW, *prof.Secrets.Fd3, entry.secrets, ingressSocketInSlot, ingressPort); err != nil {
+			return fmt.Errorf("slot: deliver fd3 secrets: %w", err)
+		}
 	}
 
-	// 9. Apply resource controls (R1 cgroup / R2 watchdog).
+	// 11. Apply resource controls (R1 cgroup / R2 watchdog).
 	if m.deps.Resources != nil {
 		if err := m.deps.Resources.Apply(ctx, entry.index, entry.group, entry.limits); err != nil {
 			return fmt.Errorf("slot: apply resources: %w", err)
 		}
 	}
 
-	// 10. Attach per-slot pasta netns if isolated.
+	// 12. Attach per-slot pasta netns if isolated.
 	if entry.network == southboundv1.NetworkIsolated && m.deps.Netns != nil && m.deps.Netns.Available() {
 		closer, err := m.deps.Netns.Attach(ctx, entry.group.PID, sandbox.EgressPolicy{
 			DenyCIDRs: []string{"169.254.169.254/32"},
@@ -503,30 +676,37 @@ func (m *SlotManager) startSlot(ctx context.Context, entry *slotEntry, req south
 		entry.netnsCloser = closer
 	}
 
-	// 11. Poll UDS readiness (connect + GET /internal/control/runtime-state 200).
-	ctrl := m.deps.ControlFactory(entry.hostSocketPath, entry.secrets.SupervisorToken)
-	entry.ctrl = ctrl
+	// 13. Construct optional ControlClient if enabled by the profile.
+	if prof.Control != nil && prof.Control.Enabled {
+		if m.deps.ControlFactory != nil {
+			entry.ctrl = m.deps.ControlFactory(entry.ingressAddr, entry.secrets.SupervisorToken)
+		} else {
+			ctrlToken := entry.authTokenFor(prof.Control.Auth)
+			entry.ctrl = NewHTTPControlClient(entry.dialer(), *prof.Control, ctrlToken, m.deps.Revealer)
+		}
+	}
 
-	if err := m.waitReady(ctx, entry); err != nil {
+	// 14. Wait for profile-configured readiness health check.
+	if err := m.waitReady(ctx, entry, prof, vars); err != nil {
 		return err
 	}
 
-	// 12. Inject Auth over supervisor control channel (memory only, never logged/persisted).
-	if req.Auth != nil {
+	// 15. Inject Auth over supervisor control channel if the profile enables control.
+	if req.Auth != nil && entry.ctrl != nil {
 		authRaw, err := json.Marshal(req.Auth)
 		if err != nil {
 			return fmt.Errorf("slot: marshal auth injection: %w", err)
 		}
 		defer secret.Zeroize(authRaw)
-		if _, err := ctrl.Forward(ctx, southboundv1.ControlAuth, authRaw); err != nil {
+		if _, err := entry.ctrl.Forward(ctx, southboundv1.ControlAuth, authRaw); err != nil {
 			return fmt.Errorf("slot: inject auth: %w", err)
 		}
 	}
 
-	// 13. Transition Starting -> Ready.
+	// 16. Transition Starting -> Ready.
 	m.mu.Lock()
 	entry.lastActiveAt = m.deps.Clock.Now()
-	err = m.transitionLocked(entry, southboundv1.SlotReady, "uds-ready")
+	err = m.transitionLocked(entry, southboundv1.SlotReady, "ready")
 	m.refreshMetricsLocked()
 	m.mu.Unlock()
 	if err != nil {
@@ -539,10 +719,33 @@ func (m *SlotManager) startSlot(ctx context.Context, entry *slotEntry, req south
 	return nil
 }
 
-func (m *SlotManager) waitReady(ctx context.Context, entry *slotEntry) error {
-	deadline := m.deps.Clock.Now().Add(m.deps.Config.Timeouts.StartReady)
-	tk := m.deps.Clock.NewTicker(25 * time.Millisecond)
+func (m *SlotManager) waitReady(ctx context.Context, entry *slotEntry, prof profilesv1.Profile, vars profilesv1.TemplateVars) error {
+	timeout := m.deps.Config.Timeouts.StartReady
+	if prof.HealthCheck.ReadinessTimeoutSeconds > 0 {
+		timeout = time.Duration(prof.HealthCheck.ReadinessTimeoutSeconds) * time.Second
+	}
+	interval := time.Duration(prof.HealthCheck.IntervalMs) * time.Millisecond
+	if interval <= 0 {
+		interval = 25 * time.Millisecond
+	}
+
+	deadline := m.deps.Clock.Now().Add(timeout)
+	tk := m.deps.Clock.NewTicker(interval)
 	defer tk.Stop()
+
+	var httpClient *http.Client
+	if prof.HealthCheck.Type == profilesv1.HealthCheckHTTP {
+		dialer := entry.dialer()
+		httpClient = &http.Client{
+			Transport: &http.Transport{
+				DialContext: func(dctx context.Context, _, _ string) (net.Conn, error) {
+					return dialer(dctx)
+				},
+				DisableKeepAlives: true,
+			},
+		}
+		defer httpClient.CloseIdleConnections()
+	}
 
 	for {
 		if r, ok := m.deps.Reaper.(*procs.OSReaper); ok {
@@ -552,17 +755,14 @@ func (m *SlotManager) waitReady(ctx context.Context, entry *slotEntry) error {
 		}
 
 		pollCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
-		snap, err := entry.ctrl.RuntimeState(pollCtx)
+		err := m.probeOnce(pollCtx, entry, prof, vars, httpClient)
 		cancel()
 		if err == nil {
-			m.mu.Lock()
-			entry.lastRuntime = snap
-			m.mu.Unlock()
 			return nil
 		}
 
 		if !m.deps.Clock.Now().Before(deadline) {
-			return fmt.Errorf("slot: readiness timeout after %s (last err: %v)", m.deps.Config.Timeouts.StartReady, err)
+			return fmt.Errorf("slot: readiness timeout after %s (last err: %v)", timeout, err)
 		}
 
 		select {
@@ -571,6 +771,92 @@ func (m *SlotManager) waitReady(ctx context.Context, entry *slotEntry) error {
 		case <-tk.C():
 		}
 	}
+}
+
+func (m *SlotManager) probeOnce(
+	ctx context.Context,
+	entry *slotEntry,
+	prof profilesv1.Profile,
+	vars profilesv1.TemplateVars,
+	httpClient *http.Client,
+) error {
+	switch prof.HealthCheck.Type {
+	case profilesv1.HealthCheckHTTP:
+		if entry.ctrl != nil && prof.Control != nil && prof.Control.Enabled && prof.HealthCheck.Path == prof.Control.RuntimeStatePath {
+			snap, err := entry.ctrl.RuntimeState(ctx)
+			if err != nil {
+				return err
+			}
+			m.mu.Lock()
+			entry.lastRuntime = snap
+			m.mu.Unlock()
+			return nil
+		}
+		method := prof.HealthCheck.Method
+		if method == "" {
+			method = http.MethodGet
+		}
+		req, err := http.NewRequestWithContext(ctx, method, slotBaseURL+prof.HealthCheck.Path, nil)
+		if err != nil {
+			return err
+		}
+		if tok := entry.authTokenFor(prof.HealthCheck.Auth); !tok.IsZero() {
+			raw := m.deps.Revealer.Reveal(tok)
+			req.Header.Set("Authorization", "Bearer "+string(raw))
+			secret.Zeroize(raw)
+		}
+		resp, err := httpClient.Do(req)
+		if err != nil {
+			return err
+		}
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		_ = resp.Body.Close()
+		if prof.HealthCheck.ExpectedStatus > 0 {
+			if resp.StatusCode != prof.HealthCheck.ExpectedStatus {
+				return fmt.Errorf("health check status %d (want %d)", resp.StatusCode, prof.HealthCheck.ExpectedStatus)
+			}
+		} else if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return fmt.Errorf("health check status %d", resp.StatusCode)
+		}
+		return nil
+
+	case profilesv1.HealthCheckSocket:
+		conn, err := entry.dialer()(ctx)
+		if err != nil {
+			return err
+		}
+		_ = conn.Close()
+		return nil
+
+	case profilesv1.HealthCheckExec:
+		rendered := make([]string, len(prof.HealthCheck.Command))
+		for i, arg := range prof.HealthCheck.Command {
+			rendered[i] = profilesv1.RenderString(arg, vars)
+		}
+		cmd := exec.CommandContext(ctx, rendered[0], rendered[1:]...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			return fmt.Errorf("exec health check failed: %v (%s)", err, strings.TrimSpace(string(out)))
+		}
+		return nil
+
+	default:
+		return fmt.Errorf("unsupported healthCheck type %q", prof.HealthCheck.Type)
+	}
+}
+
+func (m *SlotManager) redactorForProfile(prof profilesv1.Profile) (logredact.Redactor, error) {
+	if len(prof.LogRedaction) == 0 {
+		return m.deps.Redactor, nil
+	}
+	extra := make([]logredact.Rule, len(prof.LogRedaction))
+	for i, rr := range prof.LogRedaction {
+		extra[i] = logredact.Rule{
+			Name:        rr.Name,
+			Pattern:     rr.Pattern,
+			Replacement: rr.Replacement,
+		}
+	}
+	return logredact.New(extra...)
 }
 
 func (m *SlotManager) cleanupFailedSlot(ctx context.Context, entry *slotEntry, reason string) {
@@ -594,7 +880,7 @@ func (m *SlotManager) cleanupFailedSlot(ctx context.Context, entry *slotEntry, r
 			Epoch:     entry.leaseEpoch,
 		})
 	}
-	_ = os.Remove(entry.hostSocketPath)
+	entry.cleanupRunArtifacts()
 
 	m.mu.Lock()
 	if CanTransition(entry.state, southboundv1.SlotFailed) {
@@ -652,6 +938,7 @@ func (m *SlotManager) Status(ctx context.Context, sandboxID string) (southboundv
 	return southboundv1.SlotStatus{
 		InstanceID:     snap.SandboxID,
 		Generation:     snap.Generation,
+		Profile:        snap.Profile,
 		Slot:           snap.Index,
 		State:          snap.State,
 		Mode:           snap.Mode,
@@ -732,7 +1019,6 @@ func (m *SlotManager) Drain(ctx context.Context, sandboxID string, deadline time
 
 stopPhase:
 	m.mu.Lock()
-	// Check if a concurrent Revoke already took over this entry.
 	if entry.state == southboundv1.SlotRevoking || entry.state == southboundv1.SlotFree {
 		freedCh := entry.freedCh
 		m.mu.Unlock()
@@ -799,7 +1085,6 @@ func (m *SlotManager) Revoke(ctx context.Context, sandboxID string) error {
 	m.refreshMetricsLocked()
 	m.mu.Unlock()
 
-	// t0: immediately cut all live HTTP/WS connections (WS 1008).
 	if hook := m.onRevoke.Load(); hook != nil && *hook != nil {
 		(*hook)(sandboxID)
 	}
@@ -807,7 +1092,6 @@ func (m *SlotManager) Revoke(ctx context.Context, sandboxID string) error {
 	revokeCtx, cancel := context.WithTimeout(context.Background(), m.deps.Config.Timeouts.RevokeDeadline)
 	defer cancel()
 
-	// t0+ms: hard-kill entire process group / cgroup.
 	if entry.group.PID > 0 && m.deps.Killer != nil {
 		_ = m.deps.Killer.Kill(entry.group)
 		if err := m.deps.Killer.WaitEmpty(revokeCtx, entry.group); err != nil {
@@ -857,10 +1141,10 @@ func (m *SlotManager) teardownResources(ctx context.Context, entry *slotEntry) {
 	if judge, ok := m.deps.IdleJudge.(*FourSignalIdleJudge); ok {
 		judge.Forget(entry.sandboxID)
 	}
-	_ = os.Remove(entry.hostSocketPath)
+	entry.cleanupRunArtifacts()
 }
 
-// Control returns the southbound ControlClient of a Ready or Busy slot.
+// Control returns the southbound ControlClient of a Ready or Busy slot if enabled by its profile.
 func (m *SlotManager) Control(sandboxID string) (ControlClient, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -871,39 +1155,55 @@ func (m *SlotManager) Control(sandboxID string) (ControlClient, error) {
 	if e.state != southboundv1.SlotReady && e.state != southboundv1.SlotBusy {
 		return nil, fmt.Errorf("%w: state=%s", ErrNotReady, e.state)
 	}
+	if e.ctrl == nil {
+		return nil, fmt.Errorf("%w: control channel not enabled by profile %q", ErrModeRejected, e.profileName)
+	}
 	return e.ctrl, nil
 }
 
-// Dialer returns a UDS dial function targeting the slot's Gatekeeper socket.
+// Dialer returns a dialer targeting the slot's configured ingress (Unix socket or loopback TCP).
 func (m *SlotManager) Dialer(sandboxID string) (func(ctx context.Context) (net.Conn, error), error) {
+	pt, err := m.ProxyTarget(sandboxID)
+	if err != nil {
+		return nil, err
+	}
+	return pt.Dialer, nil
+}
+
+// ProxyTarget returns full profile-driven proxy connection & auth metadata for a Ready or Busy slot.
+func (m *SlotManager) ProxyTarget(sandboxID string) (ProxyTarget, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	e, ok := m.bySandbox[sandboxID]
 	if !ok {
-		return nil, ErrNotFound
+		return ProxyTarget{}, ErrNotFound
 	}
 	if e.state != southboundv1.SlotReady && e.state != southboundv1.SlotBusy {
-		return nil, fmt.Errorf("%w: state=%s", ErrNotReady, e.state)
+		return ProxyTarget{}, fmt.Errorf("%w: state=%s", ErrNotReady, e.state)
 	}
-	sockPath := e.hostSocketPath
-	return func(ctx context.Context) (net.Conn, error) {
-		var d net.Dialer
-		return d.DialContext(ctx, "unix", sockPath)
+	if e.ingressType == profilesv1.IngressNone || e.ingressAddr == "" {
+		return ProxyTarget{}, fmt.Errorf("%w: profile %q declares no ingress", ErrNotReady, e.profileName)
+	}
+	var tok secret.Secret
+	if e.ingressAuth == profilesv1.IngressAuthBearer {
+		tok = e.secrets.GatekeeperToken
+	}
+	return ProxyTarget{
+		Dialer:           e.dialer(),
+		Auth:             e.ingressAuth,
+		Token:            tok,
+		InjectRoleHeader: e.injectRoleHeader,
+		Mode:             e.mode,
 	}, nil
 }
 
-// GatekeeperToken returns the data-plane bearer token of a Ready or Busy slot.
+// GatekeeperToken returns the data-plane bearer token of a Ready or Busy slot (zero if ingress auth is none).
 func (m *SlotManager) GatekeeperToken(sandboxID string) (secret.Secret, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	e, ok := m.bySandbox[sandboxID]
-	if !ok {
-		return secret.Secret{}, ErrNotFound
+	pt, err := m.ProxyTarget(sandboxID)
+	if err != nil {
+		return secret.Secret{}, err
 	}
-	if e.state != southboundv1.SlotReady && e.state != southboundv1.SlotBusy {
-		return secret.Secret{}, fmt.Errorf("%w: state=%s", ErrNotReady, e.state)
-	}
-	return e.secrets.GatekeeperToken, nil
+	return pt.Token, nil
 }
 
 // Capacity computes current supervisor capacity and watermarks.
@@ -1162,20 +1462,79 @@ func (m *SlotManager) refreshMetricsLocked() {
 	m.mPodDeletionCost.Set(supmetrics.PodDeletionCostValue(used, activeTurns), nil)
 }
 
+func (e *slotEntry) dialer() func(ctx context.Context) (net.Conn, error) {
+	network := "unix"
+	if e.ingressType == profilesv1.IngressTCP {
+		network = "tcp"
+	}
+	addr := e.ingressAddr
+	return func(ctx context.Context) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, network, addr)
+	}
+}
+
+func (e *slotEntry) secretByName(name string) (secret.Secret, bool) {
+	switch name {
+	case profilesv1.SecretIngressToken:
+		return e.secrets.GatekeeperToken, true
+	case profilesv1.SecretSupervisorToken:
+		return e.secrets.SupervisorToken, true
+	case profilesv1.SecretInternalToken:
+		return e.secrets.InternalToken, true
+	default:
+		return secret.Secret{}, false
+	}
+}
+
+func (e *slotEntry) authTokenFor(authKind string) secret.Secret {
+	switch authKind {
+	case profilesv1.HealthAuthSupervisor:
+		return e.secrets.SupervisorToken
+	case profilesv1.HealthAuthIngress:
+		return e.secrets.GatekeeperToken
+	default:
+		return secret.Secret{}
+	}
+}
+
+func (e *slotEntry) cleanupRunArtifacts() {
+	if e.hostSocketPath != "" {
+		_ = os.Remove(e.hostSocketPath)
+	}
+	for _, sf := range e.secretFiles {
+		_ = os.Remove(sf)
+	}
+	e.secretFiles = nil
+}
+
 func snapshotEntry(e *slotEntry) Slot {
 	return Slot{
 		Index:          e.index,
 		SandboxID:      e.sandboxID,
+		Profile:        e.profileName,
 		Generation:     e.generation,
 		State:          e.state,
 		Mode:           e.mode,
 		Network:        e.network,
 		Limits:         e.limits,
 		LeaseEpoch:     e.leaseEpoch,
+		IngressType:    e.ingressType,
+		IngressAddr:    e.ingressAddr,
 		HostSocketPath: e.hostSocketPath,
 		PID:            e.group.PID,
 		StartedAt:      e.startedAt,
 		LastActiveAt:   e.lastActiveAt,
+	}
+}
+
+func profileLimits(r profilesv1.ResourceDefaults) southboundv1.Limits {
+	return southboundv1.Limits{
+		MemoryMiB: r.MemoryMiB,
+		CPUMilli:  r.CPUMilli,
+		Pids:      r.Pids,
+		TmpMiB:    r.TmpMiB,
+		HeapMiB:   r.HeapMiB,
 	}
 }
 
@@ -1199,24 +1558,17 @@ func mergeLimits(def, req southboundv1.Limits) southboundv1.Limits {
 	return out
 }
 
-func collectExistingPatches(paths config.Paths, mode southboundv1.Mode) []string {
-	var candidates []string
-	if paths.BasePatch != "" {
-		candidates = append(candidates, paths.BasePatch)
+func allocateLoopbackPort() (int, error) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return 0, err
 	}
-	if paths.OverlayDir != "" {
-		candidates = append(candidates,
-			filepath.Join(paths.OverlayDir, "cordis.overlay.yml"),
-			filepath.Join(paths.OverlayDir, fmt.Sprintf("cordis.mode.%s.yml", mode)),
-		)
+	defer ln.Close()
+	addr, ok := ln.Addr().(*net.TCPAddr)
+	if !ok {
+		return 0, errors.New("unexpected listener address")
 	}
-	out := make([]string, 0, len(candidates))
-	for _, p := range candidates {
-		if _, err := os.Stat(p); err == nil {
-			out = append(out, p)
-		}
-	}
-	return out
+	return addr.Port, nil
 }
 
 func readMemAvailableBytes() int64 {
