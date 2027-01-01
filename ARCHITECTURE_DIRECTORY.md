@@ -2,7 +2,7 @@
 
 > Current architecture specification: [ARCHITECTURE.md](ARCHITECTURE.md)
 > Contributor & AI agent rules: [AGENTS.md](AGENTS.md)
-> Umbrella vision: [../fusion/WORLD.md](../fusion/WORLD.md)
+> Umbrella vision: [`WORLD.md`](https://github.com/FusionSync/fusion/blob/main/WORLD.md)
 
 ---
 
@@ -16,7 +16,7 @@ This repository is the **generic execution side** of the Fusion open-source matr
 - **Generic base runtime & examples**: `runtime/` (generic base Dockerfile, optional `bootstrap.mjs`) and `examples/profiles/static-web/`.
 - **Deploy packages**: `deploy/` (full-stack Compose with Nginx + Tailscale `derper` + `fusion-control` + PostgreSQL 16 + Redis 7 + `fusion-supervisor`, Helm chart, and K8s seccomp/AppArmor profiles).
 
-Control-plane code, database tables, `/console`, SDKs, and OpenAPI specs live in [`../fusion-control`](../fusion-control). Application-specific profiles and derived slot images (such as DSH) live in their respective application repositories (e.g. [`../dsh-harness-mesh`](../dsh-harness-mesh)).
+Control-plane code, database tables, `/console`, SDKs, and OpenAPI specs live in [`fusion-control`](https://github.com/FusionSync/fusion-control). Application-specific profiles and derived slot images (such as DSH) live in their respective application repositories (e.g. [`dsh-harness-mesh`](https://github.com/FusionSync/dsh-harness-mesh)).
 
 ---
 

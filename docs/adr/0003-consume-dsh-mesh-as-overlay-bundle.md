@@ -5,7 +5,7 @@
 
 ## Context
 
-The `@fusionsync/dsh-*` TypeScript plugin suite was extracted into its own repository (`/opt/workspace/dsh-harness-mesh`) so desktop and server DSH users can install it without any sandbox or supervisor dependency.
+The `@fusionsync/dsh-*` TypeScript plugin suite was extracted into its own repository (`FusionSync/dsh-harness-mesh`) so desktop and server DSH users can install it without any sandbox or supervisor dependency.
 
 ## Decision
 

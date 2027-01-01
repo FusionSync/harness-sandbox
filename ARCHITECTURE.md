@@ -2,7 +2,7 @@
 
 This repository is the **generic execution side** of the Fusion open-source matrix: its main program is `fusion-supervisor`, which runs isolated application instances (sandboxes) on a server on behalf of `fusion-control`. Its core contains **zero application-specific code**; versioned **Runtime Profiles** (`profiles/v1`) describe what runs inside each slot.
 
-> Umbrella vision, glossary, and cross-repo iron laws: [`WORLD.md`](../fusion/WORLD.md).
+> Umbrella vision, glossary, and cross-repo iron laws: [`WORLD.md`](https://github.com/FusionSync/fusion/blob/main/WORLD.md).
 
 ## What Is in This Repo
 
@@ -149,6 +149,6 @@ sequenceDiagram
 ## 5. Relationships
 
 - **Depends on**:
-  - [`fusion-control`](../fusion-control): imports `github.com/FusionSync/fusion-control/pkg/southbound/v1` (contract types, routes, and error codes). During local development, `go.mod` uses a local `replace` pointing to `../fusion-control` until a tagged release is published.
+  - [`fusion-control`](https://github.com/FusionSync/fusion-control): imports `github.com/FusionSync/fusion-control/pkg/southbound/v1` (`v0.1.0+`; contract types, routes, and error codes). For local multi-repo development against an unreleased `fusion-control` checkout, use an untracked local `go.work` file (`go work init ./fusion-control ./fusion-supervisor`).
 - **Depended on by**:
-  - Application profile repositories such as [`dsh-harness-mesh`](../dsh-harness-mesh), which provide `fusion.supervisor/v1` profiles (`profiles/dsh.yaml`) and derived container images (`FROM fusion-supervisor/runtime`).
+  - Application profile repositories such as [`dsh-harness-mesh`](https://github.com/FusionSync/dsh-harness-mesh), which provide `fusion.supervisor/v1` profiles (`profiles/dsh.yaml`) and derived container images (`FROM fusion-supervisor/runtime`).

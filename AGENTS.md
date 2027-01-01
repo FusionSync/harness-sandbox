@@ -1,6 +1,6 @@
 # AGENTS.md — Contributor & AI Agent Rules for `fusion-supervisor`
 
-> **Start here**: Read [`WORLD.md`](../fusion/WORLD.md) (GitHub: [`https://github.com/FusionSync/fusion/blob/main/WORLD.md`](https://github.com/FusionSync/fusion/blob/main/WORLD.md)) first for the Fusion matrix vision, glossary, layer map, and cross-repo design iron laws.
+> **Start here**: Read [`WORLD.md`](https://github.com/FusionSync/fusion/blob/main/WORLD.md) first for the Fusion matrix vision, glossary, layer map, and cross-repo design iron laws.
 
 This repository is the **generic execution side** of the Fusion open-source matrix: its main program is `fusion-supervisor`, which runs arbitrary isolated application instances (sandboxes) on a server on behalf of `fusion-control`, driven by versioned runtime profiles (`profiles/v1`).
 
