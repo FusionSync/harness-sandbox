@@ -5,10 +5,10 @@
 ## Four-Layer Protocol Stack
 
 1. **L4 Smart Transport Routing (DeviceNet Transport)**:
-   - **Cloud sandbox nodes**: prefer standard `443 WSS` gateway proxying (`harness-control` -> `harness-supervisor` -> `0600` UDS) for clean firewall traversal; same-LAN deployments may use direct TCP.
+   - **Cloud sandbox nodes**: prefer standard `443 WSS` gateway proxying (`fusion-control` -> `fusion-supervisor` -> `0600` UDS) for clean firewall traversal; same-LAN deployments may use direct TCP.
    - **NAT-ed desktops / BYO servers**: prefer direct LAN TCP (`<5ms`, zero relay bandwidth) -> STUN/WebRTC P2P hole-punching -> TURN / libp2p `circuit-relay-v2` fallback.
 2. **L5a Persistent Session & 8 MiB RingBuffer Replay**:
-   - Inspired by VS Code `PersistentProtocol`: handshake issues a `reconnectionToken` (default 3h TTL), frames carry monotonic `Seq / Ack`, and `harness-gatekeeper` maintains an **8 MiB ring buffer** per connection.
+   - Inspired by VS Code `PersistentProtocol`: handshake issues a `reconnectionToken` (default 3h TTL), frames carry monotonic `Seq / Ack`, and `fusion-gatekeeper` maintains an **8 MiB ring buffer** per connection.
    - After laptop sleep or Wi-Fi handoffs, the client sends `ReplayReq(lastReceivedSeq)` to recover missed frames seamlessly (falling back to `ResyncRequired` if outside the window).
 3. **L5b Three-Channel Multiplexer (`Chan 1 > Chan 2 > Chan 3`)**:
    - **Channel 1 (`Control`)**: handshake auth, `Ping/Pong`, `ReplayReq/ReplayRes/ResyncRequired`, `activeTurns` runtime probes, hot credential/config injection, and emergency revocation.

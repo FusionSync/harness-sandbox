@@ -1,19 +1,19 @@
-harness-sandbox has been deployed to namespace {{ .Release.Namespace }}.
+fusion-supervisor has been deployed to namespace {{ .Release.Namespace }}.
 
 Components:
 {{- if .Values.control.enabled }}
-  - harness-control:    http://{{ include "harness-sandbox.controlFullname" . }}.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.control.service.port | default 8080 }}
+  - fusion-control:    http://{{ include "fusion-supervisor.controlFullname" . }}.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.control.service.port | default 8080 }}
       Health:           /healthz, /readyz
       KEDA Metrics API: /v1/scaler/metrics
       Prometheus:       /v1/metrics
 {{- end }}
 {{- if .Values.supervisor.enabled }}
-  - harness-supervisor: {{ include "harness-sandbox.supervisorFullname" . }}.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.supervisor.service.port | default 8443 }} (headless)
+  - fusion-supervisor: {{ include "fusion-supervisor.supervisorFullname" . }}.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.supervisor.service.port | default 8443 }} (headless)
       Security Profile: {{ .Values.supervisor.securityProfile | default "L1" }}
       Slots per Pod:    {{ .Values.supervisor.slotsMax }}
 {{- end }}
 {{- if and .Values.keda.enabled .Values.supervisor.enabled }}
-  - KEDA ScaledObject:  {{ include "harness-sandbox.supervisorFullname" . }}-scaler ({{ .Values.keda.minReplicaCount }}..{{ .Values.keda.maxReplicaCount }} replicas)
+  - KEDA ScaledObject:  {{ include "fusion-supervisor.supervisorFullname" . }}-scaler ({{ .Values.keda.minReplicaCount }}..{{ .Values.keda.maxReplicaCount }} replicas)
 {{- end }}
 
 Security reminder:

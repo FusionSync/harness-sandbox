@@ -1,14 +1,14 @@
 {{/*
 Expand the name of the chart.
 */}}
-{{- define "harness-sandbox.name" -}}
+{{- define "fusion-supervisor.name" -}}
 {{- default .Chart.Name .Values.nameOverride | trunc 63 | trimSuffix "-" -}}
 {{- end -}}
 
 {{/*
 Create a default fully qualified app name.
 */}}
-{{- define "harness-sandbox.fullname" -}}
+{{- define "fusion-supervisor.fullname" -}}
 {{- if .Values.fullnameOverride -}}
 {{- .Values.fullnameOverride | trunc 63 | trimSuffix "-" -}}
 {{- else -}}
@@ -24,29 +24,29 @@ Create a default fully qualified app name.
 {{/*
 Component fullnames.
 */}}
-{{- define "harness-sandbox.controlFullname" -}}
-{{- printf "%s-control" (include "harness-sandbox.fullname" .) | trunc 63 | trimSuffix "-" -}}
+{{- define "fusion-supervisor.controlFullname" -}}
+{{- printf "%s-control" (include "fusion-supervisor.fullname" .) | trunc 63 | trimSuffix "-" -}}
 {{- end -}}
 
-{{- define "harness-sandbox.supervisorFullname" -}}
-{{- printf "%s-supervisor" (include "harness-sandbox.fullname" .) | trunc 63 | trimSuffix "-" -}}
+{{- define "fusion-supervisor.supervisorFullname" -}}
+{{- printf "%s-supervisor" (include "fusion-supervisor.fullname" .) | trunc 63 | trimSuffix "-" -}}
 {{- end -}}
 
-{{- define "harness-sandbox.storageClaimName" -}}
+{{- define "fusion-supervisor.storageClaimName" -}}
 {{- if .Values.storage.existingClaim -}}
 {{- .Values.storage.existingClaim -}}
 {{- else -}}
-{{- printf "%s-storage" (include "harness-sandbox.fullname" .) | trunc 63 | trimSuffix "-" -}}
+{{- printf "%s-storage" (include "fusion-supervisor.fullname" .) | trunc 63 | trimSuffix "-" -}}
 {{- end -}}
 {{- end -}}
 
-{{- define "harness-sandbox.managedSecretName" -}}
-{{- printf "%s-secrets" (include "harness-sandbox.fullname" .) | trunc 63 | trimSuffix "-" -}}
+{{- define "fusion-supervisor.managedSecretName" -}}
+{{- printf "%s-secrets" (include "fusion-supervisor.fullname" .) | trunc 63 | trimSuffix "-" -}}
 {{- end -}}
 
-{{- define "harness-sandbox.controlServiceAccountName" -}}
+{{- define "fusion-supervisor.controlServiceAccountName" -}}
 {{- if .Values.control.serviceAccount.create -}}
-{{- default (include "harness-sandbox.controlFullname" .) .Values.control.serviceAccount.name -}}
+{{- default (include "fusion-supervisor.controlFullname" .) .Values.control.serviceAccount.name -}}
 {{- else -}}
 {{- default "default" .Values.control.serviceAccount.name -}}
 {{- end -}}
@@ -55,36 +55,36 @@ Component fullnames.
 {{/*
 Common labels.
 */}}
-{{- define "harness-sandbox.chart" -}}
+{{- define "fusion-supervisor.chart" -}}
 {{- printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" | trunc 63 | trimSuffix "-" -}}
 {{- end -}}
 
-{{- define "harness-sandbox.labels" -}}
-helm.sh/chart: {{ include "harness-sandbox.chart" . }}
+{{- define "fusion-supervisor.labels" -}}
+helm.sh/chart: {{ include "fusion-supervisor.chart" . }}
 app.kubernetes.io/managed-by: {{ .Release.Service }}
-app.kubernetes.io/part-of: harness-sandbox
+app.kubernetes.io/part-of: fusion-supervisor
 {{- if .Chart.AppVersion }}
 app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
 {{- end }}
 {{- end -}}
 
-{{- define "harness-sandbox.controlSelectorLabels" -}}
-app.kubernetes.io/name: {{ include "harness-sandbox.name" . }}
+{{- define "fusion-supervisor.controlSelectorLabels" -}}
+app.kubernetes.io/name: {{ include "fusion-supervisor.name" . }}
 app.kubernetes.io/instance: {{ .Release.Name }}
 app.kubernetes.io/component: control
 {{- end -}}
 
-{{- define "harness-sandbox.supervisorSelectorLabels" -}}
-app.kubernetes.io/name: {{ include "harness-sandbox.name" . }}
+{{- define "fusion-supervisor.supervisorSelectorLabels" -}}
+app.kubernetes.io/name: {{ include "fusion-supervisor.name" . }}
 app.kubernetes.io/instance: {{ .Release.Name }}
 app.kubernetes.io/component: supervisor
 {{- end -}}
 
 {{/*
 Resolve container image with optional global.imageRegistry prefix.
-Usage: include "harness-sandbox.image" (dict "global" .Values.global "image" .Values.image "appVersion" .Chart.AppVersion)
+Usage: include "fusion-supervisor.image" (dict "global" .Values.global "image" .Values.image "appVersion" .Chart.AppVersion)
 */}}
-{{- define "harness-sandbox.image" -}}
+{{- define "fusion-supervisor.image" -}}
 {{- $registry := .global.imageRegistry -}}
 {{- $repo := .image.repository -}}
 {{- $tag := default .appVersion .image.tag -}}
@@ -99,7 +99,7 @@ Usage: include "harness-sandbox.image" (dict "global" .Values.global "image" .Va
 Supervisor container securityContext switched by .Values.supervisor.securityProfile (L1 | L0).
 Red line: always non-root UID 1000.
 */}}
-{{- define "harness-sandbox.supervisorSecurityContext" -}}
+{{- define "fusion-supervisor.supervisorSecurityContext" -}}
 {{- $profile := default "L1" .Values.supervisor.securityProfile -}}
 {{- if eq $profile "L0" -}}
 privileged: false
@@ -114,10 +114,10 @@ capabilities:
     - ALL
 seccompProfile:
   type: Localhost
-  localhostProfile: {{ .Values.supervisor.l0Profiles.seccompLocalhostProfile | default "profiles/harness-bwrap.json" }}
+  localhostProfile: {{ .Values.supervisor.l0Profiles.seccompLocalhostProfile | default "profiles/fusion-bwrap.json" }}
 appArmorProfile:
   type: Localhost
-  localhostProfile: {{ .Values.supervisor.l0Profiles.appArmorLocalhostProfile | default "harness-bwrap" }}
+  localhostProfile: {{ .Values.supervisor.l0Profiles.appArmorLocalhostProfile | default "fusion-bwrap" }}
 {{- else if eq $profile "L1" -}}
 privileged: true
 runAsUser: 1000
@@ -132,26 +132,26 @@ readOnlyRootFilesystem: true
 {{/*
 Resolve supervisor auth secret name (existingSecret takes precedence over managed secret).
 */}}
-{{- define "harness-sandbox.supervisorSecretName" -}}
+{{- define "fusion-supervisor.supervisorSecretName" -}}
 {{- if .Values.supervisor.existingSecret -}}
 {{- .Values.supervisor.existingSecret -}}
 {{- else if .Values.secrets.create -}}
-{{- include "harness-sandbox.managedSecretName" . -}}
+{{- include "fusion-supervisor.managedSecretName" . -}}
 {{- end -}}
 {{- end -}}
 
-{{- define "harness-sandbox.controlAuthSecretName" -}}
+{{- define "fusion-supervisor.controlAuthSecretName" -}}
 {{- if .Values.control.auth.existingSecret -}}
 {{- .Values.control.auth.existingSecret -}}
 {{- else if .Values.secrets.create -}}
-{{- include "harness-sandbox.managedSecretName" . -}}
+{{- include "fusion-supervisor.managedSecretName" . -}}
 {{- end -}}
 {{- end -}}
 
-{{- define "harness-sandbox.controlIceSecretName" -}}
+{{- define "fusion-supervisor.controlIceSecretName" -}}
 {{- if .Values.control.ice.existingSecret -}}
 {{- .Values.control.ice.existingSecret -}}
 {{- else if and .Values.secrets.create .Values.secrets.turnSharedSecret -}}
-{{- include "harness-sandbox.managedSecretName" . -}}
+{{- include "fusion-supervisor.managedSecretName" . -}}
 {{- end -}}
 {{- end -}}

@@ -1,13 +1,13 @@
 apiVersion: v2
-name: harness-sandbox
+name: fusion-supervisor
 description: Open-source all-in-one DSH sandbox middleware — DeviceNet control plane and relay, multi-instance sandbox supervisor, and KEDA autoscaling.
 type: application
 version: 0.1.0
 appVersion: "0.1.0"
 kubeVersion: ">=1.27.0-0"
-home: https://github.com/FusionSync/harness-sandbox
+home: https://github.com/FusionSync/fusion-supervisor
 sources:
-  - https://github.com/FusionSync/harness-sandbox
+  - https://github.com/FusionSync/fusion-supervisor
 keywords:
   - dsh
   - sandbox
@@ -16,4 +16,4 @@ keywords:
   - bubblewrap
 maintainers:
   - name: FusionSync
-    url: https://github.com/FusionSync/harness-sandbox
+    url: https://github.com/FusionSync/fusion-supervisor

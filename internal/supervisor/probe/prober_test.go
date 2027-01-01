@@ -3,8 +3,8 @@ package probe
 import (
 	"testing"
 
-	southboundv1 "github.com/FusionSync/harness-control/pkg/southbound/v1"
-	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/config"
+	southboundv1 "github.com/FusionSync/fusion-control/pkg/southbound/v1"
+	"github.com/FusionSync/fusion-supervisor/internal/supervisor/config"
 )
 
 func TestDerivePolicies(t *testing.T) {

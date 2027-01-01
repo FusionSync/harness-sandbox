@@ -3,7 +3,7 @@
 
 import fs from 'node:fs';
 
-const SECRETS_SYMBOL = Symbol.for('harness.secrets');
+const SECRETS_SYMBOL = Symbol.for('fusion.secrets');
 const FD_SECRETS = 3;
 const EXIT_CONFIG_ERROR = 78;
 
@@ -67,7 +67,7 @@ function bootstrapSecrets() {
   try {
     raw = readAllFd3();
   } catch (err) {
-    process.stderr.write(`harness-bootstrap: failed to read fd 3: ${redactText(err?.message || err)}\n`);
+    process.stderr.write(`fusion-bootstrap: failed to read fd 3: ${redactText(err?.message || err)}\n`);
     process.exit(EXIT_CONFIG_ERROR);
   }
 
@@ -79,7 +79,7 @@ function bootstrapSecrets() {
   try {
     parsed = JSON.parse(raw);
   } catch (err) {
-    process.stderr.write(`harness-bootstrap: invalid fd 3 JSON payload: ${redactText(err?.message || err)}\n`);
+    process.stderr.write(`fusion-bootstrap: invalid fd 3 JSON payload: ${redactText(err?.message || err)}\n`);
     process.exit(EXIT_CONFIG_ERROR);
   }
 
@@ -92,7 +92,7 @@ function bootstrapSecrets() {
     typeof parsed.internalToken !== 'string' || parsed.internalToken.length === 0 ||
     typeof parsed.socket !== 'string' || parsed.socket.length === 0
   ) {
-    process.stderr.write('harness-bootstrap: fd 3 payload failed v1 schema validation\n');
+    process.stderr.write('fusion-bootstrap: fd 3 payload failed v1 schema validation\n');
     process.exit(EXIT_CONFIG_ERROR);
   }
 
@@ -124,7 +124,7 @@ function installExceptionHandlers() {
     const msg = err instanceof Error ? err.message : String(err);
     const stack = err instanceof Error && err.stack ? err.stack : '';
     process.stderr.write(
-      `harness-serve fatal (${kind}): ${redactText(name)}: ${redactText(msg)}\n${redactText(stack)}\n`,
+      `fusion-serve fatal (${kind}): ${redactText(name)}: ${redactText(msg)}\n${redactText(stack)}\n`,
     );
     process.exit(1);
   };
@@ -133,6 +133,6 @@ function installExceptionHandlers() {
   process.on('unhandledRejection', (reason) => reportFatal('unhandledRejection', reason));
 }
 
-process.title = 'harness-serve';
+process.title = 'fusion-serve';
 bootstrapSecrets();
 installExceptionHandlers();

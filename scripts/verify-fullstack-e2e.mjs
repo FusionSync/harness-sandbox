@@ -3,17 +3,17 @@
  * Three-Layer Fullstack Cross-Language E2E Verification (v2 Clean 6-Table Architecture).
  *
  * Connects all three real components in one automated end-to-end run:
- *   TypeScript `packages/harness-mesh/*` (harness-account + harness-devicenet + harness-gatekeeper + harness-headless-control)
- *     <-> Go `harness-control` v2 (Gin + GORM + goose/v3 + gorilla/websocket + Policy Engine + WakeHook)
- *     <-> Go `harness-supervisor` (multi-slot supervisor: .harness-lock.json fencing, fd3 secret delivery, 0600 UDS, HTTP/WS proxy)
+ *   TypeScript `packages/dsh-mesh/*` (fusion-account + fusion-devicenet + fusion-gatekeeper + fusion-headless-control)
+ *     <-> Go `fusion-control` v2 (Gin + GORM + goose/v3 + gorilla/websocket + Policy Engine + WakeHook)
+ *     <-> Go `fusion-supervisor` (multi-slot supervisor: .fusion-lock.json fencing, fd3 secret delivery, 0600 UDS, HTTP/WS proxy)
  *
  * Scenarios verified:
  *   1. Standalone admin initialization (`POST /v1/auth/setup`, second setup locked 409) & supervisor host registration (`POST /v1/hosts/register`).
- *   2. Create `sandbox_slot` instance (`POST /v1/instances`), start once so in-slot `harness-devicenet` registers with `instance_id`
+ *   2. Create `sandbox_slot` instance (`POST /v1/instances`), start once so in-slot `fusion-devicenet` registers with `instance_id`
  *      (verifying automatic zero-FK `instances.node_id` backfill), then suspend (`POST /v1/instances/:id/suspend`).
  *   3. Pair a TS desktop node (`/v1/pair/start` -> `/v1/pair/exchange`), register via Ed25519 challenge-proof, and trigger
  *      Click-to-Wake (< 1.5s SLA): desktop signals suspended instance node -> WakeHook holds offer & boots slot ->
- *      slot boots via `runtime/serve/bootstrap.mjs` (fd3 read & close) + `harness-gatekeeper` (0600 UDS) + `harness-devicenet` ->
+ *      slot boots via `runtime/serve/bootstrap.mjs` (fd3 read & close) + `fusion-gatekeeper` (0600 UDS) + `fusion-devicenet` ->
  *      slot sends `/ready` -> held offer rebound & flushed -> slot replies `answer` over gorilla/websocket!
  *   4. Data-plane `/v1/instances/:id/proxy/*` HTTP (with Set-Cookie stripping) + RFC 6455 WebSocket bidirectional echo.
  *   5. `DELETE /v1/instances/:id` (< 2s) severs live WS with close code 1008, reclaims slot capacity,
@@ -31,8 +31,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = path.resolve(__dirname, '..')
-const CONTROL_ROOT = path.resolve(process.env.HARNESS_CONTROL_DIR || path.join(REPO_ROOT, '..', 'harness-control'))
-const MESH_ROOT = path.resolve(process.env.HARNESS_MESH_DIR || path.join(REPO_ROOT, '..', 'harness-mesh'))
+const CONTROL_ROOT = path.resolve(process.env.FUSION_CONTROL_DIR || path.join(REPO_ROOT, '..', 'fusion-control'))
+const MESH_ROOT = path.resolve(process.env.FUSION_MESH_DIR || path.join(REPO_ROOT, '..', 'dsh-harness-mesh'))
 
 function findBin(envKey, fallbackName) {
   const fromEnv = process.env[envKey]?.trim()
@@ -86,16 +86,16 @@ async function waitUntil(cond, label, timeoutMs = 5_000) {
 
 function buildGoBinaries(outDir) {
   const goBin = findBin('GO_BIN', 'go')
-  const controlBin = path.join(outDir, 'harness-control')
-  const supervisorBin = path.join(outDir, 'harness-supervisor')
+  const controlBin = path.join(outDir, 'fusion-control')
+  const supervisorBin = path.join(outDir, 'fusion-supervisor')
 
   if (goBin) {
-    execFileSync(goBin, ['build', '-o', controlBin, './cmd/harness-control'], {
+    execFileSync(goBin, ['build', '-o', controlBin, './cmd/fusion-control'], {
       cwd: CONTROL_ROOT,
       stdio: 'inherit',
       env: { ...process.env, CGO_ENABLED: '0', GOTOOLCHAIN: 'local' },
     })
-    execFileSync(goBin, ['build', '-o', supervisorBin, './cmd/harness-supervisor'], {
+    execFileSync(goBin, ['build', '-o', supervisorBin, './cmd/fusion-supervisor'], {
       cwd: REPO_ROOT,
       stdio: 'inherit',
       env: { ...process.env, CGO_ENABLED: '0', GOTOOLCHAIN: 'local' },
@@ -129,11 +129,11 @@ for (let i = 0; i < sep; i++) {
   if (args[i] === '--bind' && i + 2 < sep) {
     const src = args[i + 1]
     const dst = args[i + 2]
-    if (dst === '/run/harness/slot') childEnv.HARNESS_E2E_HOST_SLOT_RUN_DIR = src
+    if (dst === '/run/fusion/slot') childEnv.FUSION_E2E_HOST_SLOT_RUN_DIR = src
     if (dst === '/home/sandbox/.dsh') {
-      childEnv.HARNESS_E2E_DSH_HOME = src
+      childEnv.FUSION_E2E_DSH_HOME = src
       const m = src.match(/\\/(?:instances|sandboxes)\\/([^/]+)\\/(?:app-home|dsh-home)$/)
-      if (m) childEnv.HARNESS_E2E_SANDBOX_ID = m[1]
+      if (m) childEnv.FUSION_E2E_SANDBOX_ID = m[1]
     }
     i += 2
   } else if (args[i] === '--setenv' && i + 2 < sep) {
@@ -176,7 +176,7 @@ const devicenetMod = await import(${JSON.stringify(devicenetUrl)})
 const gatekeeperMod = await import(${JSON.stringify(gatekeeperUrl)})
 const headlessMod = await import(${JSON.stringify(headlessUrl)})
 
-const secrets = globalThis[shared.HARNESS_SECRETS_SYMBOL ?? Symbol.for('harness.secrets')]
+const secrets = globalThis[shared.FUSION_SECRETS_SYMBOL ?? Symbol.for('fusion.secrets')]
 if (!secrets || secrets.v !== 1 || !secrets.gatekeeperToken || !secrets.supervisorToken || !secrets.internalToken) {
   console.error('slot-dsh-host: missing fd3 secrets from bootstrap.mjs')
   process.exit(78)
@@ -190,8 +190,8 @@ try {
   if (err && err.code === 'EBADF') fd3Closed = true
 }
 
-const instanceId = process.env.HARNESS_E2E_SANDBOX_ID || 'unknown-instance'
-const hostRunDir = process.env.HARNESS_E2E_HOST_SLOT_RUN_DIR
+const instanceId = process.env.FUSION_E2E_SANDBOX_ID || 'unknown-instance'
+const hostRunDir = process.env.FUSION_E2E_HOST_SLOT_RUN_DIR
 const sockPath = hostRunDir ? path.join(hostRunDir, 'gatekeeper.sock') : secrets.socket
 const slotCfg = JSON.parse(fs.readFileSync(${JSON.stringify(slotConfigPath)}, 'utf8'))
 
@@ -295,9 +295,9 @@ const gkCore = new gatekeeperMod.GatekeeperCore({
 const udsAdapter = new gatekeeperMod.DirectHttpAdapter(gkCore, { socketPath: sockPath })
 await udsAdapter.start()
 
-const stateDir = path.join(process.env.HARNESS_E2E_DSH_HOME || path.dirname(sockPath), 'mesh-state')
+const stateDir = path.join(process.env.FUSION_E2E_DSH_HOME || path.dirname(sockPath), 'mesh-state')
 fs.mkdirSync(stateDir, { recursive: true })
-const slotMesh = new devicenetMod.HarnessDeviceNetService({
+const slotMesh = new devicenetMod.FusionDeviceNetService({
   account: ctx.meshAccount,
   pathPrefix: '/v1/mesh',
   stateDir,
@@ -475,7 +475,7 @@ async function main() {
   const cleanups = []
 
   try {
-    console.log('=== [E2E Step 0] Building Go harness-control v2, Go harness-supervisor & TS harness-mesh ===')
+    console.log('=== [E2E Step 0] Building Go fusion-control v2, Go fusion-supervisor & TS dsh-harness-mesh ===')
     const { controlBin, supervisorBin } = buildGoBinaries(binDir)
     execFileSync(
       process.execPath,
@@ -504,21 +504,21 @@ async function main() {
     writeSlotDshHost(slotHostPath, meshBuildDir, slotConfigPath)
 
     // ───────────────────────────────────────────────────────────────────────────
-    // Step 1: Start Go harness-control v2 & Go harness-supervisor, setup admin & register host
+    // Step 1: Start Go fusion-control v2 & Go fusion-supervisor, setup admin & register host
     // ───────────────────────────────────────────────────────────────────────────
-    console.log('\n=== [E2E Step 1] Starting Go harness-control v2 & Go harness-supervisor ===')
+    console.log('\n=== [E2E Step 1] Starting Go fusion-control v2 & Go fusion-supervisor ===')
     controlProc = spawn(controlBin, [], {
       env: {
         ...process.env,
-        HARNESS_CONTROL_LISTEN_ADDR: `127.0.0.1:${controlPort}`,
-        HARNESS_CONTROL_PUBLIC_BASE_URL: controlUrl,
-        HARNESS_CONTROL_DB_DRIVER: 'sqlite',
-        HARNESS_CONTROL_DB_DSN: path.join(tmpDir, 'control.db'),
-        HARNESS_MODULE_COMPUTE: 'true',
-        HARNESS_COMPUTE_SUPERVISOR_TOKEN_FILE: supKeyFile,
-        HARNESS_CONTROL_TURN_URLS: 'turn:turn.example.com:3478?transport=udp',
-        HARNESS_CONTROL_TURN_SECRET_FILE: turnSecretFile,
-        HARNESS_CONTROL_COMPAT_PREFIXES: '/client',
+        FUSION_CONTROL_LISTEN_ADDR: `127.0.0.1:${controlPort}`,
+        FUSION_CONTROL_PUBLIC_BASE_URL: controlUrl,
+        FUSION_CONTROL_DB_DRIVER: 'sqlite',
+        FUSION_CONTROL_DB_DSN: path.join(tmpDir, 'control.db'),
+        FUSION_MODULE_COMPUTE: 'true',
+        FUSION_COMPUTE_SUPERVISOR_TOKEN_FILE: supKeyFile,
+        FUSION_CONTROL_TURN_URLS: 'turn:turn.example.com:3478?transport=udp',
+        FUSION_CONTROL_TURN_SECRET_FILE: turnSecretFile,
+        FUSION_CONTROL_COMPAT_PREFIXES: '/client',
       },
       stdio: ['ignore', 'pipe', 'pipe'],
     })
@@ -528,29 +528,29 @@ async function main() {
     supervisorProc = spawn(supervisorBin, [], {
       env: {
         ...process.env,
-        HARNESS_SUPERVISOR_LISTEN: `127.0.0.1:${supervisorPort}`,
-        HARNESS_SUPERVISOR_API_AUTH: 'bearer',
-        HARNESS_SUPERVISOR_API_KEY_FILE: supKeyFile,
-        HARNESS_SLOTS_MAX: '4',
-        HARNESS_STORAGE_ROOT: storageRoot,
-        HARNESS_RUN_DIR: runDir,
-        HARNESS_MODE: 'cloud_host',
-        HARNESS_BWRAP_BIN: slotLauncherPath,
-        HARNESS_NODE_BIN: process.execPath,
-        HARNESS_BOOTSTRAP_PATH: path.join(REPO_ROOT, 'runtime/serve/bootstrap.mjs'),
-        HARNESS_DSH_ENTRY: slotHostPath,
-        HARNESS_BASE_PATCH: '',
-        HARNESS_START_READY_TIMEOUT: '5s',
-        HARNESS_REVOKE_DEADLINE: '2s',
+        FUSION_SUPERVISOR_LISTEN: `127.0.0.1:${supervisorPort}`,
+        FUSION_SUPERVISOR_API_AUTH: 'bearer',
+        FUSION_SUPERVISOR_API_KEY_FILE: supKeyFile,
+        FUSION_SLOTS_MAX: '4',
+        FUSION_STORAGE_ROOT: storageRoot,
+        FUSION_RUN_DIR: runDir,
+        FUSION_MODE: 'cloud_host',
+        FUSION_BWRAP_BIN: slotLauncherPath,
+        FUSION_NODE_BIN: process.execPath,
+        FUSION_BOOTSTRAP_PATH: path.join(REPO_ROOT, 'runtime/serve/bootstrap.mjs'),
+        FUSION_DSH_ENTRY: slotHostPath,
+        FUSION_BASE_PATCH: '',
+        FUSION_START_READY_TIMEOUT: '5s',
+        FUSION_REVOKE_DEADLINE: '2s',
       },
       stdio: ['ignore', 'pipe', 'pipe'],
     })
     supervisorProc.stdout.on('data', (d) => { supervisorLogs += d.toString('utf8') })
     supervisorProc.stderr.on('data', (d) => { supervisorLogs += d.toString('utf8') })
 
-    await waitForHealth(`${controlUrl}/healthz`, 'harness-control', () => controlLogs)
-    await waitForHealth(`${controlUrl}/readyz`, 'harness-control /readyz', () => controlLogs)
-    await waitForHealth(`${supervisorUrl}/healthz`, 'harness-supervisor', () => supervisorLogs)
+    await waitForHealth(`${controlUrl}/healthz`, 'fusion-control', () => controlLogs)
+    await waitForHealth(`${controlUrl}/readyz`, 'fusion-control /readyz', () => controlLogs)
+    await waitForHealth(`${supervisorUrl}/healthz`, 'fusion-supervisor', () => supervisorLogs)
 
     // Standalone setup (initial admin) + verify 409 lock on second setup attempt.
     const setupRes = await fetch(`${controlUrl}/v1/auth/setup`, {
@@ -572,7 +572,7 @@ async function main() {
     })
     assert.equal(secondSetup.status, 409, 'second setup must be locked with 409 Conflict')
 
-    // Write slot credentials so in-slot DSH authenticates to harness-control.
+    // Write slot credentials so in-slot DSH authenticates to fusion-control.
     fs.writeFileSync(slotConfigPath, JSON.stringify({
       controlPlaneUrl: controlUrl,
       accessToken: adminToken,
@@ -586,7 +586,7 @@ async function main() {
       body: JSON.stringify({ hostId: 'sup-e2e-1', baseUrl: supervisorUrl, provider: 'supervisor_slot' }),
     })
     assert.equal(regHostRes.status, 200, `register host failed: ${await regHostRes.text()}`)
-    console.log('[E2E Step 1] PASS: harness-control v2 setup locked & harness-supervisor registered at /v1/hosts')
+    console.log('[E2E Step 1] PASS: fusion-control v2 setup locked & fusion-supervisor registered at /v1/hosts')
 
     // ───────────────────────────────────────────────────────────────────────────
     // Step 2: Create instance, boot once to backfill instances.node_id, then suspend
@@ -608,7 +608,7 @@ async function main() {
     const instanceId = createdInst.id
     assert.equal(createdInst.phase, 'running')
 
-    // Wait for the in-slot harness-devicenet to register and auto-backfill instances.node_id (zero DB FK!).
+    // Wait for the in-slot fusion-devicenet to register and auto-backfill instances.node_id (zero DB FK!).
     let linkedNodeId = ''
     await waitUntil(async () => {
       const r = await fetch(`${controlUrl}/v1/instances/${instanceId}`, {
@@ -629,14 +629,14 @@ async function main() {
     })
     assert.equal(suspRes.status, 200, `suspend failed: ${await suspRes.text()}`)
 
-    // Pair desktop node via /v1/pair/start -> /v1/pair/exchange & start TS HarnessDeviceNetService.
-    const adminAccount = new accountMod.HarnessAccountService(undefined, {
+    // Pair desktop node via /v1/pair/start -> /v1/pair/exchange & start TS FusionDeviceNetService.
+    const adminAccount = new accountMod.FusionAccountService(undefined, {
       controlPlaneUrl: controlUrl,
       accessToken: adminToken,
       principal: { tenantId: 'default', userId: adminUserId, displayName: 'E2E Admin' },
     })
     const pairCode = await adminAccount.startPairing(300)
-    const desktopAccount = new accountMod.HarnessAccountService()
+    const desktopAccount = new accountMod.FusionAccountService()
     const pairedSnap = await desktopAccount.pairWithCode({
       controlPlaneUrl: controlUrl,
       code: pairCode.code,
@@ -645,7 +645,7 @@ async function main() {
     assert.equal(pairedSnap.signedIn, true)
     const desktopBearer = await desktopAccount.getAccessToken()
 
-    const desktopNode = new devicenetMod.HarnessDeviceNetService({
+    const desktopNode = new devicenetMod.FusionDeviceNetService({
       account: desktopAccount,
       pathPrefix: '/v1/mesh',
       stateDir: path.join(tmpDir, 'desktop-state'),
@@ -747,8 +747,8 @@ async function main() {
     console.log(`[E2E Step 5] PASS: instance deleted in ${delElapsedMs}ms, WS closed 1008, slot freed, node ${linkedNodeId} archived!`)
     console.log('\nALL V2 THREE-LAYER FULLSTACK E2E VERIFICATION GATES PASSED 100%!')
   } catch (err) {
-    if (controlLogs) console.error('\n--- harness-control logs ---\n' + controlLogs)
-    if (supervisorLogs) console.error('\n--- harness-supervisor logs ---\n' + supervisorLogs)
+    if (controlLogs) console.error('\n--- fusion-control logs ---\n' + controlLogs)
+    if (supervisorLogs) console.error('\n--- fusion-supervisor logs ---\n' + supervisorLogs)
     throw err
   } finally {
     for (const fn of cleanups.reverse()) {

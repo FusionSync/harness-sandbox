@@ -11,10 +11,10 @@ import (
 	"sync"
 	"time"
 
-	southboundv1 "github.com/FusionSync/harness-control/pkg/southbound/v1"
-	"github.com/harness-sandbox/harness-sandbox/internal/pkg/clock"
-	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/probe"
-	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/procs"
+	southboundv1 "github.com/FusionSync/fusion-control/pkg/southbound/v1"
+	"github.com/FusionSync/fusion-supervisor/internal/pkg/clock"
+	"github.com/FusionSync/fusion-supervisor/internal/supervisor/probe"
+	"github.com/FusionSync/fusion-supervisor/internal/supervisor/procs"
 )
 
 type trackedSlot struct {
@@ -106,7 +106,7 @@ func (m *Manager) Apply(ctx context.Context, slot int, g procs.Group, l southbou
 	}
 
 	if m.tier == probe.TierR1 {
-		cgDir := filepath.Join(m.cgroupRoot, fmt.Sprintf("harness-slot-%d", slot))
+		cgDir := filepath.Join(m.cgroupRoot, fmt.Sprintf("fusion-slot-%d", slot))
 		if err := applyCgroupV2(cgDir, g.PID, l); err != nil {
 			return fmt.Errorf("resources: apply cgroup v2 for slot %d: %w", slot, err)
 		}

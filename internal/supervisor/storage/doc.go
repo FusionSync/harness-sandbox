@@ -1,5 +1,5 @@
 // Package storage resolves sandbox mounts under the configured storage root
-// and manages the on-disk fencing lock file `.harness-lock.json`
+// and manages the on-disk fencing lock file `.fusion-lock.json`
 // (docs/architecture/08 §5.5, dual-lock drift). Layer L2 (lowest within L2).
 //
 // Rules: model 1A — everything is owned by uid/gid 1000, mode 0700, zero chown;

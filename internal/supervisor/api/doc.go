@@ -1,4 +1,4 @@
-// Package api serves the harness-supervisor northbound HTTP API defined in
+// Package api serves the fusion-supervisor northbound HTTP API defined in
 // pkg/southbound/v1: /v1/slots*, /v1/capacity, /v1/metrics, /healthz,
 // /readyz. Layer L4 (top).
 //

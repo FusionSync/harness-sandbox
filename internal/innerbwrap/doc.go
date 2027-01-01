@@ -1,9 +1,9 @@
-// Package innerbwrap is the pure argv-rewriting core of cmd/harness-inner-bwrap
+// Package innerbwrap is the pure argv-rewriting core of cmd/fusion-inner-bwrap
 // (docs/architecture/08 §1.4, Stage 2A).
 //
 // Responsibility: given the bwrap argv DSH produced for its inner Agent
 // sandbox, insert masking mounts immediately before the LAST "--" so the
-// Agent cannot read the DSH credential store or see /run/harness.
+// Agent cannot read the DSH credential store or see /run/fusion.
 //
 // Red lines:
 //   - standard library only; MUST NOT import any other internal package

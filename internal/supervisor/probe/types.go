@@ -3,7 +3,7 @@ package probe
 import (
 	"context"
 
-	southboundv1 "github.com/FusionSync/harness-control/pkg/southbound/v1"
+	southboundv1 "github.com/FusionSync/fusion-control/pkg/southbound/v1"
 )
 
 // ResourceTier is the per-slot resource enforcement tier (docs/architecture/08 §4.6).

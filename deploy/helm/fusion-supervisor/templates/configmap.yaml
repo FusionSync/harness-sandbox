@@ -1,0 +1,61 @@
+{{- if .Values.control.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "fusion-supervisor.controlFullname" . }}-config
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "fusion-supervisor.labels" . | nindent 4 }}
+    {{- include "fusion-supervisor.controlSelectorLabels" . | nindent 4 }}
+data:
+  FUSION_CONTROL_LISTEN_ADDR: {{ printf ":%v" (.Values.control.service.port | default 8080) | quote }}
+  FUSION_CONTROL_PUBLIC_BASE_URL: {{ default (printf "http://%s.%s.svc.cluster.local:%v" (include "fusion-supervisor.controlFullname" .) .Release.Namespace (.Values.control.service.port | default 8080)) .Values.control.publicBaseUrl | quote }}
+  FUSION_MODULE_COMPUTE: "true"
+  FUSION_CONTROL_AUTH_KIND: {{ .Values.control.auth.kind | quote }}
+  {{- if .Values.control.auth.jwksUrl }}
+  FUSION_CONTROL_AUTH_JWKS_URL: {{ .Values.control.auth.jwksUrl | quote }}
+  {{- end }}
+  {{- if .Values.control.auth.oidcIssuer }}
+  FUSION_CONTROL_AUTH_OIDC_ISSUER: {{ .Values.control.auth.oidcIssuer | quote }}
+  {{- end }}
+  {{- if .Values.control.auth.introspectUrl }}
+  FUSION_CONTROL_AUTH_INTROSPECT_URL: {{ .Values.control.auth.introspectUrl | quote }}
+  {{- end }}
+  FUSION_CONTROL_PERSIST_KIND: {{ .Values.control.persist.kind | quote }}
+  FUSION_CONTROL_SIGNAL_BACKEND: {{ .Values.control.signal.backend | quote }}
+  {{- if .Values.control.signal.centrifugoUrl }}
+  FUSION_CONTROL_CENTRIFUGO_URL: {{ .Values.control.signal.centrifugoUrl | quote }}
+  {{- end }}
+  {{- if .Values.control.ice.turnUrls }}
+  FUSION_CONTROL_TURN_URLS: {{ join "," .Values.control.ice.turnUrls | quote }}
+  {{- end }}
+  {{- if .Values.control.ice.relayMultiaddrs }}
+  FUSION_CONTROL_RELAY_MULTIADDRS: {{ join "," .Values.control.ice.relayMultiaddrs | quote }}
+  {{- end }}
+  FUSION_CONTROL_SUPERVISOR_SERVICE: {{ printf "%s.%s.svc.cluster.local:%v" (include "fusion-supervisor.supervisorFullname" .) .Release.Namespace (.Values.supervisor.service.port | default 8443) | quote }}
+  FUSION_CONTROL_SUPERVISOR_AUTH: {{ .Values.supervisor.apiAuth | quote }}
+  FUSION_CONTROL_MIN_WARM_SLOTS: {{ .Values.keda.minWarmSlots | quote }}
+  FUSION_CONTROL_TARGET_UTILIZATION: {{ .Values.keda.targetUtilization | quote }}
+  FUSION_CONTROL_COMPAT_PREFIXES: {{ join "," .Values.control.compat.prefixes | quote }}
+  FUSION_CONTROL_WAKE_HOLD_TTL: {{ .Values.control.wake.holdTtl | quote }}
+  FUSION_CONTROL_WAKE_RETRY_AFTER: {{ .Values.control.wake.retryAfter | quote }}
+{{- end }}
+---
+{{- if .Values.supervisor.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "fusion-supervisor.supervisorFullname" . }}-config
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "fusion-supervisor.labels" . | nindent 4 }}
+    {{- include "fusion-supervisor.supervisorSelectorLabels" . | nindent 4 }}
+data:
+  FUSION_SUPERVISOR_LISTEN: {{ printf ":%v" (.Values.supervisor.service.port | default 8443) | quote }}
+  FUSION_SUPERVISOR_API_AUTH: {{ .Values.supervisor.apiAuth | quote }}
+  FUSION_SLOTS_MAX: {{ .Values.supervisor.slotsMax | quote }}
+  FUSION_STORAGE_ROOT: "/var/lib/fusion/storage"
+  FUSION_MODE: {{ .Values.supervisor.defaultMode | quote }}
+  FUSION_NETWORK_DEFAULT: {{ .Values.supervisor.networkDefault | quote }}
+  ALLOW_LANDLOCK_FALLBACK: {{ .Values.supervisor.allowLandlockFallback | quote }}
+{{- end }}

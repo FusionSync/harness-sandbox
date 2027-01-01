@@ -2,7 +2,7 @@
 
 ## 1. Zero SQLite on Shared Storage
 
-Source inspection of `@deepseek-ai/dsh` and `harness-mesh` confirms:
+Source inspection of `@deepseek-ai/dsh` and `dsh-harness-mesh` confirms:
 - **Zero authoritative SQLite files**: session logs are append-only Zstd-compressed JSONL (`session.v4.jsonl.zstd`), configs are YAML, and structured plugin domains use atomic-rename JSON files.
 - **Derived search indexes only**: `@deepseek-ai/dsh-session-query-sqlite` is a rebuildable FTS5 index pinned to `path: ":memory:"`.
 - **Storage invariants**:
@@ -18,10 +18,10 @@ Source inspection of `@deepseek-ai/dsh` and `harness-mesh` confirms:
   - `/home/sandbox/clouddrive` (optional declarative shared mount)
 - **Physical storage layout**:
   ```text
-  /var/lib/harness/storage/
+  /var/lib/fusion/storage/
   ├── sandboxes/
   │   └── <instance-id>/
-  │       ├── .harness-lock.json   # Directory lock + monotonic fencing epoch
+  │       ├── .fusion-lock.json   # Directory lock + monotonic fencing epoch
   │       ├── dsh-home/   ──bind──► /home/sandbox/.dsh
   │       └── workspace/  ──bind──► /home/sandbox/workspace
   └── shared/clouddrive/<user-id>/ ──bind──► /home/sandbox/clouddrive
@@ -31,5 +31,5 @@ Source inspection of `@deepseek-ai/dsh` and `harness-mesh` confirms:
 
 1. **Fixed UID `1000:1000` (Zero `chown -R`)**: every sandbox directory is owned by UID/GID `1000:1000` (`0700`), enabling instant mount across any host container without recursive ownership rewrites.
 2. **Dual-Lock Single-Writer Fencing**:
-   - **Layer 1 (Redis `go-redis/v9` atomic lease + DB CAS `instances.lease_epoch`)**: `harness-control` issues a monotonic fencing epoch via Lua script and CAS `UPDATE instances SET lease_epoch = ... WHERE id = ? AND lease_epoch = ?`.
-   - **Layer 2 (Storage `.harness-lock.json`)**: `harness-supervisor` verifies and persists the epoch in `.harness-lock.json`; any stale holder attempting `Ensure` with an older epoch is deterministically rejected with `stale_epoch`.
+   - **Layer 1 (Redis `go-redis/v9` atomic lease + DB CAS `instances.lease_epoch`)**: `fusion-control` issues a monotonic fencing epoch via Lua script and CAS `UPDATE instances SET lease_epoch = ... WHERE id = ? AND lease_epoch = ?`.
+   - **Layer 2 (Storage `.fusion-lock.json`)**: `fusion-supervisor` verifies and persists the epoch in `.fusion-lock.json`; any stale holder attempting `Ensure` with an older epoch is deterministically rejected with `stale_epoch`.

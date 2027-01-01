@@ -10,8 +10,8 @@ import (
 	"net/http"
 	"time"
 
-	southboundv1 "github.com/FusionSync/harness-control/pkg/southbound/v1"
-	"github.com/harness-sandbox/harness-sandbox/internal/pkg/secret"
+	southboundv1 "github.com/FusionSync/fusion-control/pkg/southbound/v1"
+	"github.com/FusionSync/fusion-supervisor/internal/pkg/secret"
 )
 
 const udsBaseURL = "http://slot.local"

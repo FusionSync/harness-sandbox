@@ -1,13 +1,13 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://harness-sandbox.dev/schemas/overlay-manifest/v1.json",
-  "title": "harness-sandbox overlay manifest",
-  "description": "Contract of /opt/harness/overlay/overlay-manifest.json (docs/architecture/08 §3.3). Frozen; additive changes only within formatVersion 1.",
+  "$id": "https://fusionsync.dev/schemas/overlay-manifest/v1.json",
+  "title": "fusion-supervisor overlay manifest",
+  "description": "Contract of /opt/fusion/overlay/overlay-manifest.json (docs/architecture/08 §3.3). Frozen; additive changes only within formatVersion 1.",
   "type": "object",
   "additionalProperties": false,
   "required": ["format", "formatVersion", "name", "version", "engines", "platform", "patches", "files"],
   "properties": {
-    "format": { "const": "harness-overlay" },
+    "format": { "const": "fusion-overlay" },
     "formatVersion": { "const": 1 },
     "name": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$" },
     "version": {
@@ -24,12 +24,12 @@
     "engines": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["dsh", "node", "harness"],
+      "required": ["dsh", "node", "fusion"],
       "properties": {
         "dsh": { "type": "string", "description": "semver range, e.g. >=0.2.2-rc.5 <0.3.0" },
         "node": { "type": "string" },
-        "harness": { "type": "string" },
-        "harness-mesh": { "type": "string" }
+        "fusion": { "type": "string" },
+        "dsh-harness-mesh": { "type": "string" }
       }
     },
     "platform": {
@@ -49,7 +49,7 @@
     },
     "patches": {
       "type": "array",
-      "description": "cordis patch files applied after /opt/harness/base/cordis.base.yml, in order.",
+      "description": "cordis patch files applied after /opt/fusion/base/cordis.base.yml, in order.",
       "items": { "$ref": "#/$defs/relPath" }
     },
     "modes": {

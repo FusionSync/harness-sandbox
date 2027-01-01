@@ -1,25 +1,25 @@
-# harness-sandbox Architecture
+# fusion-supervisor Architecture
 
-This repository is the execution side of the Harness open-source matrix: its main program is `harness-supervisor`, which runs isolated application instances (sandboxes) on a server on behalf of `harness-control`.
+This repository is the execution side of the Fusion open-source matrix: its main program is `fusion-supervisor`, which runs isolated application instances (sandboxes) on a server on behalf of `fusion-control`.
 
-> Umbrella vision, glossary, and cross-repo iron laws: [`WORLD.md`](../harness/WORLD.md).
+> Umbrella vision, glossary, and cross-repo iron laws: [`WORLD.md`](../fusion/WORLD.md).
 
 ## What Is in This Repo
 
-- **`harness-supervisor` (main program)** — PID-1 multi-slot executor (`cmd/harness-supervisor`, `internal/supervisor/*`).
-- **`harness-inner-bwrap` (helper for inner isolation)** — Pure-Go inner `bwrap` argv rewriter (`cmd/harness-inner-bwrap`, `internal/innerbwrap`).
+- **`fusion-supervisor` (main program)** — PID-1 multi-slot executor (`cmd/fusion-supervisor`, `internal/supervisor/*`).
+- **`fusion-inner-bwrap` (helper for inner isolation)** — Pure-Go inner `bwrap` argv rewriter (`cmd/fusion-inner-bwrap`, `internal/innerbwrap`).
 - **Slot runtime images** — `runtime/base/Dockerfile`, `runtime/serve/bootstrap.mjs`, `runtime/base/cordis.base.yml`, `runtime/overlay/`.
-- **Deploy packages** — `deploy/docker/` (Nginx + Tailscale `derper` + `harness-control` + PostgreSQL 16 + Redis 7 + `harness-supervisor`), `deploy/helm/harness-sandbox/`, and `deploy/k8s/`.
+- **Deploy packages** — `deploy/docker/` (Nginx + Tailscale `derper` + `fusion-control` + PostgreSQL 16 + Redis 7 + `fusion-supervisor`), `deploy/helm/fusion-supervisor/`, and `deploy/k8s/`.
 
 ## 1. Internal Layering and Package Boundaries
 
-`harness-sandbox` owns **zero database tables and zero control-plane logic**. Its Go packages implement the southbound executor protocol imported from `github.com/FusionSync/harness-control/pkg/southbound/v1`.
+`fusion-supervisor` owns **zero database tables and zero control-plane logic**. Its Go packages implement the southbound executor protocol imported from `github.com/FusionSync/fusion-control/pkg/southbound/v1`.
 
 ```mermaid
 flowchart TB
-  SB["harness-control<br/>pkg/southbound/v1 (external contract)"]
-  CMD1["cmd/harness-supervisor<br/>PID-1 Multi-Slot Executor"]
-  CMD2["cmd/harness-inner-bwrap<br/>Inner Secret-Masking bwrap Wrapper"]
+  SB["fusion-control<br/>pkg/southbound/v1 (external contract)"]
+  CMD1["cmd/fusion-supervisor<br/>PID-1 Multi-Slot Executor"]
+  CMD2["cmd/fusion-inner-bwrap<br/>Inner Secret-Masking bwrap Wrapper"]
 
   subgraph Sup["internal/supervisor"]
     L3["L3: api, proxy<br/>/v1/slots*, /v1/capacity, /v1/metrics, UDS HTTP/WS Proxy"]
@@ -49,12 +49,12 @@ flowchart TB
 
 | Package | Responsibility |
 |---|---|
-| `cmd/harness-supervisor` | PID-1 entrypoint (`PR_SET_CHILD_SUBREAPER`), probes kernel isolation baseline, runs idle reaper and HTTP/mTLS/Bearer southbound server. |
-| `cmd/harness-inner-bwrap` | Thin wrapper invoked by in-slot tools to rewrite inner `bwrap` arguments (`internal/innerbwrap`), masking credentials and Gatekeeper sockets. |
+| `cmd/fusion-supervisor` | PID-1 entrypoint (`PR_SET_CHILD_SUBREAPER`), probes kernel isolation baseline, runs idle reaper and HTTP/mTLS/Bearer southbound server. |
+| `cmd/fusion-inner-bwrap` | Thin wrapper invoked by in-slot tools to rewrite inner `bwrap` arguments (`internal/innerbwrap`), masking credentials and Gatekeeper sockets. |
 | `internal/supervisor/api` | Implements `pkg/southbound/v1` HTTP routes (`/v1/slots`, `/v1/slots/{id}`, `/v1/slots/{id}/drain`, `/v1/slots/{id}/control/{action}`, `/v1/slots/{id}/proxy/*`, `/v1/capacity`, `/v1/metrics`, `/healthz`, `/readyz`). |
-| `internal/supervisor/proxy` | Streaming HTTP and RFC 6455 WebSocket reverse proxy over `0600` slot Gatekeeper UDS; strips inbound `Authorization`/`Cookie`/`X-Harness-*`, injects in-memory `gatekeeperToken`, and severs WS with close code `1008` on revoke. |
+| `internal/supervisor/proxy` | Streaming HTTP and RFC 6455 WebSocket reverse proxy over `0600` slot Gatekeeper UDS; strips inbound `Authorization`/`Cookie`/`X-Fusion-*`, injects in-memory `gatekeeperToken`, and severs WS with close code `1008` on revoke. |
 | `internal/supervisor/slot` | Slot state machine (`Free -> Preparing -> Starting -> Ready/Busy -> Draining/Stopping/Revoking -> Free`), CSPRNG secret generation + `fd3` one-shot delivery, 4-signal zero-false-kill idle judge. |
-| `internal/supervisor/storage` | Storage-root traversal & symlink escape prevention, `.harness-lock.json` flock + monotonic epoch fencing, and **Slot Runtime Mount Profile** mapping generic `southboundv1.MountKind` to concrete paths. |
+| `internal/supervisor/storage` | Storage-root traversal & symlink escape prevention, `.fusion-lock.json` flock + monotonic epoch fencing, and **Slot Runtime Mount Profile** mapping generic `southboundv1.MountKind` to concrete paths. |
 | `internal/supervisor/sandbox` | Pure outer `bwrap` argv builder enforcing R10 security invariants (no `--disable-userns`, no `/proc` overmount, whitelisted env with zero secrets) and optional `pasta` isolated netns. |
 | `internal/supervisor/procs` | Process-group spawner, `SIGCHLD` reaper, and complete tree terminator (`SIGTERM -> SIGKILL` within revoke deadline). |
 | `internal/supervisor/resources` | Cgroup v2 delegation (Tier R1) and userspace memory/PID watchdog (Tier R2). |
@@ -62,23 +62,23 @@ flowchart TB
 
 ## 2. Generic Southbound Mount Kinds -> DSH Runtime Profile
 
-`harness-control` is strictly domain-agnostic and sends only logical `southboundv1.MountKind` values. `harness-supervisor` maps those kinds using its slot runtime profile (`storage.DSHMountProfile()`):
+`fusion-control` is strictly domain-agnostic and sends only logical `southboundv1.MountKind` values. `fusion-supervisor` maps those kinds using its slot runtime profile (`storage.DSHMountProfile()`):
 
 | Logical `southboundv1.MountKind` | DSH Runtime Profile Target | Notes |
 |---|---|---|
 | `app-home` | `/home/sandbox/.dsh` | Per-instance persistent application state & mesh identity |
 | `workspace` | `/home/sandbox/workspace` | Per-instance persistent working directory |
 | `cache` | `/home/sandbox/.cache` | Optional persistent cache volume |
-| `shared` | `mount.Target` (default `/home/sandbox/clouddrive`) | Rejects `/proc/*` and `/run/harness/*` |
+| `shared` | `mount.Target` (default `/home/sandbox/clouddrive`) | Rejects `/proc/*` and `/run/fusion/*` |
 
 ## 3. Isolation Layers and Security Invariants
 
-1. **Non-root UID/GID 1000:1000**: `harness-supervisor` and all slot workloads run as non-root `1000:1000` with `read_only: true` root filesystems and zero setuid/setgid binaries.
+1. **Non-root UID/GID 1000:1000**: `fusion-supervisor` and all slot workloads run as non-root `1000:1000` with `read_only: true` root filesystems and zero setuid/setgid binaries.
 2. **Outer + Inner `bubblewrap` Isolation**:
-   - Outer `bwrap` isolates user/PID/IPC/UTS/(optional `pasta` netns) namespaces, masks host storage and sibling run dirs, mounts only the slot's own `app-home`, `workspace`, and private `0700` `/run/harness/slot` socket dir.
-   - Inner `harness-inner-bwrap` masks sensitive paths so untrusted commands spawned inside a slot cannot read Gatekeeper sockets or host tokens.
-3. **Memory-only `fd3` Secrets**: Per-slot `gatekeeperToken`, `supervisorToken`, and `internalToken` are written once to an anonymous pipe on file descriptor 3; `runtime/serve/bootstrap.mjs` reads, freezes onto `Symbol.for('harness.secrets')`, and immediately closes fd 3 before user code starts. Secrets never appear in `argv`, `env`, files, or logs (`logredact`).
-4. **Dual-Lock Split-Brain Fencing**: Every `Ensure` verifies `lease.epoch` against `.harness-lock.json` on shared storage (`flock` + monotonic epoch check), rejecting stale epochs with `409 stale_epoch`.
+   - Outer `bwrap` isolates user/PID/IPC/UTS/(optional `pasta` netns) namespaces, masks host storage and sibling run dirs, mounts only the slot's own `app-home`, `workspace`, and private `0700` `/run/fusion/slot` socket dir.
+   - Inner `fusion-inner-bwrap` masks sensitive paths so untrusted commands spawned inside a slot cannot read Gatekeeper sockets or host tokens.
+3. **Memory-only `fd3` Secrets**: Per-slot `gatekeeperToken`, `supervisorToken`, and `internalToken` are written once to an anonymous pipe on file descriptor 3; `runtime/serve/bootstrap.mjs` reads, freezes onto `Symbol.for('fusion.secrets')`, and immediately closes fd 3 before user code starts. Secrets never appear in `argv`, `env`, files, or logs (`logredact`).
+4. **Dual-Lock Split-Brain Fencing**: Every `Ensure` verifies `lease.epoch` against `.fusion-lock.json` on shared storage (`flock` + monotonic epoch check), rejecting stale epochs with `409 stale_epoch`.
 5. **Fast Revocation (<2s)**: `DELETE /v1/slots/{id}?force=true` closes every live proxy HTTP stream and WebSocket connection (RFC 6455 close code `1008`), kills the slot process group, and releases the lock file.
 
 ## 4. Key Flows
@@ -88,22 +88,22 @@ flowchart TB
 ```mermaid
 sequenceDiagram
   autonumber
-  participant HC as harness-control (compute module)
+  participant HC as fusion-control (compute module)
   participant API as supervisor/api (/v1/slots)
   participant Slot as slot.Manager
   participant Sto as storage (Profile + Locker)
   participant Bwrap as Outer bwrap + bootstrap.mjs
-  participant App as In-Slot App (@harness-mesh/*)
+  participant App as In-Slot App (@fusionsync/dsh-*)
 
   HC->>API: POST /v1/slots { instanceId, mounts: [app-home, workspace], lease.epoch }
   API->>Slot: Ensure(req)
   Slot->>Sto: Resolve mounts via DSHMountProfile (app-home -> /home/sandbox/.dsh)
-  Slot->>Sto: Acquire .harness-lock.json (reject 409 stale_epoch if epoch < disk)
+  Slot->>Sto: Acquire .fusion-lock.json (reject 409 stale_epoch if epoch < disk)
   Slot->>Slot: Generate 3 CSPRNG secrets & open fd3 pipe
   Slot->>Bwrap: Spawn outer bwrap (UID 1000, --ro-bind / /, private 0700 slot dir)
   Slot->>Bwrap: Write Fd3Payload JSON once to fd 3 & close pipe
   Bwrap->>App: bootstrap.mjs freezes secrets on Symbol & closes fd 3
-  App->>App: Start Gatekeeper on 0600 /run/harness/slot/gatekeeper.sock
+  App->>App: Start Gatekeeper on 0600 /run/fusion/slot/gatekeeper.sock
   Slot->>App: Poll GET /internal/control/runtime-state over UDS (200 OK)
   API-->>HC: 200 EnsureResponse { slot, state: "Ready", proxyBase: "/v1/slots/<id>/proxy" }
 ```
@@ -113,13 +113,13 @@ sequenceDiagram
 ```mermaid
 sequenceDiagram
   autonumber
-  participant HC as harness-control (compute proxy)
+  participant HC as fusion-control (compute proxy)
   participant Sup as supervisor/api + proxy
   participant GK as Slot Gatekeeper (0600 UDS)
   participant Slot as slot.Manager
 
   HC->>Sup: HTTP / WS /v1/slots/{id}/proxy/* (Bearer supervisor-api-key)
-  Sup->>Sup: Strip Authorization, Cookie, X-Harness-*; inject slot gatekeeperToken
+  Sup->>Sup: Strip Authorization, Cookie, X-Fusion-*; inject slot gatekeeperToken
   Sup->>GK: Forward stream / WS over Unix domain socket
   GK-->>Sup: Response / WS frames
   Sup-->>HC: Streamed response / WS frames
@@ -128,13 +128,13 @@ sequenceDiagram
   HC->>Sup: DELETE /v1/slots/{id}?force=true
   Sup->>Slot: Revoke(id)
   Slot->>Sup: proxy.CloseAll(id) -> send WS close 1008 & sever TCP/UDS
-  Slot->>Slot: Kill process group & release .harness-lock.json
+  Slot->>Slot: Kill process group & release .fusion-lock.json
   Sup-->>HC: 200 { status: "revoked" }
 ```
 
 ## 5. Relationships
 
 - **Depends on**:
-  - [`harness-control`](../harness-control): imports `github.com/FusionSync/harness-control/pkg/southbound/v1` (contract types, routes, and error codes). During split development, `go.mod` uses a temporary local `replace` pointing to `../harness-control` until a tagged release is published.
-  - [`harness-mesh`](../harness-mesh): slot runtime overlays package `@harness-mesh/*` (including optional `@harness-mesh/headless-control`) built/packed directly from `../harness-mesh` via `scripts/pack-mesh-overlay.mjs` (never copied into this repository).
-- **Depended on by**: Nothing in the Harness repository matrix.
+  - [`fusion-control`](../fusion-control): imports `github.com/FusionSync/fusion-control/pkg/southbound/v1` (contract types, routes, and error codes). During split development, `go.mod` uses a temporary local `replace` pointing to `../fusion-control` until a tagged release is published.
+  - [`dsh-harness-mesh`](../dsh-harness-mesh): slot runtime overlays package `@fusionsync/dsh-*` (including optional `@fusionsync/dsh-headless-control`) built/packed directly from `../dsh-harness-mesh` via `scripts/pack-mesh-overlay.mjs` (never copied into this repository).
+- **Depended on by**: Nothing in the Fusion repository matrix.

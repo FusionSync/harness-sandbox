@@ -24,23 +24,23 @@ type Mask struct {
 type Plan struct {
 	// BwrapPath is the real bwrap executable to exec (default /usr/bin/bwrap).
 	BwrapPath string
-	// EmptyFile is a 0-byte regular file (default /opt/harness/empty).
+	// EmptyFile is a 0-byte regular file (default /opt/fusion/empty).
 	EmptyFile string
 	// Masks are inserted in order before the last "--".
 	Masks []Mask
 }
 
-// Default paths of the runtime layout (/opt/harness, docs/architecture/08 §3.3).
+// Default paths of the runtime layout (/opt/fusion, docs/architecture/08 §3.3).
 const (
 	DefaultBwrapPath = "/usr/bin/bwrap"
-	DefaultEmptyFile = "/opt/harness/empty"
+	DefaultEmptyFile = "/opt/fusion/empty"
 )
 
 // DefaultMasks is the frozen minimum mask set. Stage 2A may append the
 // headless-control credential storage domain once its path is fixed.
 var DefaultMasks = []Mask{
 	{Kind: MaskROBindEmpty, Target: "$DSH_HOME/.credentials.yaml"},
-	{Kind: MaskTmpfs, Target: "/run/harness"},
+	{Kind: MaskTmpfs, Target: "/run/fusion"},
 }
 
 // Errors returned by Rewriter implementations.

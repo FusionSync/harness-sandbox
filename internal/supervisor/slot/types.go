@@ -6,8 +6,8 @@ import (
 	"net"
 	"time"
 
-	southboundv1 "github.com/FusionSync/harness-control/pkg/southbound/v1"
-	"github.com/harness-sandbox/harness-sandbox/internal/pkg/secret"
+	southboundv1 "github.com/FusionSync/fusion-control/pkg/southbound/v1"
+	"github.com/FusionSync/fusion-supervisor/internal/pkg/secret"
 )
 
 // State aliases the wire slot state.
@@ -41,7 +41,7 @@ type Fd3Payload struct {
 	GatekeeperToken string `json:"gatekeeperToken"`
 	SupervisorToken string `json:"supervisorToken"`
 	InternalToken   string `json:"internalToken"`
-	Socket          string `json:"socket"` // /run/harness/slot/gatekeeper.sock
+	Socket          string `json:"socket"` // /run/fusion/slot/gatekeeper.sock
 }
 
 // Slot is a read-only snapshot.

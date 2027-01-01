@@ -17,22 +17,22 @@ import (
 	"sync/atomic"
 	"time"
 
-	southboundv1 "github.com/FusionSync/harness-control/pkg/southbound/v1"
-	"github.com/harness-sandbox/harness-sandbox/internal/pkg/clock"
-	"github.com/harness-sandbox/harness-sandbox/internal/pkg/ids"
-	pkgmetrics "github.com/harness-sandbox/harness-sandbox/internal/pkg/metrics"
-	"github.com/harness-sandbox/harness-sandbox/internal/pkg/secret"
-	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/config"
-	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/logredact"
-	supmetrics "github.com/harness-sandbox/harness-sandbox/internal/supervisor/metrics"
-	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/probe"
-	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/procs"
-	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/resources"
-	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/sandbox"
-	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/storage"
+	southboundv1 "github.com/FusionSync/fusion-control/pkg/southbound/v1"
+	"github.com/FusionSync/fusion-supervisor/internal/pkg/clock"
+	"github.com/FusionSync/fusion-supervisor/internal/pkg/ids"
+	pkgmetrics "github.com/FusionSync/fusion-supervisor/internal/pkg/metrics"
+	"github.com/FusionSync/fusion-supervisor/internal/pkg/secret"
+	"github.com/FusionSync/fusion-supervisor/internal/supervisor/config"
+	"github.com/FusionSync/fusion-supervisor/internal/supervisor/logredact"
+	supmetrics "github.com/FusionSync/fusion-supervisor/internal/supervisor/metrics"
+	"github.com/FusionSync/fusion-supervisor/internal/supervisor/probe"
+	"github.com/FusionSync/fusion-supervisor/internal/supervisor/procs"
+	"github.com/FusionSync/fusion-supervisor/internal/supervisor/resources"
+	"github.com/FusionSync/fusion-supervisor/internal/supervisor/sandbox"
+	"github.com/FusionSync/fusion-supervisor/internal/supervisor/storage"
 )
 
-// ProxyStatsFunc is an optional callback wired by cmd/harness-supervisor so
+// ProxyStatsFunc is an optional callback wired by cmd/fusion-supervisor so
 // the idle judge can read liveWS / inflightHTTP / lastByteAt without slot importing proxy.
 type ProxyStatsFunc func(sandboxID string) (inflightHTTP int, liveWS int, lastByteAt time.Time)
 

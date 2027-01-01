@@ -12,10 +12,10 @@ import (
 	"strings"
 	"time"
 
-	southboundv1 "github.com/FusionSync/harness-control/pkg/southbound/v1"
-	"github.com/harness-sandbox/harness-sandbox/internal/pkg/secret"
-	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/probe"
-	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/slot"
+	southboundv1 "github.com/FusionSync/fusion-control/pkg/southbound/v1"
+	"github.com/FusionSync/fusion-supervisor/internal/pkg/secret"
+	"github.com/FusionSync/fusion-supervisor/internal/supervisor/probe"
+	"github.com/FusionSync/fusion-supervisor/internal/supervisor/slot"
 )
 
 // ErrUnauthenticated is returned by Authenticator when credentials are missing or invalid.

@@ -4,9 +4,9 @@
 
 - **Nginx** (`:8080`) — single entry port routing `/console`, `/v1/*`, `/v1/signal/ws`, and `/derp`.
 - **Official Tailscale `derper`** — DERP relay behind Nginx (`/derp`) plus UDP STUN (`:3478`).
-- **`harness-control`** — single master control program running with `HARNESS_MODULE_COMPUTE=true`.
+- **`fusion-control`** — single master control program running with `FUSION_MODULE_COMPUTE=true`.
 - **PostgreSQL 16** & **Redis 7** — persistent state, partitioned connection audits, and distributed leases/presence.
-- **`harness-supervisor`** — non-root (`1000:1000`), `read_only: true` PID-1 multi-slot executor implementing `pkg/southbound/v1`.
+- **`fusion-supervisor`** — non-root (`1000:1000`), `read_only: true` PID-1 multi-slot executor implementing `pkg/southbound/v1`.
 
 ## Quick Start
 

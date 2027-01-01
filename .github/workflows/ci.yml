@@ -15,23 +15,23 @@ concurrency:
 
 jobs:
   go-verify:
-    name: Execution Verify (harness-supervisor + inner-bwrap + attack + contract)
+    name: Execution Verify (fusion-supervisor + inner-bwrap + attack + contract)
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout harness-sandbox
+      - name: Checkout fusion-supervisor
         uses: actions/checkout@v4
         with:
-          path: harness-sandbox
+          path: fusion-supervisor
 
       - name: Setup Go 1.23
         uses: actions/setup-go@v5
         with:
           go-version: '1.23'
           cache: true
-          cache-dependency-path: harness-sandbox/go.sum
+          cache-dependency-path: fusion-supervisor/go.sum
 
       - name: Check gofmt formatting
-        working-directory: harness-sandbox
+        working-directory: fusion-supervisor
         run: |
           UNFMT="$(gofmt -l .)"
           if [ -n "$UNFMT" ]; then
@@ -41,19 +41,19 @@ jobs:
           fi
 
       - name: Run go vet
-        working-directory: harness-sandbox
+        working-directory: fusion-supervisor
         run: go vet ./...
 
       - name: Build static execution binaries (CGO_ENABLED=0)
-        working-directory: harness-sandbox
-        run: CGO_ENABLED=0 go build ./cmd/harness-supervisor ./cmd/harness-inner-bwrap
+        working-directory: fusion-supervisor
+        run: CGO_ENABLED=0 go build ./cmd/fusion-supervisor ./cmd/fusion-inner-bwrap
 
       - name: Run full execution & contract test suite with race detector
-        working-directory: harness-sandbox
+        working-directory: fusion-supervisor
         run: go test -race -count=1 ./...
 
       - name: Run Stage 2 security attack suite
-        working-directory: harness-sandbox
+        working-directory: fusion-supervisor
         run: go test -tags attack -race -count=1 ./test/attack/...
 
   oss-hygiene:

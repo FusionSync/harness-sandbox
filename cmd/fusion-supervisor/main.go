@@ -1,4 +1,4 @@
-// Command harness-supervisor is the per-Pod PID 1 "building manager" that runs
+// Command fusion-supervisor is the per-Pod PID 1 "building manager" that runs
 // many isolated DSH sandbox slots inside one container (Stage 2B).
 //
 // Wiring order (see ARCHITECTURE_DIRECTORY.md §3.2 and docs/architecture/08 §4):
@@ -7,7 +7,7 @@
 //  2. probe.Prober           detect isolation level (L0/L1/L1+/L3) and resource tier (R1/R2)
 //  3. procs.Reaper           become child subreaper, reap SIGCHLD
 //  4. resources.Controller   cgroup v2 delegation or user-space watchdog
-//  5. storage / sandbox      mount resolution, .harness-lock.json, outer bwrap argv builder
+//  5. storage / sandbox      mount resolution, .fusion-lock.json, outer bwrap argv builder
 //  6. slot.Manager           slot state machine, fd3 secret delivery, readiness, idle judge
 //  7. proxy.Proxy            northbound HTTP/WS reverse proxy to slot Gatekeeper UDS
 //  8. api.Server             /v1/sandboxes, /v1/capacity, /v1/metrics, /healthz, /readyz
@@ -27,26 +27,26 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/harness-sandbox/harness-sandbox/internal/pkg/clock"
-	"github.com/harness-sandbox/harness-sandbox/internal/pkg/lifecycle"
-	pkgmetrics "github.com/harness-sandbox/harness-sandbox/internal/pkg/metrics"
-	"github.com/harness-sandbox/harness-sandbox/internal/pkg/secret"
-	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/api"
-	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/config"
-	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/logredact"
-	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/probe"
-	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/procs"
-	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/proxy"
-	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/resources"
-	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/sandbox"
-	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/slot"
-	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/storage"
+	"github.com/FusionSync/fusion-supervisor/internal/pkg/clock"
+	"github.com/FusionSync/fusion-supervisor/internal/pkg/lifecycle"
+	pkgmetrics "github.com/FusionSync/fusion-supervisor/internal/pkg/metrics"
+	"github.com/FusionSync/fusion-supervisor/internal/pkg/secret"
+	"github.com/FusionSync/fusion-supervisor/internal/supervisor/api"
+	"github.com/FusionSync/fusion-supervisor/internal/supervisor/config"
+	"github.com/FusionSync/fusion-supervisor/internal/supervisor/logredact"
+	"github.com/FusionSync/fusion-supervisor/internal/supervisor/probe"
+	"github.com/FusionSync/fusion-supervisor/internal/supervisor/procs"
+	"github.com/FusionSync/fusion-supervisor/internal/supervisor/proxy"
+	"github.com/FusionSync/fusion-supervisor/internal/supervisor/resources"
+	"github.com/FusionSync/fusion-supervisor/internal/supervisor/sandbox"
+	"github.com/FusionSync/fusion-supervisor/internal/supervisor/slot"
+	"github.com/FusionSync/fusion-supervisor/internal/supervisor/storage"
 )
 
 func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
 	if err := run(logger); err != nil {
-		logger.Error("harness-supervisor exited with error", "err", err)
+		logger.Error("fusion-supervisor exited with error", "err", err)
 		os.Exit(1)
 	}
 }
@@ -186,7 +186,7 @@ func buildAuthAndTLS(cfg config.Config) (api.Authenticator, *tls.Config, error) 
 		return api.MTLSAuthenticator{}, tlsCfg, nil
 	case config.APIAuthBearer:
 		if cfg.APIKeyFile == "" {
-			return nil, nil, errors.New("config: HARNESS_SUPERVISOR_API_KEY_FILE is required when apiAuth=bearer")
+			return nil, nil, errors.New("config: FUSION_SUPERVISOR_API_KEY_FILE is required when apiAuth=bearer")
 		}
 		auth, err := api.NewBearerAuthenticatorFromFile(cfg.APIKeyFile)
 		if err != nil {
@@ -252,7 +252,7 @@ func (h *httpComponent) Start(_ context.Context) error {
 	}
 	h.ln = ln
 	h.errCh = make(chan error, 1)
-	h.logger.Info("harness-supervisor listening", "addr", ln.Addr().String())
+	h.logger.Info("fusion-supervisor listening", "addr", ln.Addr().String())
 	go func() {
 		var serveErr error
 		if h.tlsCert != "" && h.tlsKey != "" {

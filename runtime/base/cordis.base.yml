@@ -1,9 +1,9 @@
-# /opt/harness/base/cordis.base.yml
-# Neutral default Cordis patch applied to every headless harness-sandbox slot.
+# /opt/fusion/base/cordis.base.yml
+# Neutral default Cordis patch applied to every headless fusion-supervisor slot.
 # Spec: docs/architecture/08-stage2-supervisor-and-fullstack-oss-spec.md §3.3
 # and runtime/base/README.md.
 #
-# Overlays (/opt/harness/overlay/cordis.overlay.yml and cordis.mode.<mode>.yml)
+# Overlays (/opt/fusion/overlay/cordis.overlay.yml and cordis.mode.<mode>.yml)
 # are layered AFTER this file and MUST NOT weaken these security invariants.
 
 - id: web-runtime
@@ -12,7 +12,7 @@
     surfaceContext: false
     openBrowser: false
 
-- id: harness-dev-context
+- id: fusion-dev-context
   disabled: true
 
 - id: permission
@@ -22,7 +22,7 @@
 - id: sandbox
   config:
     runnerCommand:
-      - /opt/harness/bin/harness-inner-bwrap
+      - /opt/fusion/bin/fusion-inner-bwrap
     runnerFailureSignatures:
       - "bwrap: "
 

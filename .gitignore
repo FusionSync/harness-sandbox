@@ -14,10 +14,10 @@ go.work
 go.work.sum
 vendor/
 
-# Node (packages/harness-mesh/*, sdks/node/*)
+# Node (packages/dsh-mesh/*, sdks/node/*)
 node_modules/
 *.tsbuildinfo
-packages/harness-mesh/*/lib/
+packages/dsh-mesh/*/lib/
 
 # Python (sdks/python/*)
 __pycache__/

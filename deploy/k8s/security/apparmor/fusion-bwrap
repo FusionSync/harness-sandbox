@@ -1,14 +1,14 @@
-# AppArmor profile for harness-sandbox L0 target profile.
+# AppArmor profile for fusion-supervisor L0 target profile.
 # Requirements: Kubernetes >= 1.33, Linux kernel >= 6.3, idmap-capable storage.
 # Required on Ubuntu 24.04 nodes with kernel.apparmor_restrict_unprivileged_userns=1.
 # Install on each worker node:
-#   sudo cp harness-bwrap /etc/apparmor.d/harness-bwrap
-#   sudo apparmor_parser -r -W /etc/apparmor.d/harness-bwrap
+#   sudo cp fusion-bwrap /etc/apparmor.d/fusion-bwrap
+#   sudo apparmor_parser -r -W /etc/apparmor.d/fusion-bwrap
 
 abi <abi/4.0>,
 include <tunables/global>
 
-profile harness-bwrap flags=(attach_disconnected,mediate_deleted) {
+profile fusion-bwrap flags=(attach_disconnected,mediate_deleted) {
   include <abstractions/base>
 
   network,

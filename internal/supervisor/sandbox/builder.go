@@ -7,11 +7,11 @@ import (
 	"strconv"
 	"strings"
 
-	southboundv1 "github.com/FusionSync/harness-control/pkg/southbound/v1"
-	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/config"
+	southboundv1 "github.com/FusionSync/fusion-control/pkg/southbound/v1"
+	"github.com/FusionSync/fusion-supervisor/internal/supervisor/config"
 )
 
-const defaultSandboxPathEnv = "/opt/harness/node/bin:/usr/local/bin:/usr/bin:/bin"
+const defaultSandboxPathEnv = "/opt/fusion/node/bin:/usr/local/bin:/usr/bin:/bin"
 
 // Builder implements ArgvBuilder as a pure function with zero I/O.
 type Builder struct {
@@ -35,11 +35,11 @@ func (b *Builder) Build(spec OuterSpec) (Argv, error) {
 	}
 	nodeBin := b.paths.NodeBin
 	if nodeBin == "" {
-		nodeBin = "/opt/harness/node/bin/node"
+		nodeBin = "/opt/fusion/node/bin/node"
 	}
 	dshEntry := b.paths.DSHEntry
 	if dshEntry == "" {
-		dshEntry = "/opt/harness/dsh/lib/bin.js"
+		dshEntry = "/opt/fusion/dsh/lib/bin.js"
 	}
 
 	envMap, envSlice, err := buildWhitelistedEnv(spec)
@@ -211,9 +211,9 @@ func buildWhitelistedEnv(spec OuterSpec) (map[string]string, []string, error) {
 		"HOME":                      SandboxHome,
 		"DSH_HOME":                  SandboxDSHHome,
 		"PATH":                      defaultSandboxPathEnv,
-		"HARNESS_MODE":              string(spec.Mode),
-		"HARNESS_GATEKEEPER_SOCKET": GatekeeperSocket,
-		"HARNESS_SLOT":              strconv.Itoa(spec.Slot),
+		"FUSION_MODE":              string(spec.Mode),
+		"FUSION_GATEKEEPER_SOCKET": GatekeeperSocket,
+		"FUSION_SLOT":              strconv.Itoa(spec.Slot),
 	}
 
 	for k, v := range spec.Env {

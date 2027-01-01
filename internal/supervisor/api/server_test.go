@@ -5,10 +5,10 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	southboundv1 "github.com/FusionSync/harness-control/pkg/southbound/v1"
-	pkgmetrics "github.com/harness-sandbox/harness-sandbox/internal/pkg/metrics"
-	"github.com/harness-sandbox/harness-sandbox/internal/pkg/secret"
-	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/probe"
+	southboundv1 "github.com/FusionSync/fusion-control/pkg/southbound/v1"
+	pkgmetrics "github.com/FusionSync/fusion-supervisor/internal/pkg/metrics"
+	"github.com/FusionSync/fusion-supervisor/internal/pkg/secret"
+	"github.com/FusionSync/fusion-supervisor/internal/supervisor/probe"
 )
 
 func TestBearerAuthAndReadyz(t *testing.T) {

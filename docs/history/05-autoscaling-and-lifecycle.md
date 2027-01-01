@@ -13,7 +13,7 @@
 ## 2. Client-Side Click-to-Wake Flow
 
 - Suspended instances remain visible in the peer directory (`presence = 'suspended'`).
-- When a client dials or sends a signaling `offer` to the instance's linked node (`instances.node_id == target.id`), `harness-control` intercepts the signal via `WakeHook`, returns `202 Accepted` (`waking: true`), holds the envelope, boots the slot on a registered fixed-container `harness-supervisor`, and flushes the held envelope with the fresh `targetBootId` the moment the slot completes `/devicenet/ready`.
+- When a client dials or sends a signaling `offer` to the instance's linked node (`instances.node_id == target.id`), `fusion-control` intercepts the signal via `WakeHook`, returns `202 Accepted` (`waking: true`), holds the envelope, boots the slot on a registered fixed-container `fusion-supervisor`, and flushes the held envelope with the fresh `targetBootId` the moment the slot completes `/devicenet/ready`.
 
 ## 3. Reserved Multi-Provider Extension Points
 

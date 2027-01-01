@@ -1,16 +1,16 @@
-# deploy/helm/harness-sandbox — Helm Chart
+# deploy/helm/fusion-supervisor — Helm Chart
 
-Kubernetes Helm chart packaging `harness-control`, `harness-supervisor`, optional `relay` / `coturn` deployments, and shared RWX storage.
+Kubernetes Helm chart packaging `fusion-control`, `fusion-supervisor`, optional `relay` / `coturn` deployments, and shared RWX storage.
 
 ## Components
 
 | Component | Workload | Default | Notes |
 |---|---|---|---|
-| `control` | Deployment (>= 2 replicas, stateless) | Enabled | `harness-control` on `:8080` |
-| `supervisor` | Deployment (multi-slot Pods) | Enabled | `harness-supervisor` PID 1 with headless Service |
+| `control` | Deployment (>= 2 replicas, stateless) | Enabled | `fusion-control` on `:8080` |
+| `supervisor` | Deployment (multi-slot Pods) | Enabled | `fusion-supervisor` PID 1 with headless Service |
 | `relay` | Deployment | Disabled | libp2p `circuit-relay-v2` node |
 | `coturn` | Deployment / `hostNetwork` | Disabled | `use-auth-secret` TURN server |
-| `storage` | RWX PVC (NFS / CephFS) | Enabled | Shared storage mounted to `HARNESS_STORAGE_ROOT` |
+| `storage` | RWX PVC (NFS / CephFS) | Enabled | Shared storage mounted to `FUSION_STORAGE_ROOT` |
 
 ## Security Profiles (`supervisor.securityProfile`)
 
@@ -24,4 +24,4 @@ Kubernetes Helm chart packaging `harness-control`, `harness-supervisor`, optiona
 - Never run any container with `runAsUser: 0`.
 - Never use RWO PVCs for multi-host sandbox storage.
 - All secrets come from `existingSecret` references; `values.yaml` contains zero hardcoded credentials.
-- Validate with `helm lint deploy/helm/harness-sandbox` and `helm template harness-sandbox deploy/helm/harness-sandbox`.
+- Validate with `helm lint deploy/helm/fusion-supervisor` and `helm template fusion-supervisor deploy/helm/fusion-supervisor`.

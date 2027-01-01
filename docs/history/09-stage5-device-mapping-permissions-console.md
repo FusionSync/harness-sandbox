@@ -11,7 +11,7 @@
      rawPub        = 32-byte Ed25519 public key
      device_net_id = "dn_" + hex(sha256(rawPub))[:32]
      ```
-   - Matches `packages/harness-mesh/harness-shared/src/device-identity.ts` byte-for-byte.
+   - Matches `packages/dsh-mesh/fusion-shared/src/device-identity.ts` byte-for-byte.
 2. **Deny-Overrides Source-Prioritized Policy Engine**:
    - Simplified and generalized in v2 into the `policy_rules` table with three explicit priority tiers (`admin=100 > external=50 > owner=10`), open `domain` and `action` strings (supporting built-in `mesh`/`compute`/`dsh` plus dynamically registered custom domains via `/v1/policy/capabilities`), strictest `conditions` intersection, and Ed25519 signed PEP tickets (`/v1/policy/ticket`).
 3. **Simplifications Adopted in v2**:

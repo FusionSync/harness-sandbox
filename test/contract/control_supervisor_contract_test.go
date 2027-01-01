@@ -24,20 +24,20 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	"github.com/FusionSync/harness-control/pkg/sdk/controlv1"
-	"github.com/FusionSync/harness-control/pkg/sdk/meshv1"
-	southboundv1 "github.com/FusionSync/harness-control/pkg/southbound/v1"
-	"github.com/harness-sandbox/harness-sandbox/internal/pkg/clock"
-	pkgmetrics "github.com/harness-sandbox/harness-sandbox/internal/pkg/metrics"
-	"github.com/harness-sandbox/harness-sandbox/internal/pkg/secret"
-	supapi "github.com/harness-sandbox/harness-sandbox/internal/supervisor/api"
-	supcfg "github.com/harness-sandbox/harness-sandbox/internal/supervisor/config"
-	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/probe"
-	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/procs"
-	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/proxy"
-	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/sandbox"
-	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/slot"
-	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/storage"
+	"github.com/FusionSync/fusion-control/pkg/sdk/controlv1"
+	"github.com/FusionSync/fusion-control/pkg/sdk/meshv1"
+	southboundv1 "github.com/FusionSync/fusion-control/pkg/southbound/v1"
+	"github.com/FusionSync/fusion-supervisor/internal/pkg/clock"
+	pkgmetrics "github.com/FusionSync/fusion-supervisor/internal/pkg/metrics"
+	"github.com/FusionSync/fusion-supervisor/internal/pkg/secret"
+	supapi "github.com/FusionSync/fusion-supervisor/internal/supervisor/api"
+	supcfg "github.com/FusionSync/fusion-supervisor/internal/supervisor/config"
+	"github.com/FusionSync/fusion-supervisor/internal/supervisor/probe"
+	"github.com/FusionSync/fusion-supervisor/internal/supervisor/procs"
+	"github.com/FusionSync/fusion-supervisor/internal/supervisor/proxy"
+	"github.com/FusionSync/fusion-supervisor/internal/supervisor/sandbox"
+	"github.com/FusionSync/fusion-supervisor/internal/supervisor/slot"
+	"github.com/FusionSync/fusion-supervisor/internal/supervisor/storage"
 )
 
 const contractSupBearer = "contract-supervisor-bearer-secret"
@@ -108,28 +108,28 @@ func freeTCPAddr(t *testing.T) string {
 	return addr
 }
 
-func resolveHarnessControlBin(t *testing.T) string {
+func resolveFusionControlBin(t *testing.T) string {
 	t.Helper()
-	if p := strings.TrimSpace(os.Getenv("HARNESS_CONTROL_BIN")); p != "" {
+	if p := strings.TrimSpace(os.Getenv("FUSION_CONTROL_BIN")); p != "" {
 		return p
 	}
-	sibling := filepath.Clean(filepath.Join(repoRoot(t), "..", "harness-control"))
-	if _, err := os.Stat(filepath.Join(sibling, "cmd", "harness-control", "main.go")); err != nil {
-		t.Skip("sibling ../harness-control not present and HARNESS_CONTROL_BIN unset")
+	sibling := filepath.Clean(filepath.Join(repoRoot(t), "..", "fusion-control"))
+	if _, err := os.Stat(filepath.Join(sibling, "cmd", "fusion-control", "main.go")); err != nil {
+		t.Skip("sibling ../fusion-control not present and FUSION_CONTROL_BIN unset")
 	}
-	bin := filepath.Join(t.TempDir(), "harness-control")
-	cmd := exec.Command("go", "build", "-o", bin, "./cmd/harness-control")
+	bin := filepath.Join(t.TempDir(), "fusion-control")
+	cmd := exec.Command("go", "build", "-o", bin, "./cmd/fusion-control")
 	cmd.Dir = sibling
 	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
 	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("build harness-control: %v\n%s", err, string(out))
+		t.Fatalf("build fusion-control: %v\n%s", err, string(out))
 	}
 	return bin
 }
 
 func newControlSupervisorRig(t *testing.T, slotsPerSup int) *controlSupervisorRig {
 	t.Helper()
-	controlBin := resolveHarnessControlBin(t)
+	controlBin := resolveFusionControlBin(t)
 
 	tmp, err := os.MkdirTemp("", "hs-sb-*")
 	if err != nil {
@@ -192,7 +192,7 @@ func newControlSupervisorRig(t *testing.T, slotsPerSup int) *controlSupervisorRi
 	sup1Srv, sp1 := startSupervisor("sup-1")
 	sup2Srv, sp2 := startSupervisor("sup-2")
 
-	// Spawn real harness-control binary with HARNESS_MODULE_COMPUTE=true.
+	// Spawn real fusion-control binary with FUSION_MODULE_COMPUTE=true.
 	addr := freeTCPAddr(t)
 	controlURL := "http://" + addr
 	cmd := exec.Command(controlBin)
@@ -200,16 +200,16 @@ func newControlSupervisorRig(t *testing.T, slotsPerSup int) *controlSupervisorRi
 	cmd.Stdout = &ctlLogs
 	cmd.Stderr = &ctlLogs
 	cmd.Env = append(os.Environ(),
-		"HARNESS_CONTROL_LISTEN_ADDR="+addr,
-		"HARNESS_CONTROL_PUBLIC_BASE_URL="+controlURL,
-		"HARNESS_CONTROL_DB_DRIVER=sqlite",
-		"HARNESS_CONTROL_DB_DSN="+filepath.Join(tmp, "control.db"),
-		"HARNESS_MODULE_COMPUTE=true",
-		"HARNESS_COMPUTE_SUPERVISOR_TOKEN="+contractSupBearer,
-		"HARNESS_CONTROL_COMPAT_PREFIXES=/client",
+		"FUSION_CONTROL_LISTEN_ADDR="+addr,
+		"FUSION_CONTROL_PUBLIC_BASE_URL="+controlURL,
+		"FUSION_CONTROL_DB_DRIVER=sqlite",
+		"FUSION_CONTROL_DB_DSN="+filepath.Join(tmp, "control.db"),
+		"FUSION_MODULE_COMPUTE=true",
+		"FUSION_COMPUTE_SUPERVISOR_TOKEN="+contractSupBearer,
+		"FUSION_CONTROL_COMPAT_PREFIXES=/client",
 	)
 	if err := cmd.Start(); err != nil {
-		t.Fatalf("start harness-control: %v", err)
+		t.Fatalf("start fusion-control: %v", err)
 	}
 	t.Cleanup(func() {
 		if cmd.Process != nil {
@@ -232,7 +232,7 @@ func newControlSupervisorRig(t *testing.T, slotsPerSup int) *controlSupervisorRi
 		time.Sleep(50 * time.Millisecond)
 	}
 	if !ready {
-		t.Fatalf("harness-control failed to become ready:\n%s", ctlLogs.String())
+		t.Fatalf("fusion-control failed to become ready:\n%s", ctlLogs.String())
 	}
 
 	ctx := context.Background()
@@ -263,7 +263,7 @@ func newControlSupervisorRig(t *testing.T, slotsPerSup int) *controlSupervisorRi
 	}
 }
 
-// [C3-1] Bin-Packing placement across harness-supervisor hosts over pkg/southbound/v1.
+// [C3-1] Bin-Packing placement across fusion-supervisor hosts over pkg/southbound/v1.
 func TestControlSupervisorC3_1_BinPackingFixedContainers(t *testing.T) {
 	rig := newControlSupervisorRig(t, 2)
 	ctx := context.Background()
@@ -294,7 +294,7 @@ func TestControlSupervisorC3_1_BinPackingFixedContainers(t *testing.T) {
 	}
 }
 
-// [C3-2] Suspended instance Click-to-Wake (<1.5s) via harness-control WakeHook + archive on delete.
+// [C3-2] Suspended instance Click-to-Wake (<1.5s) via fusion-control WakeHook + archive on delete.
 func TestControlSupervisorC3_2_ClickToWakeAndArchiveOnDelete(t *testing.T) {
 	rig := newControlSupervisorRig(t, 2)
 	ctx := context.Background()
@@ -409,7 +409,7 @@ func TestControlSupervisorC3_2_ClickToWakeAndArchiveOnDelete(t *testing.T) {
 		t.Fatal("timed out waiting for woken slot to receive flushed offer")
 	}
 
-	// Stale-epoch ensure on peer supervisor sup-2 sharing storage must be fenced by .harness-lock.json!
+	// Stale-epoch ensure on peer supervisor sup-2 sharing storage must be fenced by .fusion-lock.json!
 	_, staleErr := rig.sup2Client.Ensure(ctx, southboundv1.EnsureRequest{
 		InstanceID: inst.ID,
 		Generation: firstEpoch,

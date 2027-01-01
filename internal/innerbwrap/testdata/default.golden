@@ -13,10 +13,10 @@
 /home/sandbox/workspace
 /home/sandbox/workspace
 --ro-bind
-/opt/harness/empty
+/opt/fusion/empty
 /home/sandbox/.dsh/.credentials.yaml
 --tmpfs
-/run/harness
+/run/fusion
 --
 /bin/sh
 -lc

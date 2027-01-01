@@ -1,4 +1,4 @@
-// Command harness-inner-bwrap is the inner-sandbox masking wrapper injected
+// Command fusion-inner-bwrap is the inner-sandbox masking wrapper injected
 // into DSH through the official `runnerCommand` configuration of
 // dsh-sandbox-local (Stage 2A, docs/architecture/08 §1.4).
 //
@@ -19,13 +19,13 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/harness-sandbox/harness-sandbox/internal/innerbwrap"
+	"github.com/FusionSync/fusion-supervisor/internal/innerbwrap"
 )
 
 const (
-	envRealBwrap  = "HARNESS_REAL_BWRAP"
-	envEmptyFile  = "HARNESS_EMPTY_FILE"
-	envExtraMasks = "HARNESS_INNER_BWRAP_EXTRA_MASKS"
+	envRealBwrap  = "FUSION_REAL_BWRAP"
+	envEmptyFile  = "FUSION_EMPTY_FILE"
+	envExtraMasks = "FUSION_INNER_BWRAP_EXTRA_MASKS"
 )
 
 func main() {

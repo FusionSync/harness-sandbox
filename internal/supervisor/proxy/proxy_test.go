@@ -16,9 +16,9 @@ import (
 	"testing"
 	"time"
 
-	southboundv1 "github.com/FusionSync/harness-control/pkg/southbound/v1"
-	"github.com/harness-sandbox/harness-sandbox/internal/pkg/secret"
-	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/slot"
+	southboundv1 "github.com/FusionSync/fusion-control/pkg/southbound/v1"
+	"github.com/FusionSync/fusion-supervisor/internal/pkg/secret"
+	"github.com/FusionSync/fusion-supervisor/internal/supervisor/slot"
 )
 
 type mockSlotMgr struct {
@@ -76,7 +76,7 @@ func startTestUDSBackend(t *testing.T, expectedToken string) (string, func()) {
 			http.Error(w, "bad auth", http.StatusUnauthorized)
 			return
 		}
-		if r.Header.Get("Cookie") != "" || r.Header.Get("X-Harness-Spoof") != "" {
+		if r.Header.Get("Cookie") != "" || r.Header.Get("X-Fusion-Spoof") != "" {
 			http.Error(w, "header not stripped", http.StatusBadRequest)
 			return
 		}
@@ -126,13 +126,13 @@ func TestProxyHTTPStripAndWebSocketClose1008(t *testing.T) {
 	ts := httptest.NewServer(p.Handler())
 	defer ts.Close()
 
-	// 1. HTTP request: verify inbound Authorization, Cookie, X-Harness-Spoof are stripped
-	// and gatekeeperToken + X-Harness-Role=app_locked are injected.
+	// 1. HTTP request: verify inbound Authorization, Cookie, X-Fusion-Spoof are stripped
+	// and gatekeeperToken + X-Fusion-Role=app_locked are injected.
 	req, _ := http.NewRequest("GET", ts.URL+"/v1/slots/sb1/proxy/echo?q=ok", nil)
 	req.Header.Set("Authorization", "Bearer caller-secret")
 	req.Header.Set("Cookie", "session=evil")
-	req.Header.Set("X-Harness-Spoof", "admin")
-	req.Header.Set("X-Harness-Role", "owner")
+	req.Header.Set("X-Fusion-Spoof", "admin")
+	req.Header.Set("X-Fusion-Role", "owner")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatalf("HTTP proxy: %v", err)

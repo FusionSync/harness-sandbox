@@ -14,12 +14,12 @@ import (
 	"sync/atomic"
 	"time"
 
-	southboundv1 "github.com/FusionSync/harness-control/pkg/southbound/v1"
-	"github.com/harness-sandbox/harness-sandbox/internal/pkg/clock"
-	pkgmetrics "github.com/harness-sandbox/harness-sandbox/internal/pkg/metrics"
-	"github.com/harness-sandbox/harness-sandbox/internal/pkg/secret"
-	supmetrics "github.com/harness-sandbox/harness-sandbox/internal/supervisor/metrics"
-	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/slot"
+	southboundv1 "github.com/FusionSync/fusion-control/pkg/southbound/v1"
+	"github.com/FusionSync/fusion-supervisor/internal/pkg/clock"
+	pkgmetrics "github.com/FusionSync/fusion-supervisor/internal/pkg/metrics"
+	"github.com/FusionSync/fusion-supervisor/internal/pkg/secret"
+	supmetrics "github.com/FusionSync/fusion-supervisor/internal/supervisor/metrics"
+	"github.com/FusionSync/fusion-supervisor/internal/supervisor/slot"
 )
 
 // RFC 6455 unmasked server->client Close frame with status code 1008 (Policy Violation: 0x03F0).
@@ -37,7 +37,7 @@ func WithClock(clk clock.Clock) Option {
 	}
 }
 
-// WithMetrics attaches the metrics registry for harness_live_streams.
+// WithMetrics attaches the metrics registry for fusion_live_streams.
 func WithMetrics(reg pkgmetrics.Registry) Option {
 	return func(p *UDSProxy) {
 		if reg != nil {

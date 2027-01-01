@@ -18,7 +18,7 @@ type heldLock struct {
 	record LockFile
 }
 
-// FileDirLocker implements DirLocker using flock(2) + JSON epoch fencing in .harness-lock.json.
+// FileDirLocker implements DirLocker using flock(2) + JSON epoch fencing in .fusion-lock.json.
 type FileDirLocker struct {
 	mu   sync.Mutex
 	held map[string]*heldLock
@@ -31,7 +31,7 @@ func NewDirLocker() *FileDirLocker {
 	}
 }
 
-// Acquire takes an exclusive non-blocking flock on <dir>/.harness-lock.json and
+// Acquire takes an exclusive non-blocking flock on <dir>/.fusion-lock.json and
 // enforces monotonic fencing epochs.
 func (l *FileDirLocker) Acquire(ctx context.Context, dir string, lf LockFile) error {
 	if ctx != nil {
@@ -154,7 +154,7 @@ func (l *FileDirLocker) Release(ctx context.Context, dir string, lf LockFile) er
 	return errors.Join(writeErr, closeErr)
 }
 
-// Read returns the current LockFile record from <dir>/.harness-lock.json.
+// Read returns the current LockFile record from <dir>/.fusion-lock.json.
 func (l *FileDirLocker) Read(ctx context.Context, dir string) (LockFile, bool, error) {
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {

@@ -1,4 +1,4 @@
-# ADR-0002: Multi-Slot `bubblewrap` Isolation, `fd3` Secrets, and `.harness-lock.json` Fencing
+# ADR-0002: Multi-Slot `bubblewrap` Isolation, `fd3` Secrets, and `.fusion-lock.json` Fencing
 
 - **Status**: Accepted
 - **Date**: 2027-01-01
@@ -9,9 +9,9 @@ Running multiple isolated user application instances per fixed host container mi
 
 ## Decision
 
-1. **Outer + inner `bubblewrap`**: `harness-supervisor` spawns each slot under outer `bwrap` (non-root UID 1000, unshared user/PID/IPC/UTS and optional `pasta` netns, masked sibling storage/run dirs, zero `/proc` overmounts) and ships `harness-inner-bwrap` to mask credentials and Gatekeeper UDS paths for nested commands.
-2. **One-shot `fd3` secret pipe**: Slot tokens (`gatekeeperToken`, `supervisorToken`, `internalToken`) are written once to fd 3; `runtime/serve/bootstrap.mjs` freezes them on `Symbol.for('harness.secrets')` and immediately closes fd 3.
-3. **Dual-lock fencing**: Every `Ensure` enforces `flock` + monotonic `lease.epoch` against `.harness-lock.json` on shared storage, rejecting stale epochs with `409 stale_epoch`.
+1. **Outer + inner `bubblewrap`**: `fusion-supervisor` spawns each slot under outer `bwrap` (non-root UID 1000, unshared user/PID/IPC/UTS and optional `pasta` netns, masked sibling storage/run dirs, zero `/proc` overmounts) and ships `fusion-inner-bwrap` to mask credentials and Gatekeeper UDS paths for nested commands.
+2. **One-shot `fd3` secret pipe**: Slot tokens (`gatekeeperToken`, `supervisorToken`, `internalToken`) are written once to fd 3; `runtime/serve/bootstrap.mjs` freezes them on `Symbol.for('fusion.secrets')` and immediately closes fd 3.
+3. **Dual-lock fencing**: Every `Ensure` enforces `flock` + monotonic `lease.epoch` against `.fusion-lock.json` on shared storage, rejecting stale epochs with `409 stale_epoch`.
 
 ## Consequences
 

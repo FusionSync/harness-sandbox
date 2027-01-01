@@ -5,17 +5,17 @@ import (
 	"time"
 )
 
-// Role headers injected toward Gatekeeper (values signed by harness-control).
+// Role headers injected toward Gatekeeper (values signed by fusion-control).
 const (
-	HeaderRole            = "X-Harness-Role"
-	HeaderUserID          = "X-Harness-User-Id"
-	HeaderAllowedSessions = "X-Harness-Allowed-Sessions"
-	HeaderAllowedPaths    = "X-Harness-Allowed-Paths"
-	HeaderRoleSignature   = "X-Harness-Role-Signature"
+	HeaderRole            = "X-Fusion-Role"
+	HeaderUserID          = "X-Fusion-User-Id"
+	HeaderAllowedSessions = "X-Fusion-Allowed-Sessions"
+	HeaderAllowedPaths    = "X-Fusion-Allowed-Paths"
+	HeaderRoleSignature   = "X-Fusion-Role-Signature"
 )
 
 // StripInbound lists header names/prefixes removed from every inbound request.
-var StripInbound = []string{"Authorization", "Cookie", "X-Harness-"}
+var StripInbound = []string{"Authorization", "Cookie", "X-Fusion-"}
 
 // Role is the Gatekeeper role of a data-plane caller.
 type Role string

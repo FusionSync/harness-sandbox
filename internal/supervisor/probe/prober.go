@@ -11,8 +11,8 @@ import (
 	"syscall"
 	"time"
 
-	southboundv1 "github.com/FusionSync/harness-control/pkg/southbound/v1"
-	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/config"
+	southboundv1 "github.com/FusionSync/fusion-control/pkg/southbound/v1"
+	"github.com/FusionSync/fusion-supervisor/internal/supervisor/config"
 )
 
 const (
@@ -212,7 +212,7 @@ func probeCgroupWritable(root string) bool {
 	if _, err := os.Stat(filepath.Join(root, "cgroup.controllers")); err != nil {
 		return false
 	}
-	probeDir := filepath.Join(root, fmt.Sprintf(".harness-probe-%d", os.Getpid()))
+	probeDir := filepath.Join(root, fmt.Sprintf(".fusion-probe-%d", os.Getpid()))
 	if err := os.Mkdir(probeDir, 0o755); err != nil {
 		return false
 	}

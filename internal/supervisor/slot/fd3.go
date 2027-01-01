@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/harness-sandbox/harness-sandbox/internal/pkg/secret"
+	"github.com/FusionSync/fusion-supervisor/internal/pkg/secret"
 )
 
 // PipeSecretDeliverer writes Fd3Payload JSON once to w and closes w.

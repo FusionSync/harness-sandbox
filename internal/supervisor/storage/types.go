@@ -5,11 +5,11 @@ import (
 	"errors"
 	"time"
 
-	southboundv1 "github.com/FusionSync/harness-control/pkg/southbound/v1"
+	southboundv1 "github.com/FusionSync/fusion-control/pkg/southbound/v1"
 )
 
 // LockFileName is created at the root of each sandbox storage directory.
-const LockFileName = ".harness-lock.json"
+const LockFileName = ".fusion-lock.json"
 
 // Errors.
 var (

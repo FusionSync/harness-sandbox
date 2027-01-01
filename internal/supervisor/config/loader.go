@@ -10,27 +10,27 @@ import (
 	"strings"
 	"time"
 
-	southboundv1 "github.com/FusionSync/harness-control/pkg/southbound/v1"
+	southboundv1 "github.com/FusionSync/fusion-control/pkg/southbound/v1"
 )
 
 // Optional path/timeout/TLS environment variable overrides.
 const (
-	EnvRunDir            = "HARNESS_RUN_DIR"
-	EnvBwrapBin          = "HARNESS_BWRAP_BIN"
-	EnvPastaBin          = "HARNESS_PASTA_BIN"
-	EnvNodeBin           = "HARNESS_NODE_BIN"
-	EnvDSHEntry          = "HARNESS_DSH_ENTRY"
-	EnvBootstrapPath     = "HARNESS_BOOTSTRAP_PATH"
-	EnvBasePatch         = "HARNESS_BASE_PATCH"
-	EnvOverlayDir        = "HARNESS_OVERLAY_DIR"
-	EnvEmptyFile         = "HARNESS_EMPTY_FILE"
-	EnvTLSCertFile       = "HARNESS_TLS_CERT_FILE"
-	EnvTLSKeyFile        = "HARNESS_TLS_KEY_FILE"
-	EnvTLSClientCAFile   = "HARNESS_TLS_CLIENT_CA_FILE"
-	EnvStartReadyTimeout = "HARNESS_START_READY_TIMEOUT"
-	EnvIdleSuspendAfter  = "HARNESS_IDLE_SUSPEND_AFTER"
-	EnvIdleConfirm       = "HARNESS_IDLE_CONFIRM"
-	EnvRevokeDeadline    = "HARNESS_REVOKE_DEADLINE"
+	EnvRunDir            = "FUSION_RUN_DIR"
+	EnvBwrapBin          = "FUSION_BWRAP_BIN"
+	EnvPastaBin          = "FUSION_PASTA_BIN"
+	EnvNodeBin           = "FUSION_NODE_BIN"
+	EnvDSHEntry          = "FUSION_DSH_ENTRY"
+	EnvBootstrapPath     = "FUSION_BOOTSTRAP_PATH"
+	EnvBasePatch         = "FUSION_BASE_PATCH"
+	EnvOverlayDir        = "FUSION_OVERLAY_DIR"
+	EnvEmptyFile         = "FUSION_EMPTY_FILE"
+	EnvTLSCertFile       = "FUSION_TLS_CERT_FILE"
+	EnvTLSKeyFile        = "FUSION_TLS_KEY_FILE"
+	EnvTLSClientCAFile   = "FUSION_TLS_CLIENT_CA_FILE"
+	EnvStartReadyTimeout = "FUSION_START_READY_TIMEOUT"
+	EnvIdleSuspendAfter  = "FUSION_IDLE_SUSPEND_AFTER"
+	EnvIdleConfirm       = "FUSION_IDLE_CONFIRM"
+	EnvRevokeDeadline    = "FUSION_REVOKE_DEADLINE"
 )
 
 // Defaults returns the frozen default supervisor configuration.
@@ -49,17 +49,17 @@ func Defaults() Config {
 			HeapMiB:   768,
 		},
 		Paths: Paths{
-			HarnessRoot: "/opt/harness",
-			NodeBin:     "/opt/harness/node/bin/node",
-			DSHEntry:    "/opt/harness/dsh/lib/bin.js",
-			Bootstrap:   "/opt/harness/serve/bootstrap.mjs",
-			BasePatch:   "/opt/harness/base/cordis.base.yml",
-			OverlayDir:  "/opt/harness/overlay",
-			EmptyFile:   "/opt/harness/empty",
+			FusionRoot: "/opt/fusion",
+			NodeBin:     "/opt/fusion/node/bin/node",
+			DSHEntry:    "/opt/fusion/dsh/lib/bin.js",
+			Bootstrap:   "/opt/fusion/serve/bootstrap.mjs",
+			BasePatch:   "/opt/fusion/base/cordis.base.yml",
+			OverlayDir:  "/opt/fusion/overlay",
+			EmptyFile:   "/opt/fusion/empty",
 			Bwrap:       "/usr/bin/bwrap",
 			Pasta:       "pasta",
-			RunDir:      "/run/harness/slots",
-			StorageRoot: "/var/lib/harness/storage",
+			RunDir:      "/run/fusion/slots",
+			StorageRoot: "/var/lib/fusion/storage",
 		},
 		Timeouts: Timeouts{
 			StartReady:       10 * time.Second,
@@ -80,7 +80,7 @@ func NewLoader() Loader {
 	return EnvLoader{}
 }
 
-// Load parses optional HARNESS_SUPERVISOR_CONFIG JSON file and overlays env vars.
+// Load parses optional FUSION_SUPERVISOR_CONFIG JSON file and overlays env vars.
 func (EnvLoader) Load(environ []string) (Config, error) {
 	cfg := Defaults()
 	env := parseEnviron(environ)

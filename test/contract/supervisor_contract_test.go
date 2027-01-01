@@ -21,18 +21,18 @@ import (
 	"testing"
 	"time"
 
-	southboundv1 "github.com/FusionSync/harness-control/pkg/southbound/v1"
-	"github.com/harness-sandbox/harness-sandbox/internal/pkg/clock"
-	pkgmetrics "github.com/harness-sandbox/harness-sandbox/internal/pkg/metrics"
-	"github.com/harness-sandbox/harness-sandbox/internal/pkg/secret"
-	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/api"
-	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/config"
-	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/probe"
-	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/procs"
-	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/proxy"
-	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/sandbox"
-	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/slot"
-	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/storage"
+	southboundv1 "github.com/FusionSync/fusion-control/pkg/southbound/v1"
+	"github.com/FusionSync/fusion-supervisor/internal/pkg/clock"
+	pkgmetrics "github.com/FusionSync/fusion-supervisor/internal/pkg/metrics"
+	"github.com/FusionSync/fusion-supervisor/internal/pkg/secret"
+	"github.com/FusionSync/fusion-supervisor/internal/supervisor/api"
+	"github.com/FusionSync/fusion-supervisor/internal/supervisor/config"
+	"github.com/FusionSync/fusion-supervisor/internal/supervisor/probe"
+	"github.com/FusionSync/fusion-supervisor/internal/supervisor/procs"
+	"github.com/FusionSync/fusion-supervisor/internal/supervisor/proxy"
+	"github.com/FusionSync/fusion-supervisor/internal/supervisor/sandbox"
+	"github.com/FusionSync/fusion-supervisor/internal/supervisor/slot"
+	"github.com/FusionSync/fusion-supervisor/internal/supervisor/storage"
 )
 
 // inProcessSlotSpawner simulates spawning a slot by starting a real Unix domain
@@ -53,7 +53,7 @@ func newInProcessSlotSpawner() *inProcessSlotSpawner {
 }
 
 func (s *inProcessSlotSpawner) Spawn(_ context.Context, spec procs.SpawnSpec) (procs.Group, error) {
-	// Extract host slot run dir from bwrap --bind <hostRunDir> /run/harness/slot.
+	// Extract host slot run dir from bwrap --bind <hostRunDir> /run/fusion/slot.
 	var hostRunDir string
 	for i := 0; i+2 < len(spec.Args); i++ {
 		if spec.Args[i] == "--bind" && spec.Args[i+2] == sandbox.SandboxSlotRun {
@@ -389,7 +389,7 @@ func TestSupervisorV1ContractRoundTrip(t *testing.T) {
 	}
 	mBody, _ := io.ReadAll(mResp.Body)
 	mResp.Body.Close()
-	if mResp.StatusCode != 200 || !strings.Contains(string(mBody), "harness_slots_total 4") {
+	if mResp.StatusCode != 200 || !strings.Contains(string(mBody), "fusion_slots_total 4") {
 		t.Fatalf("unexpected metrics: status=%d\n%s", mResp.StatusCode, mBody)
 	}
 }

@@ -1,6 +1,6 @@
 # 10 — v2 Clean 6-Table PostgreSQL Architecture, Mature Go Stack & Extensible Policy Center
 
-> This specification is the authoritative v2 architecture document for `harness-control`. It supersedes earlier zero-dependency stdlib constraints, multi-tenant `namespace` columns, and KEDA autoscaling endpoints for the current phase.
+> This specification is the authoritative v2 architecture document for `fusion-control`. It supersedes earlier zero-dependency stdlib constraints, multi-tenant `namespace` columns, and KEDA autoscaling endpoints for the current phase.
 
 ---
 
@@ -13,7 +13,7 @@
    - **Redis**: `github.com/redis/go-redis/v9` for atomic Lua single-writer leases, distributed locks, pairing codes, and live node presence/endpoints caching.
    - **Auth, Crypto, WebSocket & IDs**: `github.com/golang-jwt/jwt/v5`, `golang.org/x/crypto/bcrypt`, `github.com/gorilla/websocket`, and `github.com/google/uuid` (`uuid.NewV7()`).
 2. **Focus on fixed-container multi-isolated DSH slots and general-purpose DeviceNet networking**:
-   - `cmd/harness-supervisor` remains stable and unchanged in its isolation guarantees (outer `bubblewrap`, inner DSH sandbox, `0600` Gatekeeper UDS, `fd3` memory-only secret handoff, and `.harness-lock.json` CAS fencing).
+   - `cmd/fusion-supervisor` remains stable and unchanged in its isolation guarantees (outer `bubblewrap`, inner DSH sandbox, `0600` Gatekeeper UDS, `fd3` memory-only secret handoff, and `.fusion-lock.json` CAS fencing).
    - Autoscaling endpoints (`/v1/scaler/metrics`, `/v1/autoscale/deletion-costs`) are deferred from this phase; fixed host containers report live slot occupancy and memory headroom via `/v1/hosts/{register,heartbeat}`.
 3. **Unidirectional IDs, zero `namespace`, and archival retention**:
    - All tables omit `namespace`. Neither `nodes` nor `instances` stores `external_id`; external business platforms reference our UUIDv7 primary keys. Only `users` retains `(auth_provider, auth_subject)` for O(1) OIDC/external identity mapping.
@@ -40,7 +40,7 @@ The append-only partitioned audit table `connection_records` intentionally omits
 
 ## 3. Three-Layer Capability Module, Callback & Policy Architecture
 
-`harness-control` enforces a strict three-layer separation with **zero cross-module leakage**:
+`fusion-control` enforces a strict three-layer separation with **zero cross-module leakage**:
 
 1. **Layer 1 — Pure Domain-Agnostic Policy Base (`internal/control/policy/`)**:
    - `policy.NewRegistry()` starts completely empty (zero hardcoded `mesh`, `compute`, or `dsh` business rules or defaults).
@@ -51,8 +51,8 @@ The append-only partitioned audit table `connection_records` intentionally omits
    - **`internal/control/mesh` (`policy.go`)**: owns the `"mesh"` capability catalog (`*`, `connect`, `signal`, `relay`) and `meshDomainHandler` (action/resource validation, archived-node check, same-owner implicit mesh peering, and mesh ticket claim enrichment).
    - **`internal/control/instance` (`policy.go` + `ProviderRegistry`)**: owns the `"compute"` capability catalog (`*`, `create`, `start`, `stop`, `wake`, `lifecycle`, `proxy`, `delete`) and `computeDomainHandler` (same-owner implicit instance access, rule validation, ticket enrichment). The core `instance` package depends only on the generic `Provider` interface and `ProviderRegistry` — zero `dsh-home` or `SandboxSlotProvider` hardcoding.
 3. **Layer 3 — Pluggable Extensions & External Runtime Plugins**:
-   - **`internal/control/extensions/dsh/`**: encapsulates all `harness-control`-side DSH/Supervisor semantics (`"dsh"` capability catalog, `dshDomainHandler` route/path/readonly validation and Gatekeeper PEP ticket claim enrichment, embedded `en`/`zh-CN` capability catalogs registered into `i18n.Catalog`, and `SandboxSlotProvider` registered as `"sandbox_slot"` into `instance.ProviderRegistry`). Controlled cleanly via `HARNESS_ENABLE_DSH_EXTENSION` (default `true`; setting `false` boots a pure `mesh` + `compute` + `policy` base with zero `dsh` domain or provider).
-   - **External Runtime Plugins (`POST /v1/policy/capabilities`)**: idempotent upsert by domain. External plugins (such as `packages/harness-mesh/harness-gatekeeper`'s `registerDshPolicyCapabilities(baseUrl, token)`) can register capability domains dynamically at runtime with no Go `DomainHandler`, automatically falling back to the generic base evaluator + wildcard matching.
+   - **`internal/control/extensions/dsh/`**: encapsulates all `fusion-control`-side DSH/Supervisor semantics (`"dsh"` capability catalog, `dshDomainHandler` route/path/readonly validation and Gatekeeper PEP ticket claim enrichment, embedded `en`/`zh-CN` capability catalogs registered into `i18n.Catalog`, and `SandboxSlotProvider` registered as `"sandbox_slot"` into `instance.ProviderRegistry`). Controlled cleanly via `FUSION_ENABLE_DSH_EXTENSION` (default `true`; setting `false` boots a pure `mesh` + `compute` + `policy` base with zero `dsh` domain or provider).
+   - **External Runtime Plugins (`POST /v1/policy/capabilities`)**: idempotent upsert by domain. External plugins (such as `packages/dsh-mesh/fusion-gatekeeper`'s `registerDshPolicyCapabilities(baseUrl, token)`) can register capability domains dynamically at runtime with no Go `DomainHandler`, automatically falling back to the generic base evaluator + wildcard matching.
 
 ---
 

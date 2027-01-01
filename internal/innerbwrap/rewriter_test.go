@@ -55,13 +55,13 @@ func TestRewriteInsertsBeforeLastSeparator(t *testing.T) {
 	rw := NewRewriter()
 	in := []string{"--ro-bind", "/", "/", "--", "cmd", "--", "arg"}
 	got, err := rw.Rewrite(in, Plan{
-		EmptyFile: "/opt/harness/empty",
-		Masks:     []Mask{{Kind: MaskTmpfs, Target: "/run/harness"}},
+		EmptyFile: "/opt/fusion/empty",
+		Masks:     []Mask{{Kind: MaskTmpfs, Target: "/run/fusion"}},
 	})
 	if err != nil {
 		t.Fatalf("Rewrite: %v", err)
 	}
-	want := []string{"--ro-bind", "/", "/", "--", "cmd", "--tmpfs", "/run/harness", "--", "arg"}
+	want := []string{"--ro-bind", "/", "/", "--", "cmd", "--tmpfs", "/run/fusion", "--", "arg"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %v, want %v", got, want)
 	}

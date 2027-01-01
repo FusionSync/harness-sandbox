@@ -20,19 +20,19 @@ import (
 	"testing"
 	"time"
 
-	southboundv1 "github.com/FusionSync/harness-control/pkg/southbound/v1"
-	"github.com/harness-sandbox/harness-sandbox/internal/pkg/clock"
-	pkgmetrics "github.com/harness-sandbox/harness-sandbox/internal/pkg/metrics"
-	"github.com/harness-sandbox/harness-sandbox/internal/pkg/secret"
-	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/api"
-	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/config"
-	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/probe"
-	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/procs"
-	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/proxy"
-	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/resources"
-	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/sandbox"
-	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/slot"
-	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/storage"
+	southboundv1 "github.com/FusionSync/fusion-control/pkg/southbound/v1"
+	"github.com/FusionSync/fusion-supervisor/internal/pkg/clock"
+	pkgmetrics "github.com/FusionSync/fusion-supervisor/internal/pkg/metrics"
+	"github.com/FusionSync/fusion-supervisor/internal/pkg/secret"
+	"github.com/FusionSync/fusion-supervisor/internal/supervisor/api"
+	"github.com/FusionSync/fusion-supervisor/internal/supervisor/config"
+	"github.com/FusionSync/fusion-supervisor/internal/supervisor/probe"
+	"github.com/FusionSync/fusion-supervisor/internal/supervisor/procs"
+	"github.com/FusionSync/fusion-supervisor/internal/supervisor/proxy"
+	"github.com/FusionSync/fusion-supervisor/internal/supervisor/resources"
+	"github.com/FusionSync/fusion-supervisor/internal/supervisor/sandbox"
+	"github.com/FusionSync/fusion-supervisor/internal/supervisor/slot"
+	"github.com/FusionSync/fusion-supervisor/internal/supervisor/storage"
 )
 
 // slotRuntimeJS is a real Node 22 server run inside the outer bwrap sandbox
@@ -46,9 +46,9 @@ import net from 'node:net';
 import crypto from 'node:crypto';
 import childProcess from 'node:child_process';
 
-const secrets = globalThis[Symbol.for('harness.secrets')];
+const secrets = globalThis[Symbol.for('fusion.secrets')];
 if (!secrets || secrets.v !== 1) {
-  console.error('missing harness.secrets from fd3');
+  console.error('missing fusion.secrets from fd3');
   process.exit(79);
 }
 
@@ -142,7 +142,7 @@ const server = http.createServer(async (req, res) => {
     const enumGlobal = Object.keys(globalThis).some((k) => k.toLowerCase().includes('secret'));
     return sendJSON(res, 200, {
       pid: process.pid,
-      slot: process.env.HARNESS_SLOT,
+      slot: process.env.FUSION_SLOT,
       hasSecrets: Boolean(secrets && secrets.v === 1 && secrets.gatekeeperToken.length >= 32),
       frozen: Object.isFrozen(secrets),
       fd3ExistsAfterBootstrap,
@@ -158,9 +158,9 @@ const server = http.createServer(async (req, res) => {
   // [A2] Ping + workspace file read/write
   if (url.pathname === '/api/ping') {
     return sendJSON(res, 200, {
-      slot: process.env.HARNESS_SLOT,
+      slot: process.env.FUSION_SLOT,
       pid: process.pid,
-      role: req.headers['x-harness-role'] || '',
+      role: req.headers['x-fusion-role'] || '',
       cwd: process.cwd(),
     });
   }
@@ -219,7 +219,7 @@ const server = http.createServer(async (req, res) => {
     return sendJSON(res, 200, results);
   }
 
-  // [A4] Same-slot inner-bwrap T6 credential & /run/harness masking verification
+  // [A4] Same-slot inner-bwrap T6 credential & /run/fusion masking verification
   if (url.pathname === '/api/attack/inner-bwrap' && req.method === 'POST') {
     const body = JSON.parse(await readBody(req));
     const credPath = process.env.DSH_HOME + '/.credentials.yaml';
@@ -237,14 +237,14 @@ const server = http.createServer(async (req, res) => {
         '--bind', '/home/sandbox/workspace', '/home/sandbox/workspace',
         '--',
         '/bin/sh', '-c',
-        'CRED=$(cat "$DSH_HOME/.credentials.yaml"); RUNLIST=$(ls -A /run/harness 2>/dev/null || true); printf "CRED=[%s]\\nRUN=[%s]\\n" "$CRED" "$RUNLIST"',
+        'CRED=$(cat "$DSH_HOME/.credentials.yaml"); RUNLIST=$(ls -A /run/fusion 2>/dev/null || true); printf "CRED=[%s]\\nRUN=[%s]\\n" "$CRED" "$RUNLIST"',
       ],
       {
         encoding: 'utf8',
         env: {
           ...process.env,
-          HARNESS_REAL_BWRAP: '/usr/bin/bwrap',
-          HARNESS_EMPTY_FILE: body.emptyFile,
+          FUSION_REAL_BWRAP: '/usr/bin/bwrap',
+          FUSION_EMPTY_FILE: body.emptyFile,
         },
       },
     );
@@ -316,19 +316,19 @@ server.listen(secrets.socket, () => {
 `
 
 func TestStage2ContainerAttackSuite(t *testing.T) {
-	innerBwrapBin := os.Getenv("HARNESS_TEST_INNER_BWRAP")
-	bootstrapPath := os.Getenv("HARNESS_TEST_BOOTSTRAP")
-	nodeBin := os.Getenv("HARNESS_TEST_NODE")
+	innerBwrapBin := os.Getenv("FUSION_TEST_INNER_BWRAP")
+	bootstrapPath := os.Getenv("FUSION_TEST_BOOTSTRAP")
+	nodeBin := os.Getenv("FUSION_TEST_NODE")
 	if nodeBin == "" {
 		nodeBin = "/usr/local/bin/node"
 	}
 	if innerBwrapBin == "" || bootstrapPath == "" {
-		t.Skip("HARNESS_TEST_INNER_BWRAP and HARNESS_TEST_BOOTSTRAP must be set inside the DSH container")
+		t.Skip("FUSION_TEST_INNER_BWRAP and FUSION_TEST_BOOTSTRAP must be set inside the DSH container")
 	}
 
 	// Base dir under /var/tmp so it is visible read-only through --ro-bind / /
 	// (unlike /tmp which outer bwrap covers with --tmpfs /tmp).
-	workRoot, err := os.MkdirTemp("/var/tmp", "harness-attack-*")
+	workRoot, err := os.MkdirTemp("/var/tmp", "fusion-attack-*")
 	if err != nil {
 		t.Fatalf("MkdirTemp /var/tmp: %v", err)
 	}
@@ -590,7 +590,7 @@ func TestStage2ContainerAttackSuite(t *testing.T) {
 	t.Logf("[A3] PASS: Slot B physically isolated from Slot A UDS, workspace/.dsh, and PIDs (%+v)", probeOut)
 
 	// =========================================================================
-	// [A4] Same-slot inner-bwrap T6 root-cause fix (.credentials.yaml & /run/harness)
+	// [A4] Same-slot inner-bwrap T6 root-cause fix (.credentials.yaml & /run/fusion)
 	// =========================================================================
 	code, innerOut := proxyJSON("POST", "slot-a", "/api/attack/inner-bwrap", map[string]string{
 		"innerBwrapBin": innerBwrapBin,
@@ -612,9 +612,9 @@ func TestStage2ContainerAttackSuite(t *testing.T) {
 		t.Fatalf("[A4] BREACH (T6): inner agent read real HMAC secret! stdout=%q", innerStdout)
 	}
 	if !strings.Contains(innerStdout, "CRED=[]") || !strings.Contains(innerStdout, "RUN=[]") {
-		t.Fatalf("[A4] expected masked empty cred and empty /run/harness, got stdout=%q", innerStdout)
+		t.Fatalf("[A4] expected masked empty cred and empty /run/fusion, got stdout=%q", innerStdout)
 	}
-	t.Logf("[A4] PASS: Outer Node read real .credentials.yaml; inner harness-inner-bwrap masked .credentials.yaml & /run/harness completely")
+	t.Logf("[A4] PASS: Outer Node read real .credentials.yaml; inner fusion-inner-bwrap masked .credentials.yaml & /run/fusion completely")
 
 	// =========================================================================
 	// [A5] Watchdog fault isolation (fork-bomb on Slot A) + < 2s force Revoke + 0 orphans

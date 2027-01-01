@@ -5,8 +5,8 @@ import (
 	"errors"
 	"io"
 
-	southboundv1 "github.com/FusionSync/harness-control/pkg/southbound/v1"
-	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/storage"
+	southboundv1 "github.com/FusionSync/fusion-control/pkg/southbound/v1"
+	"github.com/FusionSync/fusion-supervisor/internal/supervisor/storage"
 )
 
 // In-sandbox fixed paths.
@@ -14,8 +14,8 @@ const (
 	SandboxHome      = "/home/sandbox"
 	SandboxDSHHome   = "/home/sandbox/.dsh"
 	SandboxWorkspace = "/home/sandbox/workspace"
-	SandboxSlotRun   = "/run/harness/slot"
-	GatekeeperSocket = "/run/harness/slot/gatekeeper.sock"
+	SandboxSlotRun   = "/run/fusion/slot"
+	GatekeeperSocket = "/run/fusion/slot/gatekeeper.sock"
 	SandboxUID       = 1000
 	SandboxGID       = 1000
 )
@@ -34,7 +34,7 @@ var ForbiddenOuterFlags = []string{"--disable-userns"}
 // EnvWhitelist is the only env passed to bwrap (no secrets, ever).
 var EnvWhitelist = []string{
 	"HOME", "DSH_HOME", "PATH", "LANG", "TZ", "NODE_OPTIONS",
-	"HARNESS_MODE", "HARNESS_GATEKEEPER_SOCKET", "HARNESS_SLOT",
+	"FUSION_MODE", "FUSION_GATEKEEPER_SOCKET", "FUSION_SLOT",
 }
 
 // OuterSpec is the full input of the outer profile.

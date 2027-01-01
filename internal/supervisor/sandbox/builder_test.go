@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	southboundv1 "github.com/FusionSync/harness-control/pkg/southbound/v1"
-	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/config"
-	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/storage"
+	southboundv1 "github.com/FusionSync/fusion-control/pkg/southbound/v1"
+	"github.com/FusionSync/fusion-supervisor/internal/supervisor/config"
+	"github.com/FusionSync/fusion-supervisor/internal/supervisor/storage"
 )
 
 func TestBuildOuterGolden(t *testing.T) {
@@ -19,16 +19,16 @@ func TestBuildOuterGolden(t *testing.T) {
 		Slot:           3,
 		Mode:           southboundv1.ModeAutonomousAgent,
 		Network:        southboundv1.NetworkIsolated,
-		HostSlotRunDir: "/run/harness/slots/3",
+		HostSlotRunDir: "/run/fusion/slots/3",
 		Mounts: []storage.MountPlan{
-			{Kind: southboundv1.MountAppHome, HostPath: "/var/lib/harness/storage/sb1/dsh-home", Target: SandboxDSHHome},
-			{Kind: southboundv1.MountWorkspace, HostPath: "/var/lib/harness/storage/sb1/workspace", Target: SandboxWorkspace},
-			{Kind: southboundv1.MountShared, HostPath: "/var/lib/harness/storage/shared/t1", Target: "/home/sandbox/clouddrive", ReadOnly: true},
+			{Kind: southboundv1.MountAppHome, HostPath: "/var/lib/fusion/storage/sb1/dsh-home", Target: SandboxDSHHome},
+			{Kind: southboundv1.MountWorkspace, HostPath: "/var/lib/fusion/storage/sb1/workspace", Target: SandboxWorkspace},
+			{Kind: southboundv1.MountShared, HostPath: "/var/lib/fusion/storage/shared/t1", Target: "/home/sandbox/clouddrive", ReadOnly: true},
 		},
 		TmpBytes: 268435456,
 		HeapMiB:  768,
 		Env:      map[string]string{"TZ": "UTC"},
-		Patches:  []string{"/opt/harness/base/cordis.base.yml", "/opt/harness/overlay/cordis.mode.autonomous_agent.yml"},
+		Patches:  []string{"/opt/fusion/base/cordis.base.yml", "/opt/fusion/overlay/cordis.mode.autonomous_agent.yml"},
 	}
 
 	got, err := b.Build(spec)
@@ -57,9 +57,9 @@ func TestBuildRejectsRedLines(t *testing.T) {
 		Slot:           0,
 		Mode:           southboundv1.ModeCloudHost,
 		Network:        southboundv1.NetworkShared,
-		HostSlotRunDir: "/run/harness/slots/0",
+		HostSlotRunDir: "/run/fusion/slots/0",
 		Mounts: []storage.MountPlan{
-			{Kind: southboundv1.MountShared, HostPath: "/var/lib/harness/storage/x", Target: "/proc/kcore"},
+			{Kind: southboundv1.MountShared, HostPath: "/var/lib/fusion/storage/x", Target: "/proc/kcore"},
 		},
 	})
 	if !errors.Is(err, ErrProcOvermount) {
@@ -70,7 +70,7 @@ func TestBuildRejectsRedLines(t *testing.T) {
 	_, err = b.Build(OuterSpec{
 		Slot:           0,
 		Mode:           southboundv1.ModeCloudHost,
-		HostSlotRunDir: "/run/harness/slots/0",
+		HostSlotRunDir: "/run/fusion/slots/0",
 		Env:            map[string]string{"AWS_SECRET_ACCESS_KEY": "abc"},
 	})
 	if !errors.Is(err, ErrEnvNotWhitelist) {
@@ -81,7 +81,7 @@ func TestBuildRejectsRedLines(t *testing.T) {
 	_, err = b.Build(OuterSpec{
 		Slot:           0,
 		Mode:           southboundv1.ModeCloudHost,
-		HostSlotRunDir: "/run/harness/slots/0",
+		HostSlotRunDir: "/run/fusion/slots/0",
 		Env:            map[string]string{"NODE_OPTIONS": "Bearer supersecret"},
 	})
 	if !errors.Is(err, ErrSecretInEnv) {

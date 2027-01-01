@@ -1,8 +1,8 @@
-# Kubernetes Worker Node Tuning for harness-sandbox
+# Kubernetes Worker Node Tuning for fusion-supervisor
 
 These node-level settings prevent resource exhaustion across multi-slot Supervisor Pods (see `docs/architecture/08-stage2-supervisor-and-fullstack-oss-spec.md` §1.6 & §1.7).
 
-## Kernel sysctl (`/etc/sysctl.d/99-harness-sandbox.conf`)
+## Kernel sysctl (`/etc/sysctl.d/99-fusion-supervisor.conf`)
 
 ```ini
 # Prevent inotify exhaustion from multi-slot file watchers (P7)
@@ -29,4 +29,4 @@ The `L0` Helm security profile (`hostUsers: false`, `procMount: Unmasked`) requi
 - Kubernetes `>= 1.33`
 - Linux kernel `>= 6.3`
 - Storage supporting idmapped mounts (NFS does **not** support idmap; CephFS requires kernel `>= 6.7`)
-- Node-installed Localhost profiles from `deploy/k8s/security/seccomp/harness-bwrap.json` and `deploy/k8s/security/apparmor/harness-bwrap`
+- Node-installed Localhost profiles from `deploy/k8s/security/seccomp/fusion-bwrap.json` and `deploy/k8s/security/apparmor/fusion-bwrap`

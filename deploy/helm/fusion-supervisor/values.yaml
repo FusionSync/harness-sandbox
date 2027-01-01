@@ -1,5 +1,5 @@
-# Value contract for the harness-sandbox chart.
-# Frozen keys follow ARCHITECTURE_DIRECTORY.md & deploy/helm/harness-sandbox/README.md.
+# Value contract for the fusion-supervisor chart.
+# Frozen keys follow ARCHITECTURE_DIRECTORY.md & deploy/helm/fusion-supervisor/README.md.
 # Secrets are always referenced via existingSecret (or injected at install time);
 # this file NEVER contains secret values or upstream business platform URLs.
 
@@ -8,7 +8,7 @@ global:
   imagePullSecrets: []
 
 image:
-  repository: harness-sandbox/runtime
+  repository: fusion-supervisor/runtime
   tag: ""            # defaults to .Chart.AppVersion
   pullPolicy: IfNotPresent
 
@@ -16,7 +16,7 @@ control:
   enabled: true
   replicas: 2
   image:
-    repository: fusionsync/harness-control
+    repository: fusionsync/fusion-control
     tag: ""
     pullPolicy: IfNotPresent
   service:
@@ -71,8 +71,8 @@ supervisor:
   replicas: 1        # baseline; KEDA scales this Deployment
   securityProfile: L1   # L1 | L0 (L0 requires K8s >= 1.33, Linux >= 6.3, idmap volume)
   l0Profiles:
-    seccompLocalhostProfile: profiles/harness-bwrap.json
-    appArmorLocalhostProfile: harness-bwrap
+    seccompLocalhostProfile: profiles/fusion-bwrap.json
+    appArmorLocalhostProfile: fusion-bwrap
   service:
     port: 8443
   pdb:
@@ -94,7 +94,7 @@ supervisor:
     heapMiB: 768
   overlay:
     enabled: false
-    image: ""        # OCI image or volume that provides /opt/harness/overlay (read-only)
+    image: ""        # OCI image or volume that provides /opt/fusion/overlay (read-only)
     existingClaim: ""
   podPidsLimitHint: 4096
   resources:
@@ -143,7 +143,7 @@ keda:
   prometheus:
     enabled: false
     serverAddress: ""   # e.g. http://prometheus-operated.monitoring.svc.cluster.local:9090
-    metricName: harness_warm_slots_deficit
+    metricName: fusion_warm_slots_deficit
     query: ""           # defaults to warm-slot deficit query over /v1/metrics
     threshold: "1"
 
@@ -153,7 +153,7 @@ podDeletionCost:
 relay:
   enabled: false
   image:
-    repository: harness-sandbox/devicenet-relay
+    repository: fusion-supervisor/devicenet-relay
     tag: ""
 
 coturn:

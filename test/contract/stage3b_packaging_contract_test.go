@@ -39,7 +39,7 @@ func readRepoFile(t *testing.T, rel string) string {
 
 func TestHelmChartTemplatesAndRedLines(t *testing.T) {
 	root := repoRoot(t)
-	chartDir := filepath.Join(root, "deploy", "helm", "harness-sandbox")
+	chartDir := filepath.Join(root, "deploy", "helm", "fusion-supervisor")
 
 	tplDir := filepath.Join(chartDir, "templates")
 	entries, err := os.ReadDir(tplDir)
@@ -77,10 +77,10 @@ func TestHelmChartTemplatesAndRedLines(t *testing.T) {
 		}
 	}
 
-	seccompRaw := readRepoFile(t, "deploy/k8s/security/seccomp/harness-bwrap.json")
+	seccompRaw := readRepoFile(t, "deploy/k8s/security/seccomp/fusion-bwrap.json")
 	var seccompObj map[string]any
 	if err := json.Unmarshal([]byte(seccompRaw), &seccompObj); err != nil {
-		t.Errorf("deploy/k8s/security/seccomp/harness-bwrap.json invalid JSON: %v", err)
+		t.Errorf("deploy/k8s/security/seccomp/fusion-bwrap.json invalid JSON: %v", err)
 	}
 }
 
@@ -93,18 +93,18 @@ func TestDockerfilesAndCompose(t *testing.T) {
 	for _, want := range []string{
 		"golang:1.23",
 		"CGO_ENABLED=0",
-		"./cmd/harness-supervisor",
-		"./cmd/harness-inner-bwrap",
+		"./cmd/fusion-supervisor",
+		"./cmd/fusion-inner-bwrap",
 		"bubblewrap",
 		"USER 1000:1000",
-		`ENTRYPOINT ["/opt/harness/bin/harness-supervisor"]`,
+		`ENTRYPOINT ["/opt/fusion/bin/fusion-supervisor"]`,
 	} {
 		if !strings.Contains(baseDF, want) {
 			t.Errorf("runtime/base/Dockerfile missing %q", want)
 		}
 	}
-	if strings.Contains(baseDF, "./cmd/harness-control") {
-		t.Errorf("runtime/base/Dockerfile must not build harness-control (execution-only repo)")
+	if strings.Contains(baseDF, "./cmd/fusion-control") {
+		t.Errorf("runtime/base/Dockerfile must not build fusion-control (execution-only repo)")
 	}
 
 	compose := readRepoFile(t, "deploy/docker/docker-compose.yml")
@@ -115,12 +115,12 @@ func TestDockerfilesAndCompose(t *testing.T) {
 		"postgres:16",
 		"redis:",
 		"redis:7",
-		"harness-supervisor:",
-		"harness-control:",
-		"HARNESS_MODULE_COMPUTE",
-		"HARNESS_CONTROL_DB_DRIVER",
-		"HARNESS_CONTROL_DB_DSN",
-		"HARNESS_CONTROL_REDIS_URL",
+		"fusion-supervisor:",
+		"fusion-control:",
+		"FUSION_MODULE_COMPUTE",
+		"FUSION_CONTROL_DB_DRIVER",
+		"FUSION_CONTROL_DB_DSN",
+		"FUSION_CONTROL_REDIS_URL",
 		`user: "1000:1000"`,
 		"read_only: true",
 		"healthcheck:",
@@ -152,6 +152,7 @@ func TestRepositorySanitizationClean(t *testing.T) {
 	secretKeyRe := regexp.MustCompile(`(?i)(sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----)`)
 	emailRe := regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}`)
 	privateTermRe := regexp.MustCompile(`(?i)\b(baocode|deepseek-internal|internal\.corp|corp\.local|feishu|larksuite|bytedance|alibaba|tencent|huawei)\b`)
+	forbiddenOldNameRe := regexp.MustCompile(`(?i)` + "har" + "ness")
 	cjkRe := regexp.MustCompile(`[\p{Han}\x{3000}-\x{303F}\x{FF00}-\x{FFEF}]`)
 
 	allowedEmails := map[string]bool{
@@ -186,6 +187,10 @@ func TestRepositorySanitizationClean(t *testing.T) {
 		}
 		if m := privateTermRe.FindString(scanText); m != "" {
 			t.Errorf("sanitization failure (private term) in %s: %q", rel, m)
+		}
+		noRepoName := strings.ReplaceAll(strings.ToLower(scanText), "dsh-"+"har"+"ness-mesh", "")
+		if m := forbiddenOldNameRe.FindString(noRepoName); m != "" {
+			t.Errorf("sanitization failure (forbidden old name outside repo name) in %s: %q", rel, m)
 		}
 		if m := cjkRe.FindString(text); m != "" {
 			t.Errorf("sanitization failure (non-English CJK character) in %s: %q", rel, m)

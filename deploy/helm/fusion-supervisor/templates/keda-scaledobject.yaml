@@ -1,22 +1,22 @@
 {{- if and .Values.keda.enabled .Values.supervisor.enabled }}
 # KEDA ScaledObject driving proactive warm-slot scaling of the Supervisor Pool.
 # Pairs with controller.kubernetes.io/pod-deletion-cost annotations written by
-# harness-control (active_slots*100 + active_turns*1000) for zero-kill scale-in.
+# fusion-control (active_slots*100 + active_turns*1000) for zero-kill scale-in.
 apiVersion: keda.sh/v1alpha1
 kind: ScaledObject
 metadata:
-  name: {{ include "harness-sandbox.supervisorFullname" . }}-scaler
+  name: {{ include "fusion-supervisor.supervisorFullname" . }}-scaler
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "harness-sandbox.labels" . | nindent 4 }}
-    {{- include "harness-sandbox.supervisorSelectorLabels" . | nindent 4 }}
+    {{- include "fusion-supervisor.labels" . | nindent 4 }}
+    {{- include "fusion-supervisor.supervisorSelectorLabels" . | nindent 4 }}
   annotations:
-    harness-sandbox.io/pod-deletion-cost: {{ .Values.podDeletionCost.enabled | quote }}
+    fusion-supervisor.io/pod-deletion-cost: {{ .Values.podDeletionCost.enabled | quote }}
 spec:
   scaleTargetRef:
     apiVersion: apps/v1
     kind: Deployment
-    name: {{ include "harness-sandbox.supervisorFullname" . }}
+    name: {{ include "fusion-supervisor.supervisorFullname" . }}
   pollingInterval: {{ .Values.keda.pollingInterval | default 15 }}
   cooldownPeriod: {{ .Values.keda.cooldownPeriod | default 300 }}
   minReplicaCount: {{ .Values.keda.minReplicaCount | default 1 }}
@@ -38,20 +38,20 @@ spec:
               value: 1
               periodSeconds: 120
   triggers:
-    # Primary zero-dependency trigger: queries harness-control's metrics-api endpoint
+    # Primary zero-dependency trigger: queries fusion-control's metrics-api endpoint
     # which computes desired replicas from warm-slot deficit, target utilization, and pending wakes.
     - type: metrics-api
       metadata:
         targetValue: {{ .Values.keda.targetValue | default "1" | quote }}
-        url: {{ printf "http://%s.%s.svc.cluster.local:%v%s" (include "harness-sandbox.controlFullname" .) .Release.Namespace (.Values.control.service.port | default 8080) (.Values.keda.metricsApiPath | default "/v1/scaler/metrics") | quote }}
+        url: {{ printf "http://%s.%s.svc.cluster.local:%v%s" (include "fusion-supervisor.controlFullname" .) .Release.Namespace (.Values.control.service.port | default 8080) (.Values.keda.metricsApiPath | default "/v1/scaler/metrics") | quote }}
         valueLocation: {{ .Values.keda.valueLocation | default "value" | quote }}
     {{- if .Values.keda.prometheus.enabled }}
-    # Optional Prometheus trigger against harness-control /v1/metrics warm-slot deficit gauge.
+    # Optional Prometheus trigger against fusion-control /v1/metrics warm-slot deficit gauge.
     - type: prometheus
       metadata:
         serverAddress: {{ .Values.keda.prometheus.serverAddress | quote }}
-        metricName: {{ .Values.keda.prometheus.metricName | default "harness_warm_slots_deficit" | quote }}
-        query: {{ default (printf "max(harness_warm_slots_deficit{namespace=\"%s\"})" .Release.Namespace) .Values.keda.prometheus.query | quote }}
+        metricName: {{ .Values.keda.prometheus.metricName | default "fusion_warm_slots_deficit" | quote }}
+        query: {{ default (printf "max(fusion_warm_slots_deficit{namespace=\"%s\"})" .Release.Namespace) .Values.keda.prometheus.query | quote }}
         threshold: {{ .Values.keda.prometheus.threshold | default "1" | quote }}
     {{- end }}
 {{- end }}

@@ -1,4 +1,4 @@
-// Package supervisor is the root of harness-supervisor internals (Stage 2B).
+// Package supervisor is the root of fusion-supervisor internals (Stage 2B).
 //
 // Layering (lower layers MUST NOT import higher layers):
 //

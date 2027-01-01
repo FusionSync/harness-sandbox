@@ -2,14 +2,14 @@
 apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:
-  name: {{ include "harness-sandbox.controlFullname" . }}
+  name: {{ include "fusion-supervisor.controlFullname" . }}
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "harness-sandbox.labels" . | nindent 4 }}
-    {{- include "harness-sandbox.controlSelectorLabels" . | nindent 4 }}
+    {{- include "fusion-supervisor.labels" . | nindent 4 }}
+    {{- include "fusion-supervisor.controlSelectorLabels" . | nindent 4 }}
 spec:
   minAvailable: {{ .Values.control.pdb.minAvailable | default 1 }}
   selector:
     matchLabels:
-      {{- include "harness-sandbox.controlSelectorLabels" . | nindent 6 }}
+      {{- include "fusion-supervisor.controlSelectorLabels" . | nindent 6 }}
 {{- end }}

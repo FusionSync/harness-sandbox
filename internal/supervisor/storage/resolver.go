@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	southboundv1 "github.com/FusionSync/harness-control/pkg/southbound/v1"
+	southboundv1 "github.com/FusionSync/fusion-control/pkg/southbound/v1"
 )
 
 // Fixed in-sandbox default mount targets for the DSH slot runtime profile.
@@ -188,8 +188,8 @@ func resolveTarget(profile MountProfile, m southboundv1.Mount) (string, error) {
 	if clean == "/proc" || strings.HasPrefix(clean, "/proc/") {
 		return "", fmt.Errorf("%w: %q under /proc is forbidden", ErrInvalidTarget, clean)
 	}
-	if clean == "/run/harness" || strings.HasPrefix(clean, "/run/harness/") {
-		return "", fmt.Errorf("%w: %q under /run/harness is forbidden", ErrInvalidTarget, clean)
+	if clean == "/run/fusion" || strings.HasPrefix(clean, "/run/fusion/") {
+		return "", fmt.Errorf("%w: %q under /run/fusion is forbidden", ErrInvalidTarget, clean)
 	}
 	return clean, nil
 }

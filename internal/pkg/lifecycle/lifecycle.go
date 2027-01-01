@@ -1,5 +1,5 @@
 // Package lifecycle defines the start/stop contract shared by every long-running
-// component of harness-supervisor and harness-control.
+// component of fusion-supervisor and fusion-control.
 package lifecycle
 
 import "context"

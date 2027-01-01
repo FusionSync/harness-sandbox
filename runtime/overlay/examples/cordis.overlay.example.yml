@@ -1,4 +1,4 @@
-# Example overlay patch (applied after /opt/harness/base/cordis.base.yml).
+# Example overlay patch (applied after /opt/fusion/base/cordis.base.yml).
 # Neutral sample: an overlay only INSERTS its own host plugins and toggles rows;
 # it must not weaken base security rows (permission preset, sandbox runnerCommand,
 # printUrl/surfaceContext, session-query-sqlite :memory:).
@@ -11,9 +11,9 @@
 # Mode-specific files (cordis.mode.<mode>.yml) follow the same format, e.g.
 # cordis.mode.autonomous_agent.yml:
 #
-# - id: harness-devicenet
+# - id: fusion-devicenet
 #   disabled: true
 # - id: dsh-mnemon
 #   disabled: true
-# - id: harness-gatekeeper
+# - id: fusion-gatekeeper
 #   config: { defaultRole: app_locked, rejectDangerFullAccessEscalation: true }

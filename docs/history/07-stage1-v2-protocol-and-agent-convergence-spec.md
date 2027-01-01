@@ -4,7 +4,7 @@
 
 ### 1.1 Dual Ingress Paths (Converging at `Gatekeeper`)
 - **Path A (Cross-device / Client -> Cloud Host)**: DeviceNet tunnel carrying `v2` binary multiplexed frames over interactive high-priority channels.
-- **Path B (Data-plane HTTP/WS Proxy)**: Direct HTTP + WebSocket forwarding through `harness-control` -> `harness-supervisor` -> `0600` UDS `gatekeeper.sock`.
+- **Path B (Data-plane HTTP/WS Proxy)**: Direct HTTP + WebSocket forwarding through `fusion-control` -> `fusion-supervisor` -> `0600` UDS `gatekeeper.sock`.
 
 ### 1.2 16-Byte Fixed Binary Frame Header
 
@@ -42,8 +42,8 @@
 3. **Outbound Event Filtering**: strips unauthorized session events from `/api/remote.mux` `$events` broadcasts for non-owner roles.
 4. **Local Loopback Forwarder**: injects local DSH auth cookies when forwarding to `127.0.0.1:<dshPort>` and strips `Set-Cookie` from all responses leaving the slot.
 
-## 3. `harness-headless-control` Endpoints
+## 3. `fusion-headless-control` Endpoints
 
-- `POST /internal/control/auth`: hot-injects credentials into `harness-account` in memory.
-- `POST /internal/control/sessions/:sessionId/bootstrap`: persists session bootstrap config and parent-child lineage in JSON storage (never SQLite) and emits `harness/session-bootstrapped`.
-- `GET /internal/control/runtime-state` & `POST /internal/control/drain`: reports `{ activeTurns, activeTerminals, draining, liveStreams }` for zero-false-kill idle suspension by `harness-supervisor`.
+- `POST /internal/control/auth`: hot-injects credentials into `fusion-account` in memory.
+- `POST /internal/control/sessions/:sessionId/bootstrap`: persists session bootstrap config and parent-child lineage in JSON storage (never SQLite) and emits `fusion/session-bootstrapped`.
+- `GET /internal/control/runtime-state` & `POST /internal/control/drain`: reports `{ activeTurns, activeTerminals, draining, liveStreams }` for zero-false-kill idle suspension by `fusion-supervisor`.

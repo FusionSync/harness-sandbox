@@ -2,15 +2,15 @@
 apiVersion: v1
 kind: Service
 metadata:
-  name: {{ include "harness-sandbox.controlFullname" . }}
+  name: {{ include "fusion-supervisor.controlFullname" . }}
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "harness-sandbox.labels" . | nindent 4 }}
-    {{- include "harness-sandbox.controlSelectorLabels" . | nindent 4 }}
+    {{- include "fusion-supervisor.labels" . | nindent 4 }}
+    {{- include "fusion-supervisor.controlSelectorLabels" . | nindent 4 }}
 spec:
   type: {{ .Values.control.service.type | default "ClusterIP" }}
   selector:
-    {{- include "harness-sandbox.controlSelectorLabels" . | nindent 4 }}
+    {{- include "fusion-supervisor.controlSelectorLabels" . | nindent 4 }}
   ports:
     - name: http
       port: {{ .Values.control.service.port | default 8080 }}
