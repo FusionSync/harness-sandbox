@@ -5,5 +5,5 @@
 //
 // Red lines: never use per-slot RLIMIT_NPROC (node-wide kuid counter, spec T4);
 // never use RLIMIT_AS (V8/WASM reservations cause false kills).
-// Allowed deps: procs (Group type), probe (ResourceTier), pkg/sdk/supervisorv1, internal/pkg/**.
+// Allowed deps: procs (Group type), probe (ResourceTier), pkg/southbound/v1, internal/pkg/**.
 package resources

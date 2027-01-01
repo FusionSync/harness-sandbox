@@ -5,7 +5,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/harness-sandbox/harness-sandbox/pkg/sdk/supervisorv1"
+	southboundv1 "github.com/FusionSync/harness-control/pkg/southbound/v1"
 )
 
 // LockFileName is created at the root of each sandbox storage directory.
@@ -20,7 +20,7 @@ var (
 
 // MountPlan is a resolved, validated bind mount.
 type MountPlan struct {
-	Kind     supervisorv1.MountKind
+	Kind     southboundv1.MountKind
 	HostPath string // absolute, under storage root
 	Target   string // absolute path inside the sandbox
 	ReadOnly bool
@@ -28,14 +28,14 @@ type MountPlan struct {
 
 // Resolver turns wire mounts into MountPlans.
 type Resolver interface {
-	Resolve(sandboxID string, m supervisorv1.Mount) (MountPlan, error)
+	Resolve(sandboxID string, m southboundv1.Mount) (MountPlan, error)
 	// Prepare ensures directories exist with 1000:1000 0700 (no recursive chown).
 	Prepare(ctx context.Context, plans []MountPlan) error
 }
 
 // LockFile is the JSON content of LockFileName.
 type LockFile struct {
-	SandboxID  string    `json:"sandboxId"`
+	SandboxID  string    `json:"instanceId"`
 	Holder     string    `json:"holder"` // pod name
 	Epoch      int64     `json:"epoch"`
 	Generation int64     `json:"generation"`

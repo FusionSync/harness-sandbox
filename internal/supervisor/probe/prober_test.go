@@ -3,8 +3,8 @@ package probe
 import (
 	"testing"
 
+	southboundv1 "github.com/FusionSync/harness-control/pkg/southbound/v1"
 	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/config"
-	"github.com/harness-sandbox/harness-sandbox/pkg/sdk/supervisorv1"
 )
 
 func TestDerivePolicies(t *testing.T) {
@@ -17,10 +17,10 @@ func TestDerivePolicies(t *testing.T) {
 		NestedBwrap: true,
 		Pasta:       true,
 	}, false)
-	if res.Level != supervisorv1.IsolationL1 || res.Tier != TierR2 {
+	if res.Level != southboundv1.IsolationL1 || res.Tier != TierR2 {
 		t.Fatalf("got level=%q tier=%q", res.Level, res.Tier)
 	}
-	if !IsModeAllowed(res, supervisorv1.ModeAutonomousAgent) || !IsModeAllowed(res, supervisorv1.ModeCloudHost) {
+	if !IsModeAllowed(res, southboundv1.ModeAutonomousAgent) || !IsModeAllowed(res, southboundv1.ModeCloudHost) {
 		t.Fatalf("expected both modes allowed, got %v", res.AllowedModes)
 	}
 	if !res.NetnsAvailable {
@@ -34,7 +34,7 @@ func TestDerivePolicies(t *testing.T) {
 		NestedBwrap:    true,
 		CgroupWritable: true,
 	}, false)
-	if resR1.Level != supervisorv1.IsolationL1Plus || resR1.Tier != TierR1 {
+	if resR1.Level != southboundv1.IsolationL1Plus || resR1.Tier != TierR1 {
 		t.Fatalf("got level=%q tier=%q", resR1.Level, resR1.Tier)
 	}
 
@@ -51,13 +51,13 @@ func TestDerivePolicies(t *testing.T) {
 	cfgFallback := cfg
 	cfgFallback.AllowLandlockFallback = true
 	resFB := Derive(cfgFallback, Capabilities{LandlockABI: 3}, false)
-	if resFB.Level != supervisorv1.IsolationL3 {
+	if resFB.Level != southboundv1.IsolationL3 {
 		t.Fatalf("expected L3, got %q", resFB.Level)
 	}
-	if !IsModeAllowed(resFB, supervisorv1.ModeCloudHost) {
+	if !IsModeAllowed(resFB, southboundv1.ModeCloudHost) {
 		t.Fatal("expected cloud_host allowed under fallback")
 	}
-	if IsModeAllowed(resFB, supervisorv1.ModeAutonomousAgent) {
+	if IsModeAllowed(resFB, southboundv1.ModeAutonomousAgent) {
 		t.Fatal("autonomous_agent MUST be rejected under L3 fallback")
 	}
 }

@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/harness-sandbox/harness-sandbox/pkg/sdk/supervisorv1"
+	southboundv1 "github.com/FusionSync/harness-control/pkg/southbound/v1"
 )
 
 func TestLoadEnvAndFile(t *testing.T) {
@@ -35,10 +35,10 @@ func TestLoadEnvAndFile(t *testing.T) {
 	if cfg.SlotsMax != 16 {
 		t.Fatalf("SlotsMax = %d", cfg.SlotsMax)
 	}
-	if cfg.DefaultMode != supervisorv1.ModeAutonomousAgent {
+	if cfg.DefaultMode != southboundv1.ModeAutonomousAgent {
 		t.Fatalf("DefaultMode = %q", cfg.DefaultMode)
 	}
-	if cfg.DefaultNetwork != supervisorv1.NetworkIsolated {
+	if cfg.DefaultNetwork != southboundv1.NetworkIsolated {
 		t.Fatalf("DefaultNetwork = %q", cfg.DefaultNetwork)
 	}
 	if !cfg.AllowLandlockFallback {

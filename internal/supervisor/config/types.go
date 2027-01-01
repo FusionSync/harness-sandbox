@@ -3,7 +3,7 @@ package config
 import (
 	"time"
 
-	"github.com/harness-sandbox/harness-sandbox/pkg/sdk/supervisorv1"
+	southboundv1 "github.com/FusionSync/harness-control/pkg/southbound/v1"
 )
 
 // APIAuthMode selects northbound authentication.
@@ -61,9 +61,9 @@ type Config struct {
 	TLSKeyFile            string
 	TLSClientCAFile       string
 	SlotsMax              int
-	DefaultMode           supervisorv1.Mode
-	DefaultNetwork        supervisorv1.NetworkMode
-	DefaultLimits         supervisorv1.Limits
+	DefaultMode           southboundv1.Mode
+	DefaultNetwork        southboundv1.NetworkMode
+	DefaultLimits         southboundv1.Limits
 	AllowLandlockFallback bool
 	Paths                 Paths
 	Timeouts              Timeouts

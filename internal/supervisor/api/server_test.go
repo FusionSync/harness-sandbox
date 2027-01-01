@@ -5,10 +5,10 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	southboundv1 "github.com/FusionSync/harness-control/pkg/southbound/v1"
 	pkgmetrics "github.com/harness-sandbox/harness-sandbox/internal/pkg/metrics"
 	"github.com/harness-sandbox/harness-sandbox/internal/pkg/secret"
 	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/probe"
-	"github.com/harness-sandbox/harness-sandbox/pkg/sdk/supervisorv1"
 )
 
 func TestBearerAuthAndReadyz(t *testing.T) {
@@ -17,12 +17,12 @@ func TestBearerAuthAndReadyz(t *testing.T) {
 
 	srv := NewServer(Deps{
 		Probe: probe.Result{
-			Level:   supervisorv1.IsolationL3,
+			Level:   southboundv1.IsolationL3,
 			Reasons: []string{"bwrap unavailable"},
 		},
 		Metrics: pkgmetrics.NewRegistry(),
 		Auth:    auth,
-	}, supervisorv1.ModeAutonomousAgent)
+	}, southboundv1.ModeAutonomousAgent)
 
 	// /healthz is unauthenticated 200.
 	rec := httptest.NewRecorder()

@@ -8,15 +8,36 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/harness-sandbox/harness-sandbox/pkg/sdk/supervisorv1"
+	southboundv1 "github.com/FusionSync/harness-control/pkg/southbound/v1"
 )
 
-// Fixed in-sandbox default mount targets.
+// Fixed in-sandbox default mount targets for the DSH slot runtime profile.
 const (
 	DefaultDSHHomeTarget   = "/home/sandbox/.dsh"
 	DefaultWorkspaceTarget = "/home/sandbox/workspace"
+	DefaultCacheTarget     = "/home/sandbox/.cache"
 	DefaultSharedTarget    = "/home/sandbox/clouddrive"
 )
+
+// MountProfile maps domain-agnostic southboundv1.MountKind values to concrete
+// in-slot filesystem targets for a specific slot runtime image.
+type MountProfile struct {
+	AppHomeTarget   string
+	WorkspaceTarget string
+	CacheTarget     string
+	SharedTarget    string
+}
+
+// DSHMountProfile returns the default slot runtime profile for DSH containers,
+// mapping logical `app-home` to `/home/sandbox/.dsh`.
+func DSHMountProfile() MountProfile {
+	return MountProfile{
+		AppHomeTarget:   DefaultDSHHomeTarget,
+		WorkspaceTarget: DefaultWorkspaceTarget,
+		CacheTarget:     DefaultCacheTarget,
+		SharedTarget:    DefaultSharedTarget,
+	}
+}
 
 // Additional sentinel errors.
 var (
@@ -28,23 +49,41 @@ var (
 type RootResolver struct {
 	root     string
 	realRoot string
+	profile  MountProfile
 }
 
-// NewResolver creates a Resolver anchored at storageRoot.
+// NewResolver creates a Resolver anchored at storageRoot using the default DSHMountProfile.
 func NewResolver(storageRoot string) (*RootResolver, error) {
+	return NewResolverWithProfile(storageRoot, DSHMountProfile())
+}
+
+// NewResolverWithProfile creates a Resolver anchored at storageRoot with an explicit MountProfile.
+func NewResolverWithProfile(storageRoot string, profile MountProfile) (*RootResolver, error) {
 	if !filepath.IsAbs(storageRoot) {
 		return nil, fmt.Errorf("%w: root %q must be absolute", ErrOutsideRoot, storageRoot)
+	}
+	if profile.AppHomeTarget == "" {
+		profile.AppHomeTarget = DefaultDSHHomeTarget
+	}
+	if profile.WorkspaceTarget == "" {
+		profile.WorkspaceTarget = DefaultWorkspaceTarget
+	}
+	if profile.CacheTarget == "" {
+		profile.CacheTarget = DefaultCacheTarget
+	}
+	if profile.SharedTarget == "" {
+		profile.SharedTarget = DefaultSharedTarget
 	}
 	clean := filepath.Clean(storageRoot)
 	realRoot := clean
 	if resolved, err := filepath.EvalSymlinks(clean); err == nil {
 		realRoot = resolved
 	}
-	return &RootResolver{root: clean, realRoot: realRoot}, nil
+	return &RootResolver{root: clean, realRoot: realRoot, profile: profile}, nil
 }
 
-// Resolve maps a wire Mount into a validated MountPlan under the storage root.
-func (r *RootResolver) Resolve(sandboxID string, m supervisorv1.Mount) (MountPlan, error) {
+// Resolve maps a domain-agnostic southbound Mount into a validated MountPlan under the storage root.
+func (r *RootResolver) Resolve(sandboxID string, m southboundv1.Mount) (MountPlan, error) {
 	rawSrc := strings.TrimSpace(m.Source)
 	if rawSrc == "" {
 		return MountPlan{}, fmt.Errorf("%w: empty source for kind %q", ErrInvalidSource, m.Kind)
@@ -70,7 +109,7 @@ func (r *RootResolver) Resolve(sandboxID string, m supervisorv1.Mount) (MountPla
 		return MountPlan{}, err
 	}
 
-	target, err := resolveTarget(m)
+	target, err := resolveTarget(r.profile, m)
 	if err != nil {
 		return MountPlan{}, err
 	}
@@ -124,17 +163,19 @@ func stripMountScheme(src string) string {
 	return src
 }
 
-func resolveTarget(m supervisorv1.Mount) (string, error) {
+func resolveTarget(profile MountProfile, m southboundv1.Mount) (string, error) {
 	var target string
 	switch m.Kind {
-	case supervisorv1.MountDSHHome:
-		target = DefaultDSHHomeTarget
-	case supervisorv1.MountWorkspace:
-		target = DefaultWorkspaceTarget
-	case supervisorv1.MountShared:
+	case southboundv1.MountAppHome:
+		target = profile.AppHomeTarget
+	case southboundv1.MountWorkspace:
+		target = profile.WorkspaceTarget
+	case southboundv1.MountCache:
+		target = profile.CacheTarget
+	case southboundv1.MountShared:
 		target = strings.TrimSpace(m.Target)
 		if target == "" {
-			target = DefaultSharedTarget
+			target = profile.SharedTarget
 		}
 	default:
 		return "", fmt.Errorf("%w: unknown mount kind %q", ErrInvalidTarget, m.Kind)
@@ -168,7 +209,6 @@ func isWithinRoot(root, candidate string) bool {
 }
 
 func checkSymlinkEscape(root, realRoot, candidate string) error {
-	// Refresh realRoot in case root was created after NewResolver.
 	if resolved, err := filepath.EvalSymlinks(root); err == nil {
 		realRoot = resolved
 	}

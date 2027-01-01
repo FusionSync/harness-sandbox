@@ -11,15 +11,15 @@ import (
 	"sync"
 	"time"
 
+	southboundv1 "github.com/FusionSync/harness-control/pkg/southbound/v1"
 	"github.com/harness-sandbox/harness-sandbox/internal/pkg/clock"
 	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/probe"
 	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/procs"
-	"github.com/harness-sandbox/harness-sandbox/pkg/sdk/supervisorv1"
 )
 
 type trackedSlot struct {
 	group      procs.Group
-	limits     supervisorv1.Limits
+	limits     southboundv1.Limits
 	cgroupPath string
 	breached   map[BreachKind]bool
 }
@@ -93,7 +93,7 @@ func (m *Manager) Tier() probe.ResourceTier { return m.tier }
 func (m *Manager) Breaches() <-chan Breach { return m.breaches }
 
 // Apply attaches resource limits / tracking to a slot process group.
-func (m *Manager) Apply(ctx context.Context, slot int, g procs.Group, l supervisorv1.Limits) error {
+func (m *Manager) Apply(ctx context.Context, slot int, g procs.Group, l southboundv1.Limits) error {
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -234,7 +234,7 @@ func (m *Manager) emitBreach(b Breach) {
 	}
 }
 
-func applyCgroupV2(cgDir string, pid int, l supervisorv1.Limits) error {
+func applyCgroupV2(cgDir string, pid int, l southboundv1.Limits) error {
 	if err := os.MkdirAll(cgDir, 0o755); err != nil {
 		return err
 	}

@@ -7,6 +7,6 @@
 // every connection in the slot's live set so Revoke can close them all (WS 1008);
 // count inflightHTTP / liveWS / bytes / lastByteAt for the idle judge and metrics.
 //
-// Allowed deps: slot (Manager), metrics, internal/pkg/**, pkg/sdk/supervisorv1.
+// Allowed deps: slot (Manager), metrics, internal/pkg/**, pkg/sdk/southboundv1.
 // Forbidden: sandbox, procs, resources, storage, api.
 package proxy

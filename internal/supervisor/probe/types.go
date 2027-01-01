@@ -3,7 +3,7 @@ package probe
 import (
 	"context"
 
-	"github.com/harness-sandbox/harness-sandbox/pkg/sdk/supervisorv1"
+	southboundv1 "github.com/FusionSync/harness-control/pkg/southbound/v1"
 )
 
 // ResourceTier is the per-slot resource enforcement tier (docs/architecture/08 §4.6).
@@ -30,9 +30,9 @@ type Capabilities struct {
 // Result is the derived detection outcome.
 type Result struct {
 	Caps           Capabilities
-	Level          supervisorv1.IsolationLevel
+	Level          southboundv1.IsolationLevel
 	Tier           ResourceTier
-	AllowedModes   []supervisorv1.Mode
+	AllowedModes   []southboundv1.Mode
 	NetnsAvailable bool
 	// Reasons explains every unmet requirement (exposed by /readyz on 503).
 	Reasons []string

@@ -16,7 +16,7 @@ control:
   enabled: true
   replicas: 2
   image:
-    repository: harness-sandbox/harness-control
+    repository: fusionsync/harness-control
     tag: ""
     pullPolicy: IfNotPresent
   service:

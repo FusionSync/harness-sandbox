@@ -14,12 +14,12 @@ import (
 	"sync/atomic"
 	"time"
 
+	southboundv1 "github.com/FusionSync/harness-control/pkg/southbound/v1"
 	"github.com/harness-sandbox/harness-sandbox/internal/pkg/clock"
 	pkgmetrics "github.com/harness-sandbox/harness-sandbox/internal/pkg/metrics"
 	"github.com/harness-sandbox/harness-sandbox/internal/pkg/secret"
 	supmetrics "github.com/harness-sandbox/harness-sandbox/internal/supervisor/metrics"
 	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/slot"
-	"github.com/harness-sandbox/harness-sandbox/pkg/sdk/supervisorv1"
 )
 
 // RFC 6455 unmasked server->client Close frame with status code 1008 (Policy Violation: 0x03F0).
@@ -129,7 +129,7 @@ func New(slots slot.Manager, opts ...Option) *UDSProxy {
 	return p
 }
 
-// Handler returns the http.Handler serving /v1/sandboxes/{id}/proxy/* requests.
+// Handler returns the http.Handler serving /v1/slots/{id}/proxy/* requests.
 func (p *UDSProxy) Handler() http.Handler {
 	return http.HandlerFunc(p.serveHTTP)
 }
@@ -237,17 +237,17 @@ func (p *UDSProxy) recordBytes(tr *sandboxTracker, inBytes, outBytes int64) {
 func (p *UDSProxy) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	sandboxID, subPath, ok := extractProxyRoute(r.URL.Path)
 	if !ok {
-		writeProxyError(w, http.StatusBadRequest, supervisorv1.ErrorCodeNotFound, "invalid proxy path")
+		writeProxyError(w, http.StatusBadRequest, southboundv1.ErrorCodeNotFound, "invalid proxy path")
 		return
 	}
 
 	dialer, err := p.slots.Dialer(sandboxID)
 	if err != nil {
 		status := http.StatusNotFound
-		code := supervisorv1.ErrorCodeNotFound
+		code := southboundv1.ErrorCodeNotFound
 		if errors.Is(err, slot.ErrNotReady) {
 			status = http.StatusServiceUnavailable
-			code = supervisorv1.ErrorCodeDraining
+			code = southboundv1.ErrorCodeDraining
 		}
 		writeProxyError(w, status, code, err.Error())
 		return
@@ -255,7 +255,7 @@ func (p *UDSProxy) serveHTTP(w http.ResponseWriter, r *http.Request) {
 
 	gkToken, err := p.slots.GatekeeperToken(sandboxID)
 	if err != nil {
-		writeProxyError(w, http.StatusServiceUnavailable, supervisorv1.ErrorCodeDraining, err.Error())
+		writeProxyError(w, http.StatusServiceUnavailable, southboundv1.ErrorCodeDraining, err.Error())
 		return
 	}
 
@@ -269,7 +269,7 @@ func (p *UDSProxy) serveHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (p *UDSProxy) roleForSandbox(sandboxID string) Role {
-	if s, ok := p.slots.Get(sandboxID); ok && s.Mode == supervisorv1.ModeAutonomousAgent {
+	if s, ok := p.slots.Get(sandboxID); ok && s.Mode == southboundv1.ModeAutonomousAgent {
 		return RoleAppLocked
 	}
 	return RoleOwner
@@ -285,13 +285,13 @@ func (p *UDSProxy) serveWebSocket(
 ) {
 	hj, ok := w.(http.Hijacker)
 	if !ok {
-		writeProxyError(w, http.StatusInternalServerError, supervisorv1.ErrorCodeInternal, "response writer does not support hijack")
+		writeProxyError(w, http.StatusInternalServerError, southboundv1.ErrorCodeInternal, "response writer does not support hijack")
 		return
 	}
 
 	upstreamConn, err := dialer(r.Context())
 	if err != nil {
-		writeProxyError(w, http.StatusBadGateway, supervisorv1.ErrorCodeInternal, "dial slot uds failed: "+err.Error())
+		writeProxyError(w, http.StatusBadGateway, southboundv1.ErrorCodeInternal, "dial slot uds failed: "+err.Error())
 		return
 	}
 
@@ -439,7 +439,7 @@ func (p *UDSProxy) serveHTTPStream(
 			if errors.Is(err, context.Canceled) {
 				return
 			}
-			writeProxyError(rw, http.StatusBadGateway, supervisorv1.ErrorCodeInternal, "upstream slot error: "+err.Error())
+			writeProxyError(rw, http.StatusBadGateway, southboundv1.ErrorCodeInternal, "upstream slot error: "+err.Error())
 		},
 	}
 
@@ -504,7 +504,7 @@ func shouldStripHeader(name string) bool {
 }
 
 func extractProxyRoute(path string) (sandboxID, subPath string, ok bool) {
-	const prefix = "/v1/sandboxes/"
+	const prefix = "/v1/slots/"
 	if !strings.HasPrefix(path, prefix) {
 		return "", "", false
 	}
@@ -538,10 +538,10 @@ func isWebSocketUpgrade(r *http.Request) bool {
 	return false
 }
 
-func writeProxyError(w http.ResponseWriter, status int, code supervisorv1.ErrorCode, msg string) {
+func writeProxyError(w http.ResponseWriter, status int, code southboundv1.ErrorCode, msg string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(supervisorv1.Error{Code: code, Message: msg})
+	_ = json.NewEncoder(w).Encode(southboundv1.Error{Code: code, Message: msg})
 }
 
 // DrainReader is unused helper marker; ensure bufio is imported for clientRW type clarity.

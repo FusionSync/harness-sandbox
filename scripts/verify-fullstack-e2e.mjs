@@ -31,7 +31,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = path.resolve(__dirname, '..')
-const MESH_ROOT = path.join(REPO_ROOT, 'packages/harness-mesh')
+const CONTROL_ROOT = path.resolve(process.env.HARNESS_CONTROL_DIR || path.join(REPO_ROOT, '..', 'harness-control'))
+const MESH_ROOT = path.resolve(process.env.HARNESS_MESH_DIR || path.join(REPO_ROOT, '..', 'harness-mesh'))
 
 function findBin(envKey, fallbackName) {
   const fromEnv = process.env[envKey]?.trim()
@@ -90,7 +91,7 @@ function buildGoBinaries(outDir) {
 
   if (goBin) {
     execFileSync(goBin, ['build', '-o', controlBin, './cmd/harness-control'], {
-      cwd: REPO_ROOT,
+      cwd: CONTROL_ROOT,
       stdio: 'inherit',
       env: { ...process.env, CGO_ENABLED: '0', GOTOOLCHAIN: 'local' },
     })
@@ -100,20 +101,7 @@ function buildGoBinaries(outDir) {
       env: { ...process.env, CGO_ENABLED: '0', GOTOOLCHAIN: 'local' },
     })
   } else {
-    execFileSync(
-      'docker',
-      [
-        'run', '--rm',
-        '-v', `${REPO_ROOT}:/src:ro`,
-        '-v', `${outDir}:/out`,
-        '-w', '/src',
-        '-e', 'CGO_ENABLED=0',
-        'golang:1.23-alpine',
-        'sh', '-c',
-        'go build -o /out/harness-control ./cmd/harness-control && go build -o /out/harness-supervisor ./cmd/harness-supervisor',
-      ],
-      { stdio: 'inherit' },
-    )
+    throw new Error('GO_BIN / go not found in PATH')
   }
 
   return { controlBin, supervisorBin }
@@ -144,7 +132,7 @@ for (let i = 0; i < sep; i++) {
     if (dst === '/run/harness/slot') childEnv.HARNESS_E2E_HOST_SLOT_RUN_DIR = src
     if (dst === '/home/sandbox/.dsh') {
       childEnv.HARNESS_E2E_DSH_HOME = src
-      const m = src.match(/\\/sandboxes\\/([^/]+)\\/dsh-home$/)
+      const m = src.match(/\\/(?:instances|sandboxes)\\/([^/]+)\\/(?:app-home|dsh-home)$/)
       if (m) childEnv.HARNESS_E2E_SANDBOX_ID = m[1]
     }
     i += 2
@@ -172,11 +160,11 @@ child.on('exit', (code, signal) => {
 }
 
 function writeSlotDshHost(hostScriptPath, meshBuildDir, slotConfigPath) {
-  const sharedUrl = pathToFileURL(path.join(meshBuildDir, 'harness-shared/index.js')).href
-  const accountUrl = pathToFileURL(path.join(meshBuildDir, 'harness-account/index.js')).href
-  const devicenetUrl = pathToFileURL(path.join(meshBuildDir, 'harness-devicenet/index.js')).href
-  const gatekeeperUrl = pathToFileURL(path.join(meshBuildDir, 'harness-gatekeeper/index.js')).href
-  const headlessUrl = pathToFileURL(path.join(meshBuildDir, 'harness-headless-control/index.js')).href
+  const sharedUrl = pathToFileURL(path.join(meshBuildDir, 'shared/index.js')).href
+  const accountUrl = pathToFileURL(path.join(meshBuildDir, 'account/index.js')).href
+  const devicenetUrl = pathToFileURL(path.join(meshBuildDir, 'devicenet/index.js')).href
+  const gatekeeperUrl = pathToFileURL(path.join(meshBuildDir, 'gatekeeper/index.js')).href
+  const headlessUrl = pathToFileURL(path.join(meshBuildDir, 'headless-control/index.js')).href
 
   const content = `import fs from 'node:fs'
 import http from 'node:http'
@@ -188,7 +176,7 @@ const devicenetMod = await import(${JSON.stringify(devicenetUrl)})
 const gatekeeperMod = await import(${JSON.stringify(gatekeeperUrl)})
 const headlessMod = await import(${JSON.stringify(headlessUrl)})
 
-const secrets = globalThis[shared.HARNESS_SECRETS_SYMBOL]
+const secrets = globalThis[shared.HARNESS_SECRETS_SYMBOL ?? Symbol.for('harness.secrets')]
 if (!secrets || secrets.v !== 1 || !secrets.gatekeeperToken || !secrets.supervisorToken || !secrets.internalToken) {
   console.error('slot-dsh-host: missing fd3 secrets from bootstrap.mjs')
   process.exit(78)
@@ -495,8 +483,8 @@ async function main() {
       { stdio: 'inherit', env: process.env },
     )
 
-    const accountMod = await import(pathToFileURL(path.join(meshBuildDir, 'harness-account/index.js')).href)
-    const devicenetMod = await import(pathToFileURL(path.join(meshBuildDir, 'harness-devicenet/index.js')).href)
+    const accountMod = await import(pathToFileURL(path.join(meshBuildDir, 'account/index.js')).href)
+    const devicenetMod = await import(pathToFileURL(path.join(meshBuildDir, 'devicenet/index.js')).href)
 
     const controlPort = await getFreePort()
     const supervisorPort = await getFreePort()
@@ -526,7 +514,8 @@ async function main() {
         HARNESS_CONTROL_PUBLIC_BASE_URL: controlUrl,
         HARNESS_CONTROL_DB_DRIVER: 'sqlite',
         HARNESS_CONTROL_DB_DSN: path.join(tmpDir, 'control.db'),
-        HARNESS_CONTROL_SUPERVISOR_TOKEN_FILE: supKeyFile,
+        HARNESS_MODULE_COMPUTE: 'true',
+        HARNESS_COMPUTE_SUPERVISOR_TOKEN_FILE: supKeyFile,
         HARNESS_CONTROL_TURN_URLS: 'turn:turn.example.com:3478?transport=udp',
         HARNESS_CONTROL_TURN_SECRET_FILE: turnSecretFile,
         HARNESS_CONTROL_COMPAT_PREFIXES: '/client',
@@ -594,7 +583,7 @@ async function main() {
     const regHostRes = await fetch(`${controlUrl}/v1/hosts/register`, {
       method: 'POST',
       headers: { authorization: `Bearer ${adminToken}`, 'content-type': 'application/json' },
-      body: JSON.stringify({ hostId: 'sup-e2e-1', baseUrl: supervisorUrl, provider: 'sandbox_slot' }),
+      body: JSON.stringify({ hostId: 'sup-e2e-1', baseUrl: supervisorUrl, provider: 'supervisor_slot' }),
     })
     assert.equal(regHostRes.status, 200, `register host failed: ${await regHostRes.text()}`)
     console.log('[E2E Step 1] PASS: harness-control v2 setup locked & harness-supervisor registered at /v1/hosts')
@@ -602,12 +591,12 @@ async function main() {
     // ───────────────────────────────────────────────────────────────────────────
     // Step 2: Create instance, boot once to backfill instances.node_id, then suspend
     // ───────────────────────────────────────────────────────────────────────────
-    console.log('\n=== [E2E Step 2] Creating sandbox_slot instance, backfilling node_id & suspending ===')
+    console.log('\n=== [E2E Step 2] Creating supervisor_slot instance, backfilling node_id & suspending ===')
     const createInstRes = await fetch(`${controlUrl}/v1/instances`, {
       method: 'POST',
       headers: { authorization: `Bearer ${adminToken}`, 'content-type': 'application/json' },
       body: JSON.stringify({
-        provider: 'sandbox_slot',
+        provider: 'supervisor_slot',
         desiredState: 'running',
         startNow: true,
         spec: { limits: { cpu_milli: 1000, memory_mib: 512, pids: 128 }, idle_suspend_seconds: 600 },

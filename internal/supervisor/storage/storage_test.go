@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/harness-sandbox/harness-sandbox/pkg/sdk/supervisorv1"
+	southboundv1 "github.com/FusionSync/harness-control/pkg/southbound/v1"
 )
 
 func TestResolverAndTraversalPrevention(t *testing.T) {
@@ -24,8 +24,8 @@ func TestResolverAndTraversalPrevention(t *testing.T) {
 		t.Fatalf("NewResolver: %v", err)
 	}
 
-	plan, err := r.Resolve("sb1", supervisorv1.Mount{
-		Kind:   supervisorv1.MountWorkspace,
+	plan, err := r.Resolve("sb1", southboundv1.Mount{
+		Kind:   southboundv1.MountWorkspace,
 		Source: "nfs://sandboxes/sb1/workspace",
 	})
 	if err != nil {
@@ -33,6 +33,22 @@ func TestResolverAndTraversalPrevention(t *testing.T) {
 	}
 	if plan.Target != DefaultWorkspaceTarget {
 		t.Fatalf("Target = %q", plan.Target)
+	}
+
+	// Verify DSH runtime profile maps generic southbound mount kinds to concrete paths.
+	appHomePlan, err := r.Resolve("sb1", southboundv1.Mount{
+		Kind:   southboundv1.MountAppHome,
+		Source: "instances/sb1/app-home",
+	})
+	if err != nil || appHomePlan.Target != DefaultDSHHomeTarget {
+		t.Fatalf("Resolve MountAppHome: plan=%+v err=%v", appHomePlan, err)
+	}
+	cachePlan, err := r.Resolve("sb1", southboundv1.Mount{
+		Kind:   southboundv1.MountCache,
+		Source: "instances/sb1/cache",
+	})
+	if err != nil || cachePlan.Target != DefaultCacheTarget {
+		t.Fatalf("Resolve MountCache: plan=%+v err=%v", cachePlan, err)
 	}
 	if err := r.Prepare(context.Background(), []MountPlan{plan}); err != nil {
 		t.Fatalf("Prepare: %v", err)
@@ -43,10 +59,10 @@ func TestResolverAndTraversalPrevention(t *testing.T) {
 	}
 
 	// Path traversal attempts.
-	for _, bad := range []supervisorv1.Mount{
-		{Kind: supervisorv1.MountWorkspace, Source: "nfs://../../etc/passwd"},
-		{Kind: supervisorv1.MountWorkspace, Source: filepath.Join(outside, "ws")},
-		{Kind: supervisorv1.MountWorkspace, Source: "escape-link/subdir"},
+	for _, bad := range []southboundv1.Mount{
+		{Kind: southboundv1.MountWorkspace, Source: "nfs://../../etc/passwd"},
+		{Kind: southboundv1.MountWorkspace, Source: filepath.Join(outside, "ws")},
+		{Kind: southboundv1.MountWorkspace, Source: "escape-link/subdir"},
 	} {
 		if _, err := r.Resolve("sb1", bad); !errors.Is(err, ErrOutsideRoot) {
 			t.Fatalf("expected ErrOutsideRoot for %+v, got %v", bad, err)
@@ -54,8 +70,8 @@ func TestResolverAndTraversalPrevention(t *testing.T) {
 	}
 
 	// Forbidden /proc target.
-	if _, err := r.Resolve("sb1", supervisorv1.Mount{
-		Kind:   supervisorv1.MountShared,
+	if _, err := r.Resolve("sb1", southboundv1.Mount{
+		Kind:   southboundv1.MountShared,
 		Source: "shared/foo",
 		Target: "/proc/sys",
 	}); !errors.Is(err, ErrInvalidTarget) {

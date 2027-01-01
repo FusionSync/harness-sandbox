@@ -6,25 +6,25 @@ import (
 	"net"
 	"time"
 
+	southboundv1 "github.com/FusionSync/harness-control/pkg/southbound/v1"
 	"github.com/harness-sandbox/harness-sandbox/internal/pkg/secret"
-	"github.com/harness-sandbox/harness-sandbox/pkg/sdk/supervisorv1"
 )
 
 // State aliases the wire slot state.
-type State = supervisorv1.SlotState
+type State = southboundv1.SlotState
 
 // AllowedTransitions is the frozen state machine (docs/architecture/08 §4.2).
 // Any transition not listed here is a bug and MUST be rejected.
 var AllowedTransitions = map[State][]State{
-	supervisorv1.SlotFree:      {supervisorv1.SlotPreparing},
-	supervisorv1.SlotPreparing: {supervisorv1.SlotStarting, supervisorv1.SlotFailed},
-	supervisorv1.SlotStarting:  {supervisorv1.SlotReady, supervisorv1.SlotFailed},
-	supervisorv1.SlotReady:     {supervisorv1.SlotBusy, supervisorv1.SlotDraining, supervisorv1.SlotRevoking},
-	supervisorv1.SlotBusy:      {supervisorv1.SlotReady, supervisorv1.SlotDraining, supervisorv1.SlotRevoking},
-	supervisorv1.SlotDraining:  {supervisorv1.SlotStopping, supervisorv1.SlotRevoking},
-	supervisorv1.SlotStopping:  {supervisorv1.SlotFree},
-	supervisorv1.SlotRevoking:  {supervisorv1.SlotFree},
-	supervisorv1.SlotFailed:    {supervisorv1.SlotFree},
+	southboundv1.SlotFree:      {southboundv1.SlotPreparing},
+	southboundv1.SlotPreparing: {southboundv1.SlotStarting, southboundv1.SlotFailed},
+	southboundv1.SlotStarting:  {southboundv1.SlotReady, southboundv1.SlotFailed},
+	southboundv1.SlotReady:     {southboundv1.SlotBusy, southboundv1.SlotDraining, southboundv1.SlotRevoking},
+	southboundv1.SlotBusy:      {southboundv1.SlotReady, southboundv1.SlotDraining, southboundv1.SlotRevoking},
+	southboundv1.SlotDraining:  {southboundv1.SlotStopping, southboundv1.SlotRevoking},
+	southboundv1.SlotStopping:  {southboundv1.SlotFree},
+	southboundv1.SlotRevoking:  {southboundv1.SlotFree},
+	southboundv1.SlotFailed:    {southboundv1.SlotFree},
 }
 
 // Secrets are generated per slot start (32 bytes each, crypto/rand).
@@ -50,9 +50,9 @@ type Slot struct {
 	SandboxID      string
 	Generation     int64
 	State          State
-	Mode           supervisorv1.Mode
-	Network        supervisorv1.NetworkMode
-	Limits         supervisorv1.Limits
+	Mode           southboundv1.Mode
+	Network        southboundv1.NetworkMode
+	Limits         southboundv1.Limits
 	LeaseEpoch     int64
 	HostSocketPath string // host-side path of gatekeeper.sock
 	PID            int
@@ -94,20 +94,20 @@ type SecretDeliverer interface {
 // ControlClient talks to the in-slot headless-control through the Gatekeeper
 // UDS supervisor channel (/internal/control/*).
 type ControlClient interface {
-	RuntimeState(ctx context.Context) (supervisorv1.RuntimeSnapshot, error)
+	RuntimeState(ctx context.Context) (southboundv1.RuntimeSnapshot, error)
 	Drain(ctx context.Context) error
-	Forward(ctx context.Context, action supervisorv1.ControlAction, body []byte) ([]byte, error)
+	Forward(ctx context.Context, action southboundv1.ControlAction, body []byte) ([]byte, error)
 }
 
 // Manager is the slot orchestration API used by api and proxy.
 type Manager interface {
-	Ensure(ctx context.Context, req supervisorv1.EnsureRequest) (Slot, error)
+	Ensure(ctx context.Context, req southboundv1.EnsureRequest) (Slot, error)
 	Get(sandboxID string) (Slot, bool)
 	List() []Slot
 	Drain(ctx context.Context, sandboxID string, deadline time.Duration) error
 	Revoke(ctx context.Context, sandboxID string) error
 	Control(sandboxID string) (ControlClient, error)
-	Capacity() supervisorv1.Capacity
+	Capacity() southboundv1.Capacity
 	Transitions() <-chan Transition
 	// Dialer returns a UDS dialer to the slot Gatekeeper (used by proxy).
 	Dialer(sandboxID string) (func(ctx context.Context) (net.Conn, error), error)

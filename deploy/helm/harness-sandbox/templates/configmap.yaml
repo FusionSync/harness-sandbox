@@ -10,6 +10,7 @@ metadata:
 data:
   HARNESS_CONTROL_LISTEN_ADDR: {{ printf ":%v" (.Values.control.service.port | default 8080) | quote }}
   HARNESS_CONTROL_PUBLIC_BASE_URL: {{ default (printf "http://%s.%s.svc.cluster.local:%v" (include "harness-sandbox.controlFullname" .) .Release.Namespace (.Values.control.service.port | default 8080)) .Values.control.publicBaseUrl | quote }}
+  HARNESS_MODULE_COMPUTE: "true"
   HARNESS_CONTROL_AUTH_KIND: {{ .Values.control.auth.kind | quote }}
   {{- if .Values.control.auth.jwksUrl }}
   HARNESS_CONTROL_AUTH_JWKS_URL: {{ .Values.control.auth.jwksUrl | quote }}

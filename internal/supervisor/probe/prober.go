@@ -11,8 +11,8 @@ import (
 	"syscall"
 	"time"
 
+	southboundv1 "github.com/FusionSync/harness-control/pkg/southbound/v1"
 	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/config"
-	"github.com/harness-sandbox/harness-sandbox/pkg/sdk/supervisorv1"
 )
 
 const (
@@ -144,37 +144,37 @@ func Derive(cfg config.Config, caps Capabilities, hostUsersFalse bool) Result {
 		if caps.CgroupWritable {
 			res.Tier = TierR1
 			if hostUsersFalse {
-				res.Level = supervisorv1.IsolationL0
+				res.Level = southboundv1.IsolationL0
 			} else {
-				res.Level = supervisorv1.IsolationL1Plus
+				res.Level = southboundv1.IsolationL1Plus
 			}
 		} else {
 			res.Tier = TierR2
 			if hostUsersFalse {
-				res.Level = supervisorv1.IsolationL0
+				res.Level = southboundv1.IsolationL0
 			} else {
-				res.Level = supervisorv1.IsolationL1
+				res.Level = southboundv1.IsolationL1
 			}
 		}
-		res.AllowedModes = []supervisorv1.Mode{
-			supervisorv1.ModeCloudHost,
-			supervisorv1.ModeAutonomousAgent,
+		res.AllowedModes = []southboundv1.Mode{
+			southboundv1.ModeCloudHost,
+			southboundv1.ModeAutonomousAgent,
 		}
 		return res
 	}
 
 	// Bwrap isolation requirements unmet.
 	if cfg.AllowLandlockFallback && caps.LandlockABI > 0 {
-		res.Level = supervisorv1.IsolationL3
+		res.Level = southboundv1.IsolationL3
 		res.Tier = TierR2
 		// Autonomous agent is ALWAYS fail-closed without bwrap.
-		res.AllowedModes = []supervisorv1.Mode{supervisorv1.ModeCloudHost}
+		res.AllowedModes = []southboundv1.Mode{southboundv1.ModeCloudHost}
 		res.Reasons = append(res.Reasons, "running in L3 landlock emergency fallback; autonomous_agent is rejected")
 		return res
 	}
 
 	// Complete fail-closed.
-	res.Level = supervisorv1.IsolationL3
+	res.Level = southboundv1.IsolationL3
 	res.Tier = TierR3
 	res.AllowedModes = nil
 	if !cfg.AllowLandlockFallback {
@@ -186,7 +186,7 @@ func Derive(cfg config.Config, caps Capabilities, hostUsersFalse bool) Result {
 }
 
 // IsModeAllowed reports whether Result permits running mode m.
-func IsModeAllowed(r Result, m supervisorv1.Mode) bool {
+func IsModeAllowed(r Result, m southboundv1.Mode) bool {
 	for _, allowed := range r.AllowedModes {
 		if allowed == m {
 			return true
@@ -196,7 +196,7 @@ func IsModeAllowed(r Result, m supervisorv1.Mode) bool {
 }
 
 // Ready reports whether the probe result permits serving the configured default mode.
-func Ready(r Result, defaultMode supervisorv1.Mode) bool {
+func Ready(r Result, defaultMode southboundv1.Mode) bool {
 	return IsModeAllowed(r, defaultMode)
 }
 

@@ -5,12 +5,17 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -19,17 +24,9 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	ctlapi "github.com/harness-sandbox/harness-sandbox/internal/control/api"
-	"github.com/harness-sandbox/harness-sandbox/internal/control/auth"
-	dshext "github.com/harness-sandbox/harness-sandbox/internal/control/extensions/dsh"
-	ctli18n "github.com/harness-sandbox/harness-sandbox/internal/control/i18n"
-	"github.com/harness-sandbox/harness-sandbox/internal/control/ice"
-	"github.com/harness-sandbox/harness-sandbox/internal/control/instance"
-	"github.com/harness-sandbox/harness-sandbox/internal/control/lease"
-	"github.com/harness-sandbox/harness-sandbox/internal/control/mesh"
-	"github.com/harness-sandbox/harness-sandbox/internal/control/policy"
-	ctlsignal "github.com/harness-sandbox/harness-sandbox/internal/control/signal"
-	"github.com/harness-sandbox/harness-sandbox/internal/control/store"
+	"github.com/FusionSync/harness-control/pkg/sdk/controlv1"
+	"github.com/FusionSync/harness-control/pkg/sdk/meshv1"
+	southboundv1 "github.com/FusionSync/harness-control/pkg/southbound/v1"
 	"github.com/harness-sandbox/harness-sandbox/internal/pkg/clock"
 	pkgmetrics "github.com/harness-sandbox/harness-sandbox/internal/pkg/metrics"
 	"github.com/harness-sandbox/harness-sandbox/internal/pkg/secret"
@@ -41,27 +38,21 @@ import (
 	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/sandbox"
 	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/slot"
 	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/storage"
-	"github.com/harness-sandbox/harness-sandbox/pkg/sdk/controlv1"
-	"github.com/harness-sandbox/harness-sandbox/pkg/sdk/meshv1"
-	"github.com/harness-sandbox/harness-sandbox/pkg/sdk/supervisorv1"
 )
 
-const (
-	contractSupBearer  = "contract-supervisor-bearer-secret"
-	contractTURNSecret = "contract-coturn-shared-secret"
-)
+const contractSupBearer = "contract-supervisor-bearer-secret"
 
 type hookableSlotSpawner struct {
 	*inProcessSlotSpawner
 	mu      sync.Mutex
-	onSpawn func(sandboxID string)
+	onSpawn func(instanceID string)
 }
 
 func newHookableSlotSpawner() *hookableSlotSpawner {
 	return &hookableSlotSpawner{inProcessSlotSpawner: newInProcessSlotSpawner()}
 }
 
-func (h *hookableSlotSpawner) SetOnSpawn(fn func(sandboxID string)) {
+func (h *hookableSlotSpawner) SetOnSpawn(fn func(instanceID string)) {
 	h.mu.Lock()
 	h.onSpawn = fn
 	h.mu.Unlock()
@@ -72,13 +63,13 @@ func (h *hookableSlotSpawner) Spawn(ctx context.Context, spec procs.SpawnSpec) (
 	if err != nil {
 		return g, err
 	}
-	var sbID string
+	var instID string
 	for i := 0; i+2 < len(spec.Args); i++ {
 		if spec.Args[i] == "--bind" && strings.HasSuffix(spec.Args[i+2], "/.dsh") {
 			parts := strings.Split(filepath.ToSlash(spec.Args[i+1]), "/")
 			for j := 0; j+1 < len(parts); j++ {
-				if parts[j] == "sandboxes" && j+1 < len(parts) {
-					sbID = parts[j+1]
+				if (parts[j] == "instances" || parts[j] == "sandboxes") && j+1 < len(parts) {
+					instID = parts[j+1]
 					break
 				}
 			}
@@ -88,29 +79,59 @@ func (h *hookableSlotSpawner) Spawn(ctx context.Context, spec procs.SpawnSpec) (
 	h.mu.Lock()
 	fn := h.onSpawn
 	h.mu.Unlock()
-	if fn != nil && sbID != "" {
-		go fn(sbID)
+	if fn != nil && instID != "" {
+		go fn(instID)
 	}
 	return g, nil
 }
 
 type controlSupervisorRig struct {
-	controlSrv *httptest.Server
+	controlURL string
 	sup1Srv    *httptest.Server
 	sup2Srv    *httptest.Server
-	sup1Client *supervisorv1.HTTPClient
-	sup2Client *supervisorv1.HTTPClient
+	sup1Client *southboundv1.HTTPClient
+	sup2Client *southboundv1.HTTPClient
 	spawner1   *hookableSlotSpawner
 	spawner2   *hookableSlotSpawner
-	hosts      *instance.HostRegistry
 	adminToken string
-	adminID    string
 	ctlClient  *controlv1.HTTPClient
+}
+
+func freeTCPAddr(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	_ = ln.Close()
+	return addr
+}
+
+func resolveHarnessControlBin(t *testing.T) string {
+	t.Helper()
+	if p := strings.TrimSpace(os.Getenv("HARNESS_CONTROL_BIN")); p != "" {
+		return p
+	}
+	sibling := filepath.Clean(filepath.Join(repoRoot(t), "..", "harness-control"))
+	if _, err := os.Stat(filepath.Join(sibling, "cmd", "harness-control", "main.go")); err != nil {
+		t.Skip("sibling ../harness-control not present and HARNESS_CONTROL_BIN unset")
+	}
+	bin := filepath.Join(t.TempDir(), "harness-control")
+	cmd := exec.Command("go", "build", "-o", bin, "./cmd/harness-control")
+	cmd.Dir = sibling
+	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build harness-control: %v\n%s", err, string(out))
+	}
+	return bin
 }
 
 func newControlSupervisorRig(t *testing.T, slotsPerSup int) *controlSupervisorRig {
 	t.Helper()
-	tmp, err := os.MkdirTemp("", "hctl-*")
+	controlBin := resolveHarnessControlBin(t)
+
+	tmp, err := os.MkdirTemp("", "hs-sb-*")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,9 +156,9 @@ func newControlSupervisorRig(t *testing.T, slotsPerSup int) *controlSupervisorRi
 		sp := newHookableSlotSpawner()
 		reg := pkgmetrics.NewRegistry()
 		probeRes := probe.Result{
-			Level:        supervisorv1.IsolationL1,
+			Level:        southboundv1.IsolationL1,
 			Tier:         probe.TierR2,
-			AllowedModes: []supervisorv1.Mode{supervisorv1.ModeCloudHost, supervisorv1.ModeAutonomousAgent},
+			AllowedModes: []southboundv1.Mode{southboundv1.ModeCloudHost, southboundv1.ModeAutonomousAgent},
 		}
 		mgr := slot.NewManager(slot.Deps{
 			Config:    cfg,
@@ -161,7 +182,7 @@ func newControlSupervisorRig(t *testing.T, slotsPerSup int) *controlSupervisorRi
 			Probe:   probeRes,
 			Metrics: reg,
 			Auth:    supapi.NewBearerAuthenticator(rev.FromBytes([]byte(contractSupBearer))),
-		}, supervisorv1.ModeCloudHost)
+		}, southboundv1.ModeCloudHost)
 
 		ts := httptest.NewServer(srv.Handler())
 		t.Cleanup(ts.Close)
@@ -171,137 +192,85 @@ func newControlSupervisorRig(t *testing.T, slotsPerSup int) *controlSupervisorRi
 	sup1Srv, sp1 := startSupervisor("sup-1")
 	sup2Srv, sp2 := startSupervisor("sup-2")
 
-	// Build real v2 harness-control stack (GORM + goose/v3 + Gin + gorilla/websocket).
+	// Spawn real harness-control binary with HARNESS_MODULE_COMPUTE=true.
+	addr := freeTCPAddr(t)
+	controlURL := "http://" + addr
+	cmd := exec.Command(controlBin)
+	var ctlLogs bytes.Buffer
+	cmd.Stdout = &ctlLogs
+	cmd.Stderr = &ctlLogs
+	cmd.Env = append(os.Environ(),
+		"HARNESS_CONTROL_LISTEN_ADDR="+addr,
+		"HARNESS_CONTROL_PUBLIC_BASE_URL="+controlURL,
+		"HARNESS_CONTROL_DB_DRIVER=sqlite",
+		"HARNESS_CONTROL_DB_DSN="+filepath.Join(tmp, "control.db"),
+		"HARNESS_MODULE_COMPUTE=true",
+		"HARNESS_COMPUTE_SUPERVISOR_TOKEN="+contractSupBearer,
+		"HARNESS_CONTROL_COMPAT_PREFIXES=/client",
+	)
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start harness-control: %v", err)
+	}
+	t.Cleanup(func() {
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+			_, _ = cmd.Process.Wait()
+		}
+	})
+
+	deadline := time.Now().Add(8 * time.Second)
+	ready := false
+	for time.Now().Before(deadline) {
+		resp, err := http.Get(controlURL + "/readyz")
+		if err == nil {
+			_ = resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				ready = true
+				break
+			}
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !ready {
+		t.Fatalf("harness-control failed to become ready:\n%s", ctlLogs.String())
+	}
+
 	ctx := context.Background()
-	db, err := store.Open(ctx, store.DBConfig{Driver: store.DriverSQLite, DSN: ":memory:", QuietLog: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-
-	memPresence := lease.NewMemoryPresence(clk)
-	authSvc, err := auth.NewService(auth.Config{
-		DB:        db.GORM,
-		JWTSecret: []byte("contract-jwt-secret-32-bytes-key"),
-		Pairing:   memPresence,
-		Clock:     clk,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	cipher, err := store.NewAuthConfigCipher([]byte("contract-relay-key"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	iceSvc, err := ice.NewService(db.GORM, cipher, time.Hour, clk)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := iceSvc.SeedFromEnv(ctx,
-		[]string{"stun:stun.harness.local:3478", "turn:turn.harness.local:3478?transport=udp"},
-		contractTURNSecret,
-		[]string{"/dns4/relay.harness.local/tcp/443/wss/p2p/12D3KooWContractRelay"},
-	); err != nil {
-		t.Fatal(err)
-	}
-
-	signer, err := policy.NewTicketSigner(nil, nil, clk)
-	if err != nil {
-		t.Fatal(err)
-	}
-	polEngine := policy.NewEngine(db.GORM, policy.NewRegistry(), signer, clk)
-	i18nCat := ctli18n.NewCatalog()
-	hub, err := ctlsignal.NewHub("/v1/signal/ws", []byte("contract-signal-secret"), clk)
-	if err != nil {
-		t.Fatal(err)
-	}
-	meshSvc := mesh.NewService(db.GORM, memPresence, polEngine, hub, clk)
-	if err := meshSvc.RegisterPolicy(polEngine); err != nil {
-		t.Fatal(err)
-	}
-	if err := instance.RegisterPolicy(polEngine); err != nil {
-		t.Fatal(err)
-	}
-	hosts := instance.NewHostRegistry(clk)
-	provReg := instance.NewProviderRegistry()
-	if err := dshext.Register(dshext.Options{
-		Policy:          polEngine,
-		Providers:       provReg,
-		Hosts:           hosts,
-		I18n:            i18nCat,
-		SupervisorToken: contractSupBearer,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	instSvc := instance.NewService(instance.Config{
-		DB:               db.GORM,
-		Leases:           lease.NewMemoryStore(clk),
-		Hosts:            hosts,
-		ProviderRegistry: provReg,
-		Mesh:             meshSvc,
-		Policy:           polEngine,
-		Hub:              hub,
-		WakeHoldTTL:      15 * time.Second,
-		WakeRetry:        1500 * time.Millisecond,
-		Clock:            clk,
-	})
-
-	apiSrv := ctlapi.NewServer(ctlapi.Deps{
-		Auth:            authSvc,
-		Mesh:            meshSvc,
-		ICE:             iceSvc,
-		Policy:          polEngine,
-		Signal:          hub,
-		Instances:       instSvc,
-		Hosts:           hosts,
-		I18n:            i18nCat,
-		SupervisorToken: contractSupBearer,
-		CompatPrefixes:  []string{"/client"},
-	})
-
-	controlSrv := httptest.NewServer(apiSrv.Handler())
-	t.Cleanup(controlSrv.Close)
-	hub.SetPublicWSURL("ws" + strings.TrimPrefix(controlSrv.URL, "http") + "/v1/signal/ws")
-
-	// Initialize admin via POST /v1/auth/setup.
-	ctlClient := controlv1.NewHTTPClient(controlSrv.URL)
+	ctlClient := controlv1.NewHTTPClient(controlURL)
 	setupResp, err := ctlClient.Setup(ctx, "admin", "ContractAdmin123!", "Contract Admin")
 	if err != nil {
 		t.Fatalf("Setup: %v", err)
 	}
-	ctlClient = controlv1.NewHTTPClient(controlSrv.URL, controlv1.WithBearerToken(setupResp.Token))
+	ctlClient = controlv1.NewHTTPClient(controlURL, controlv1.WithBearerToken(setupResp.Token))
 
-	// Register both fixed-container supervisors via POST /v1/hosts/register.
-	if _, err := ctlClient.RegisterHost(ctx, "sup-1", sup1Srv.URL, store.ProviderSandboxSlot); err != nil {
+	if _, err := ctlClient.RegisterHost(ctx, "sup-1", sup1Srv.URL, "supervisor_slot"); err != nil {
 		t.Fatalf("RegisterHost sup-1: %v", err)
 	}
-	if _, err := ctlClient.RegisterHost(ctx, "sup-2", sup2Srv.URL, store.ProviderSandboxSlot); err != nil {
+	if _, err := ctlClient.RegisterHost(ctx, "sup-2", sup2Srv.URL, "supervisor_slot"); err != nil {
 		t.Fatalf("RegisterHost sup-2: %v", err)
 	}
 
 	return &controlSupervisorRig{
-		controlSrv: controlSrv,
+		controlURL: controlURL,
 		sup1Srv:    sup1Srv,
 		sup2Srv:    sup2Srv,
-		sup1Client: supervisorv1.NewHTTPClient(sup1Srv.URL, supervisorv1.WithBearerToken(contractSupBearer)),
-		sup2Client: supervisorv1.NewHTTPClient(sup2Srv.URL, supervisorv1.WithBearerToken(contractSupBearer)),
+		sup1Client: southboundv1.NewHTTPClient(sup1Srv.URL, southboundv1.WithBearerToken(contractSupBearer)),
+		sup2Client: southboundv1.NewHTTPClient(sup2Srv.URL, southboundv1.WithBearerToken(contractSupBearer)),
 		spawner1:   sp1,
 		spawner2:   sp2,
-		hosts:      hosts,
 		adminToken: setupResp.Token,
-		adminID:    setupResp.User.ID,
 		ctlClient:  ctlClient,
 	}
 }
 
-// [C3-1] Bin-Packing placement across fixed-container supervisors.
+// [C3-1] Bin-Packing placement across harness-supervisor hosts over pkg/southbound/v1.
 func TestControlSupervisorC3_1_BinPackingFixedContainers(t *testing.T) {
 	rig := newControlSupervisorRig(t, 2)
 	ctx := context.Background()
 
 	for i := 0; i < 2; i++ {
 		inst, err := rig.ctlClient.CreateInstance(ctx, controlv1.CreateInstanceRequest{
-			Provider: store.ProviderSandboxSlot,
+			Provider: "supervisor_slot",
 			StartNow: true,
 		})
 		if err != nil {
@@ -314,7 +283,7 @@ func TestControlSupervisorC3_1_BinPackingFixedContainers(t *testing.T) {
 
 	// 3rd instance spills cleanly to sup-2.
 	inst3, err := rig.ctlClient.CreateInstance(ctx, controlv1.CreateInstanceRequest{
-		Provider: store.ProviderSandboxSlot,
+		Provider: "supervisor_slot",
 		StartNow: true,
 	})
 	if err != nil {
@@ -325,80 +294,26 @@ func TestControlSupervisorC3_1_BinPackingFixedContainers(t *testing.T) {
 	}
 }
 
-// [C3-2] Cross-host drift & monotonic CAS lease_epoch fencing (dual lock with .harness-lock.json).
-func TestControlSupervisorC3_2_CrossHostDriftAndLeaseEpochFencing(t *testing.T) {
+// [C3-2] Suspended instance Click-to-Wake (<1.5s) via harness-control WakeHook + archive on delete.
+func TestControlSupervisorC3_2_ClickToWakeAndArchiveOnDelete(t *testing.T) {
 	rig := newControlSupervisorRig(t, 2)
 	ctx := context.Background()
 
+	v1Mesh := meshv1.NewHTTPClient(rig.controlURL, meshv1.PrefixV1, meshv1.WithBearerToken(rig.adminToken))
+	compatMesh := meshv1.NewHTTPClient(rig.controlURL, meshv1.PrefixCompat, meshv1.WithBearerToken(rig.adminToken))
+
 	inst, err := rig.ctlClient.CreateInstance(ctx, controlv1.CreateInstanceRequest{
-		Provider: store.ProviderSandboxSlot,
-		StartNow: true,
-	})
-	if err != nil {
-		t.Fatalf("CreateInstance: %v", err)
-	}
-	if !strings.HasPrefix(inst.ProviderRef, "sup-1/") {
-		t.Fatalf("expected placement on sup-1, got %s", inst.ProviderRef)
-	}
-	firstEpoch := inst.LeaseEpoch
-
-	if _, err := rig.ctlClient.SuspendInstance(ctx, inst.ID); err != nil {
-		t.Fatalf("SuspendInstance: %v", err)
-	}
-
-	// Mark sup-1 draining so the next wake drifts to sup-2 with strictly higher CAS epoch.
-	rig.hosts.SetDraining("sup-1", true)
-
-	woken, err := rig.ctlClient.StartInstance(ctx, inst.ID)
-	if err != nil {
-		t.Fatalf("StartInstance (drift): %v", err)
-	}
-	if !strings.HasPrefix(woken.ProviderRef, "sup-2/") || woken.LeaseEpoch <= firstEpoch {
-		t.Fatalf("expected drift to sup-2 with epoch > %d, got ref=%s epoch=%d", firstEpoch, woken.ProviderRef, woken.LeaseEpoch)
-	}
-
-	// Stale ensure on old supervisor sup-1 with old epoch MUST be fenced by .harness-lock.json!
-	_, staleErr := rig.sup1Client.Ensure(ctx, supervisorv1.EnsureRequest{
-		SandboxID:  inst.ID,
-		Generation: firstEpoch,
-		Mode:       supervisorv1.ModeCloudHost,
-		Mounts: []supervisorv1.Mount{
-			{Kind: supervisorv1.MountDSHHome, Source: "sandboxes/" + inst.ID + "/dsh-home"},
-			{Kind: supervisorv1.MountWorkspace, Source: "sandboxes/" + inst.ID + "/workspace"},
-		},
-		Lease: supervisorv1.Lease{
-			Epoch:  firstEpoch,
-			Holder: "sup-1",
-		},
-	})
-	if staleErr == nil {
-		t.Fatal("expected stale-epoch ensure on old supervisor to be rejected")
-	}
-	var supAPI *supervisorv1.APIError
-	if !errors.As(staleErr, &supAPI) || supAPI.Err.Code != supervisorv1.ErrorCodeStaleEpoch {
-		t.Fatalf("expected supervisorv1 stale_epoch error, got %v", staleErr)
-	}
-}
-
-// [C3-3] Suspended instance Click-to-Wake (<1.5s) via WakeHook + gorilla/websocket + archive on delete.
-func TestControlSupervisorC3_3_ClickToWakeAndArchiveOnDelete(t *testing.T) {
-	rig := newControlSupervisorRig(t, 2)
-	ctx := context.Background()
-
-	v1Mesh := meshv1.NewHTTPClient(rig.controlSrv.URL, meshv1.PrefixV1, meshv1.WithBearerToken(rig.adminToken))
-	compatMesh := meshv1.NewHTTPClient(rig.controlSrv.URL, meshv1.PrefixCompat, meshv1.WithBearerToken(rig.adminToken))
-
-	// 1. Create & start an instance once, register its in-slot node carrying instance_id -> auto-backfills instances.node_id!
-	inst, err := rig.ctlClient.CreateInstance(ctx, controlv1.CreateInstanceRequest{
-		Provider: store.ProviderSandboxSlot,
+		Provider: "supervisor_slot",
 		StartNow: true,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
+	firstEpoch := inst.LeaseEpoch
 
 	sbPub, sbPriv, _ := ed25519.GenerateKey(rand.Reader)
-	sbDN, _, _ := mesh.DeriveDeviceNetID(sbPub)
+	sum := sha256.Sum256(sbPub)
+	sbDN := "dn_" + hex.EncodeToString(sum[:])[:32]
 	registerSlot := func(bootID string) (*websocket.Conn, string) {
 		ch, err := compatMesh.Challenge(ctx, meshv1.ChallengeRequest{TerminalID: inst.ID})
 		if err != nil {
@@ -408,13 +323,13 @@ func TestControlSupervisorC3_3_ClickToWakeAndArchiveOnDelete(t *testing.T) {
 		nonce, _ := base64.StdEncoding.DecodeString(ch.Nonce)
 		reg, err := compatMesh.Register(ctx, meshv1.RegisterRequest{
 			TerminalID:  inst.ID,
-			InstanceID:  inst.ID,
 			DeviceNetID: sbDN,
 			PublicKey:   base64.StdEncoding.EncodeToString(sbPub),
 			Nonce:       ch.Nonce,
 			Signature:   base64.StdEncoding.EncodeToString(ed25519.Sign(sbPriv, nonce)),
 			BootID:      bootID,
-			Kind:        "cloud_sandbox",
+			Kind:        "cloud_host",
+			Extra:       map[string]any{"instance_id": inst.ID},
 		})
 		if err != nil {
 			t.Errorf("register: %v", err)
@@ -436,21 +351,22 @@ func TestControlSupervisorC3_3_ClickToWakeAndArchiveOnDelete(t *testing.T) {
 		_ = ws1.Close()
 	}
 
-	// Verify instances.node_id was automatically backfilled!
 	refreshedInst, err := rig.ctlClient.GetInstance(ctx, inst.ID)
 	if err != nil || refreshedInst.NodeID == nil || *refreshedInst.NodeID != nodeID {
 		t.Fatalf("expected instances.node_id=%s, got %+v err=%v", nodeID, refreshedInst, err)
 	}
 
-	// 2. Suspend the instance
 	if _, err := rig.ctlClient.SuspendInstance(ctx, inst.ID); err != nil {
 		t.Fatal(err)
 	}
 
-	// Wire spawner callback to simulate the woken slot registering boot-2 and connecting WS!
-	receivedCh := make(chan ctlsignal.Envelope, 2)
-	onWakeSpawn := func(sbID string) {
-		if sbID != inst.ID {
+	type sigEnv struct {
+		Kind         string `json:"kind"`
+		TargetBootID string `json:"targetBootId"`
+	}
+	receivedCh := make(chan sigEnv, 2)
+	onWakeSpawn := func(instID string) {
+		if instID != inst.ID {
 			return
 		}
 		ws2, _ := registerSlot("boot-2")
@@ -461,7 +377,7 @@ func TestControlSupervisorC3_3_ClickToWakeAndArchiveOnDelete(t *testing.T) {
 		_ = ws2.SetReadDeadline(time.Now().Add(3 * time.Second))
 		_, raw, err := ws2.ReadMessage()
 		if err == nil {
-			var env ctlsignal.Envelope
+			var env sigEnv
 			if json.Unmarshal(raw, &env) == nil {
 				receivedCh <- env
 			}
@@ -470,7 +386,6 @@ func TestControlSupervisorC3_3_ClickToWakeAndArchiveOnDelete(t *testing.T) {
 	rig.spawner1.SetOnSpawn(onWakeSpawn)
 	rig.spawner2.SetOnSpawn(onWakeSpawn)
 
-	// 3. Send signal to suspended instance node -> WakeHook returns 202 Waking and flushes offer with targetBootId="boot-2" in <1.5s!
 	start := time.Now()
 	sigResp, status, err := v1Mesh.Signal(ctx, meshv1.SignalRequest{
 		FromTerminalID: "desktop-1",
@@ -484,8 +399,7 @@ func TestControlSupervisorC3_3_ClickToWakeAndArchiveOnDelete(t *testing.T) {
 
 	select {
 	case env := <-receivedCh:
-		elapsed := time.Since(start)
-		if elapsed > 1500*time.Millisecond {
+		if elapsed := time.Since(start); elapsed > 1500*time.Millisecond {
 			t.Fatalf("Click-to-Wake took %v (>1500ms)", elapsed)
 		}
 		if env.TargetBootID != "boot-2" || env.Kind != "offer" {
@@ -495,15 +409,28 @@ func TestControlSupervisorC3_3_ClickToWakeAndArchiveOnDelete(t *testing.T) {
 		t.Fatal("timed out waiting for woken slot to receive flushed offer")
 	}
 
-	// 4. Delete instance -> associated node MUST be archived (NOT hard-deleted)!
+	// Stale-epoch ensure on peer supervisor sup-2 sharing storage must be fenced by .harness-lock.json!
+	_, staleErr := rig.sup2Client.Ensure(ctx, southboundv1.EnsureRequest{
+		InstanceID: inst.ID,
+		Generation: firstEpoch,
+		Mode:       southboundv1.ModeCloudHost,
+		Mounts: []southboundv1.Mount{
+			{Kind: southboundv1.MountAppHome, Source: fmt.Sprintf("instances/%s/app-home", inst.ID)},
+			{Kind: southboundv1.MountWorkspace, Source: fmt.Sprintf("instances/%s/workspace", inst.ID)},
+		},
+		Lease: southboundv1.Lease{Epoch: firstEpoch, Holder: "sup-2"},
+	})
+	var apiErr *southboundv1.APIError
+	if !errors.As(staleErr, &apiErr) || apiErr.Err.Code != southboundv1.ErrorCodeStaleEpoch {
+		t.Fatalf("expected southboundv1 stale_epoch error, got %v", staleErr)
+	}
+
+	// Delete instance -> linked node MUST be archived (never hard-deleted).
 	if err := rig.ctlClient.DeleteInstance(ctx, inst.ID); err != nil {
 		t.Fatalf("DeleteInstance: %v", err)
 	}
 	archivedNode, err := rig.ctlClient.GetNode(ctx, nodeID)
-	if err != nil {
-		t.Fatalf("archived node must still exist: %v", err)
-	}
-	if archivedNode.Status != store.NodeStatusArchived {
-		t.Fatalf("expected archived status, got %q", archivedNode.Status)
+	if err != nil || archivedNode.Status != "archived" {
+		t.Fatalf("expected archived node, got %+v err=%v", archivedNode, err)
 	}
 }

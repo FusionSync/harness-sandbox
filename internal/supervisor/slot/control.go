@@ -10,8 +10,8 @@ import (
 	"net/http"
 	"time"
 
+	southboundv1 "github.com/FusionSync/harness-control/pkg/southbound/v1"
 	"github.com/harness-sandbox/harness-sandbox/internal/pkg/secret"
-	"github.com/harness-sandbox/harness-sandbox/pkg/sdk/supervisorv1"
 )
 
 const udsBaseURL = "http://slot.local"
@@ -56,27 +56,27 @@ func (c *UDSControlClient) CloseIdleConnections() {
 }
 
 // RuntimeState fetches GET /internal/control/runtime-state from the slot.
-func (c *UDSControlClient) RuntimeState(ctx context.Context) (supervisorv1.RuntimeSnapshot, error) {
+func (c *UDSControlClient) RuntimeState(ctx context.Context) (southboundv1.RuntimeSnapshot, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, udsBaseURL+"/internal/control/runtime-state", nil)
 	if err != nil {
-		return supervisorv1.RuntimeSnapshot{}, err
+		return southboundv1.RuntimeSnapshot{}, err
 	}
 	c.applyAuth(req)
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return supervisorv1.RuntimeSnapshot{}, fmt.Errorf("slot control runtime-state: %w", err)
+		return southboundv1.RuntimeSnapshot{}, fmt.Errorf("slot control runtime-state: %w", err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return supervisorv1.RuntimeSnapshot{}, fmt.Errorf("slot control runtime-state: status %d: %s", resp.StatusCode, bytes.TrimSpace(body))
+		return southboundv1.RuntimeSnapshot{}, fmt.Errorf("slot control runtime-state: status %d: %s", resp.StatusCode, bytes.TrimSpace(body))
 	}
 
-	var snap supervisorv1.RuntimeSnapshot
+	var snap southboundv1.RuntimeSnapshot
 	if err := json.NewDecoder(resp.Body).Decode(&snap); err != nil {
-		return supervisorv1.RuntimeSnapshot{}, fmt.Errorf("slot control runtime-state decode: %w", err)
+		return southboundv1.RuntimeSnapshot{}, fmt.Errorf("slot control runtime-state decode: %w", err)
 	}
 	return snap, nil
 }
@@ -104,9 +104,9 @@ func (c *UDSControlClient) Drain(ctx context.Context) error {
 }
 
 // Forward proxies a whitelisted supervisor control action (auth | bootstrap).
-func (c *UDSControlClient) Forward(ctx context.Context, action supervisorv1.ControlAction, body []byte) ([]byte, error) {
+func (c *UDSControlClient) Forward(ctx context.Context, action southboundv1.ControlAction, body []byte) ([]byte, error) {
 	switch action {
-	case supervisorv1.ControlAuth, supervisorv1.ControlBootstrap:
+	case southboundv1.ControlAuth, southboundv1.ControlBootstrap:
 	default:
 		return nil, fmt.Errorf("slot control: action %q is not whitelisted", action)
 	}

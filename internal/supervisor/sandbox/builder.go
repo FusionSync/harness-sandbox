@@ -7,8 +7,8 @@ import (
 	"strconv"
 	"strings"
 
+	southboundv1 "github.com/FusionSync/harness-control/pkg/southbound/v1"
 	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/config"
-	"github.com/harness-sandbox/harness-sandbox/pkg/sdk/supervisorv1"
 )
 
 const defaultSandboxPathEnv = "/opt/harness/node/bin:/usr/local/bin:/usr/bin:/bin"
@@ -68,7 +68,7 @@ func (b *Builder) Build(spec OuterSpec) (Argv, error) {
 		"--unshare-uts",
 		"--unshare-cgroup-try",
 	)
-	if spec.Network == supervisorv1.NetworkIsolated {
+	if spec.Network == southboundv1.NetworkIsolated {
 		args = append(args, "--unshare-net")
 	}
 	args = append(args,

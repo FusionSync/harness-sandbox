@@ -5,6 +5,6 @@
 // Layer L3.
 //
 // Allowed deps: config, probe, sandbox, procs, resources, storage, logredact,
-// metrics, pkg/sdk/supervisorv1, internal/pkg/**.
+// metrics, pkg/southbound/v1, internal/pkg/**.
 // Forbidden: proxy, api (they depend on slot through the Manager/Target interfaces).
 package slot

@@ -7,10 +7,10 @@ import (
 	"testing"
 	"time"
 
+	southboundv1 "github.com/FusionSync/harness-control/pkg/southbound/v1"
 	"github.com/harness-sandbox/harness-sandbox/internal/pkg/clock"
 	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/probe"
 	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/procs"
-	"github.com/harness-sandbox/harness-sandbox/pkg/sdk/supervisorv1"
 )
 
 func writeFakeProc(t *testing.T, root string, pid, ppid, pgrp int, pssKB int, ticks int) {
@@ -65,7 +65,7 @@ func TestWatchdogMemoryAndPidsBreach(t *testing.T) {
 	mgr := NewManager(probe.TierR2, WithProcRoot(fakeProc), WithClock(fc))
 
 	ctx := context.Background()
-	if err := mgr.Apply(ctx, 0, procs.Group{PID: 100, PGID: 100}, supervisorv1.Limits{
+	if err := mgr.Apply(ctx, 0, procs.Group{PID: 100, PGID: 100}, southboundv1.Limits{
 		MemoryMiB: 20, // 30 MiB > 20 MiB -> BreachMemory
 		Pids:      2,  // 3 > 2 -> BreachPids
 	}); err != nil {

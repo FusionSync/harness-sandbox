@@ -8,22 +8,22 @@ import (
 	"strings"
 	"testing"
 
+	southboundv1 "github.com/FusionSync/harness-control/pkg/southbound/v1"
 	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/config"
 	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/storage"
-	"github.com/harness-sandbox/harness-sandbox/pkg/sdk/supervisorv1"
 )
 
 func TestBuildOuterGolden(t *testing.T) {
 	b := NewBuilder(config.Defaults().Paths)
 	spec := OuterSpec{
 		Slot:           3,
-		Mode:           supervisorv1.ModeAutonomousAgent,
-		Network:        supervisorv1.NetworkIsolated,
+		Mode:           southboundv1.ModeAutonomousAgent,
+		Network:        southboundv1.NetworkIsolated,
 		HostSlotRunDir: "/run/harness/slots/3",
 		Mounts: []storage.MountPlan{
-			{Kind: supervisorv1.MountDSHHome, HostPath: "/var/lib/harness/storage/sb1/dsh-home", Target: SandboxDSHHome},
-			{Kind: supervisorv1.MountWorkspace, HostPath: "/var/lib/harness/storage/sb1/workspace", Target: SandboxWorkspace},
-			{Kind: supervisorv1.MountShared, HostPath: "/var/lib/harness/storage/shared/t1", Target: "/home/sandbox/clouddrive", ReadOnly: true},
+			{Kind: southboundv1.MountAppHome, HostPath: "/var/lib/harness/storage/sb1/dsh-home", Target: SandboxDSHHome},
+			{Kind: southboundv1.MountWorkspace, HostPath: "/var/lib/harness/storage/sb1/workspace", Target: SandboxWorkspace},
+			{Kind: southboundv1.MountShared, HostPath: "/var/lib/harness/storage/shared/t1", Target: "/home/sandbox/clouddrive", ReadOnly: true},
 		},
 		TmpBytes: 268435456,
 		HeapMiB:  768,
@@ -55,11 +55,11 @@ func TestBuildRejectsRedLines(t *testing.T) {
 	// /proc overmount rejected.
 	_, err := b.Build(OuterSpec{
 		Slot:           0,
-		Mode:           supervisorv1.ModeCloudHost,
-		Network:        supervisorv1.NetworkShared,
+		Mode:           southboundv1.ModeCloudHost,
+		Network:        southboundv1.NetworkShared,
 		HostSlotRunDir: "/run/harness/slots/0",
 		Mounts: []storage.MountPlan{
-			{Kind: supervisorv1.MountShared, HostPath: "/var/lib/harness/storage/x", Target: "/proc/kcore"},
+			{Kind: southboundv1.MountShared, HostPath: "/var/lib/harness/storage/x", Target: "/proc/kcore"},
 		},
 	})
 	if !errors.Is(err, ErrProcOvermount) {
@@ -69,7 +69,7 @@ func TestBuildRejectsRedLines(t *testing.T) {
 	// Non-whitelisted env rejected.
 	_, err = b.Build(OuterSpec{
 		Slot:           0,
-		Mode:           supervisorv1.ModeCloudHost,
+		Mode:           southboundv1.ModeCloudHost,
 		HostSlotRunDir: "/run/harness/slots/0",
 		Env:            map[string]string{"AWS_SECRET_ACCESS_KEY": "abc"},
 	})
@@ -80,7 +80,7 @@ func TestBuildRejectsRedLines(t *testing.T) {
 	// Secret-like value in whitelisted env rejected.
 	_, err = b.Build(OuterSpec{
 		Slot:           0,
-		Mode:           supervisorv1.ModeCloudHost,
+		Mode:           southboundv1.ModeCloudHost,
 		HostSlotRunDir: "/run/harness/slots/0",
 		Env:            map[string]string{"NODE_OPTIONS": "Bearer supersecret"},
 	})

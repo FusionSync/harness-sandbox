@@ -4,9 +4,9 @@ import (
 	"context"
 	"time"
 
+	southboundv1 "github.com/FusionSync/harness-control/pkg/southbound/v1"
 	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/probe"
 	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/procs"
-	"github.com/harness-sandbox/harness-sandbox/pkg/sdk/supervisorv1"
 )
 
 // Usage is a resource sample of one slot.
@@ -31,13 +31,13 @@ type Breach struct {
 	Slot  int
 	Kind  BreachKind
 	Usage Usage
-	Limit supervisorv1.Limits
+	Limit southboundv1.Limits
 }
 
 // Controller applies and samples limits for one tier.
 type Controller interface {
 	Tier() probe.ResourceTier
-	Apply(ctx context.Context, slot int, g procs.Group, l supervisorv1.Limits) error
+	Apply(ctx context.Context, slot int, g procs.Group, l southboundv1.Limits) error
 	Usage(ctx context.Context, slot int) (Usage, error)
 	Release(ctx context.Context, slot int) error
 	// Breaches streams limit violations (R2 watchdog; R1 reports memory.events oom).

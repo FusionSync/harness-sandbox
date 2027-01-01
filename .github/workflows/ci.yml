@@ -15,54 +15,23 @@ concurrency:
 
 jobs:
   go-verify:
-    name: Go Verify (PostgreSQL 16 + Redis 7 + fmt, vet, build, race tests)
+    name: Execution Verify (harness-supervisor + inner-bwrap + attack + contract)
     runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: postgres:16-alpine
-        env:
-          POSTGRES_DB: harness_test
-          POSTGRES_USER: harness
-          POSTGRES_PASSWORD: harness_test_password
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd pg_isready
-          --health-interval 5s
-          --health-timeout 3s
-          --health-retries 10
-      redis:
-        image: redis:7-alpine
-        ports:
-          - 6379:6379
-        options: >-
-          --health-cmd "redis-cli ping"
-          --health-interval 5s
-          --health-timeout 3s
-          --health-retries 10
     steps:
-      - name: Checkout
+      - name: Checkout harness-sandbox
         uses: actions/checkout@v4
+        with:
+          path: harness-sandbox
 
       - name: Setup Go 1.23
         uses: actions/setup-go@v5
         with:
           go-version: '1.23'
           cache: true
-
-      - name: Setup Node.js 22 (for web/console)
-        uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-
-      - name: Typecheck & build web/console
-        working-directory: web/console
-        run: |
-          npm ci --no-audit --no-fund
-          npm run typecheck
-          npm run build
+          cache-dependency-path: harness-sandbox/go.sum
 
       - name: Check gofmt formatting
+        working-directory: harness-sandbox
         run: |
           UNFMT="$(gofmt -l .)"
           if [ -n "$UNFMT" ]; then
@@ -72,124 +41,23 @@ jobs:
           fi
 
       - name: Run go vet
+        working-directory: harness-sandbox
         run: go vet ./...
 
-      - name: Build static binaries (CGO_ENABLED=0)
-        run: CGO_ENABLED=0 go build ./cmd/...
+      - name: Build static execution binaries (CGO_ENABLED=0)
+        working-directory: harness-sandbox
+        run: CGO_ENABLED=0 go build ./cmd/harness-supervisor ./cmd/harness-inner-bwrap
 
-      - name: Run full test suite with race detector (SQLite + Supervisor + Contract + OpenAPI)
+      - name: Run full execution & contract test suite with race detector
+        working-directory: harness-sandbox
         run: go test -race -count=1 ./...
 
-      - name: Run real PostgreSQL 16 + Redis 7 integration tests with race detector
-        env:
-          TEST_POSTGRES_DSN: postgres://harness:harness_test_password@127.0.0.1:5432/harness_test?sslmode=disable
-          TEST_REDIS_URL: redis://127.0.0.1:6379/0
-        run: go test -v -race -count=1 ./internal/control/store/... ./internal/control/lease/... ./internal/control/api/...
-
-  mesh-plugins-and-e2e:
-    name: Mesh Plugins, Reproducible Bundle & Fullstack E2E
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Go 1.23
-        uses: actions/setup-go@v5
-        with:
-          go-version: '1.23'
-          cache: true
-
-      - name: Setup Node.js 22
-        uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-
-      - name: Install TypeScript and esbuild into /tmp
-        run: |
-          mkdir -p /tmp/mesh-tools
-          npm --prefix /tmp/mesh-tools install --no-save typescript@5.7 esbuild@0.25 @types/node@22
-          echo "TSC_BIN=/tmp/mesh-tools/node_modules/.bin/tsc" >> "$GITHUB_ENV"
-          echo "ESBUILD_BIN=/tmp/mesh-tools/node_modules/.bin/esbuild" >> "$GITHUB_ENV"
-          echo "TS_TYPE_ROOTS=/tmp/mesh-tools/node_modules/@types" >> "$GITHUB_ENV"
-
-      - name: Typecheck & bundle all 9 harness-mesh packages
-        run: node packages/harness-mesh/scripts/build-and-typecheck.mjs
-
-      - name: Verify deterministic overlay bundle reproducibility
-        run: |
-          node packages/harness-mesh/scripts/pack-mesh-bundle.mjs --out /tmp/harness-mesh-1.tar.gz
-          sleep 1
-          node packages/harness-mesh/scripts/pack-mesh-bundle.mjs --out /tmp/harness-mesh-2.tar.gz
-          SHA1="$(sha256sum /tmp/harness-mesh-1.tar.gz | awk '{print $1}')"
-          SHA2="$(sha256sum /tmp/harness-mesh-2.tar.gz | awk '{print $1}')"
-          echo "Bundle SHA-256 #1: $SHA1"
-          echo "Bundle SHA-256 #2: $SHA2"
-          test "$SHA1" = "$SHA2"
-          mkdir -p /tmp/harness-mesh-extract
-          tar -xzf /tmp/harness-mesh-1.tar.gz -C /tmp/harness-mesh-extract
-          (cd /tmp/harness-mesh-extract && sha256sum -c files.sha256)
-          rm -rf /tmp/harness-mesh-1.tar.gz /tmp/harness-mesh-2.tar.gz /tmp/harness-mesh-extract
-
-      - name: Run harness-mesh M1-M4 verification
-        run: node packages/harness-mesh/scripts/verify-harness-mesh-fullstack.mjs
-
-      - name: Run three-layer fullstack E2E (TS mesh <-> Go control v2 <-> Go supervisor)
-        run: node scripts/verify-fullstack-e2e.mjs
-
-      - name: Ensure clean working tree
-        run: test -z "$(git status --short)"
-
-  sdks-verify:
-    name: Client SDKs (Python pytest + Node.js TS build & live E2E)
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Go 1.23
-        uses: actions/setup-go@v5
-        with:
-          go-version: '1.23'
-          cache: true
-
-      - name: Setup Python 3.12
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-
-      - name: Setup Node.js 22
-        uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-
-      - name: Build temporary harness-control binary for live SDK E2E
-        run: CGO_ENABLED=0 go build -o /tmp/harness-control ./cmd/harness-control
-
-      - name: Install and test Python SDK (sync + async + live E2E)
-        env:
-          HARNESS_CONTROL_BIN: /tmp/harness-control
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install -e "sdks/python[dev]"
-          pytest -v sdks/python/tests
-
-      - name: Typecheck, build, and test Node.js SDK (unit + live E2E)
-        working-directory: sdks/node
-        env:
-          HARNESS_CONTROL_BIN: /tmp/harness-control
-        run: |
-          npm ci --no-audit --no-fund
-          npm run typecheck
-          npm run build
-          npm test
-
-      - name: Clean up temporary binary and ensure clean working tree
-        run: |
-          rm -f /tmp/harness-control
-          test -z "$(git status --short)"
+      - name: Run Stage 2 security attack suite
+        working-directory: harness-sandbox
+        run: go test -tags attack -race -count=1 ./test/attack/...
 
   oss-hygiene:
-    name: Open-Source Hygiene & Sanitization Gate
+    name: Open-Source Hygiene & Deployment Validation
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -199,9 +67,8 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version: '1.23'
-          cache: true
 
-      - name: Run repository sanitization & private-term zero-tolerance gate
+      - name: Run repository sanitization gate
         run: go test -v -count=1 -run TestRepositorySanitizationClean ./test/contract/...
 
       - name: Validate Docker Compose schema

@@ -5,8 +5,8 @@ import (
 	"errors"
 	"io"
 
+	southboundv1 "github.com/FusionSync/harness-control/pkg/southbound/v1"
 	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/storage"
-	"github.com/harness-sandbox/harness-sandbox/pkg/sdk/supervisorv1"
 )
 
 // In-sandbox fixed paths.
@@ -40,8 +40,8 @@ var EnvWhitelist = []string{
 // OuterSpec is the full input of the outer profile.
 type OuterSpec struct {
 	Slot           int
-	Mode           supervisorv1.Mode
-	Network        supervisorv1.NetworkMode
+	Mode           southboundv1.Mode
+	Network        southboundv1.NetworkMode
 	HostSlotRunDir string              // host path bound to SandboxSlotRun (0700)
 	Mounts         []storage.MountPlan // resolved, traversal-checked
 	TmpBytes       int64

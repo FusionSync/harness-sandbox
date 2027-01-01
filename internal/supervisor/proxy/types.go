@@ -35,7 +35,7 @@ type Stats struct {
 	LastByteAt   time.Time
 }
 
-// Proxy serves /v1/sandboxes/{id}/proxy/* and supports mass connection close.
+// Proxy serves /v1/slots/{id}/proxy/* and supports mass connection close.
 type Proxy interface {
 	// Handler serves proxied requests; the sandbox id is taken from the route.
 	Handler() http.Handler

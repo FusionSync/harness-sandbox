@@ -16,31 +16,31 @@ import (
 	"testing"
 	"time"
 
+	southboundv1 "github.com/FusionSync/harness-control/pkg/southbound/v1"
 	"github.com/harness-sandbox/harness-sandbox/internal/pkg/secret"
 	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/slot"
-	"github.com/harness-sandbox/harness-sandbox/pkg/sdk/supervisorv1"
 )
 
 type mockSlotMgr struct {
 	sockPath string
 	token    secret.Secret
-	mode     supervisorv1.Mode
+	mode     southboundv1.Mode
 }
 
-func (m *mockSlotMgr) Ensure(context.Context, supervisorv1.EnsureRequest) (slot.Slot, error) {
+func (m *mockSlotMgr) Ensure(context.Context, southboundv1.EnsureRequest) (slot.Slot, error) {
 	return slot.Slot{}, nil
 }
 func (m *mockSlotMgr) Get(id string) (slot.Slot, bool) {
 	if id != "sb1" {
 		return slot.Slot{}, false
 	}
-	return slot.Slot{SandboxID: id, Mode: m.mode, State: supervisorv1.SlotReady}, true
+	return slot.Slot{SandboxID: id, Mode: m.mode, State: southboundv1.SlotReady}, true
 }
 func (m *mockSlotMgr) List() []slot.Slot                                  { return nil }
 func (m *mockSlotMgr) Drain(context.Context, string, time.Duration) error { return nil }
 func (m *mockSlotMgr) Revoke(context.Context, string) error               { return nil }
 func (m *mockSlotMgr) Control(string) (slot.ControlClient, error)         { return nil, slot.ErrNotFound }
-func (m *mockSlotMgr) Capacity() supervisorv1.Capacity                    { return supervisorv1.Capacity{} }
+func (m *mockSlotMgr) Capacity() southboundv1.Capacity                    { return southboundv1.Capacity{} }
 func (m *mockSlotMgr) Transitions() <-chan slot.Transition                { return nil }
 func (m *mockSlotMgr) Dialer(id string) (func(context.Context) (net.Conn, error), error) {
 	if id != "sb1" {
@@ -60,7 +60,12 @@ func (m *mockSlotMgr) GatekeeperToken(id string) (secret.Secret, error) {
 
 func startTestUDSBackend(t *testing.T, expectedToken string) (string, func()) {
 	t.Helper()
-	sockPath := filepath.Join(t.TempDir(), "gatekeeper.sock")
+	sockDir, err := os.MkdirTemp("/tmp", "hspx-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	sockPath := filepath.Join(sockDir, "gk.sock")
 	ln, err := net.Listen("unix", sockPath)
 	if err != nil {
 		t.Fatal(err)
@@ -116,14 +121,14 @@ func TestProxyHTTPStripAndWebSocketClose1008(t *testing.T) {
 	p := New(&mockSlotMgr{
 		sockPath: sockPath,
 		token:    tok,
-		mode:     supervisorv1.ModeAutonomousAgent,
+		mode:     southboundv1.ModeAutonomousAgent,
 	})
 	ts := httptest.NewServer(p.Handler())
 	defer ts.Close()
 
 	// 1. HTTP request: verify inbound Authorization, Cookie, X-Harness-Spoof are stripped
 	// and gatekeeperToken + X-Harness-Role=app_locked are injected.
-	req, _ := http.NewRequest("GET", ts.URL+"/v1/sandboxes/sb1/proxy/echo?q=ok", nil)
+	req, _ := http.NewRequest("GET", ts.URL+"/v1/slots/sb1/proxy/echo?q=ok", nil)
 	req.Header.Set("Authorization", "Bearer caller-secret")
 	req.Header.Set("Cookie", "session=evil")
 	req.Header.Set("X-Harness-Spoof", "admin")
@@ -148,7 +153,7 @@ func TestProxyHTTPStripAndWebSocketClose1008(t *testing.T) {
 	}
 	defer conn.Close()
 
-	upgradeReq := "GET /v1/sandboxes/sb1/proxy/ws HTTP/1.1\r\n" +
+	upgradeReq := "GET /v1/slots/sb1/proxy/ws HTTP/1.1\r\n" +
 		"Host: localhost\r\n" +
 		"Upgrade: websocket\r\n" +
 		"Connection: Upgrade\r\n" +

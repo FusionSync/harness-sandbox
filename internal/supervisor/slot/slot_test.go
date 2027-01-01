@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	southboundv1 "github.com/FusionSync/harness-control/pkg/southbound/v1"
 	"github.com/harness-sandbox/harness-sandbox/internal/pkg/clock"
 	pkgmetrics "github.com/harness-sandbox/harness-sandbox/internal/pkg/metrics"
 	"github.com/harness-sandbox/harness-sandbox/internal/pkg/secret"
@@ -20,17 +21,16 @@ import (
 	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/procs"
 	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/sandbox"
 	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/storage"
-	"github.com/harness-sandbox/harness-sandbox/pkg/sdk/supervisorv1"
 )
 
 func TestStateMachineTransitions(t *testing.T) {
-	if err := ValidateTransition(supervisorv1.SlotFree, supervisorv1.SlotPreparing); err != nil {
+	if err := ValidateTransition(southboundv1.SlotFree, southboundv1.SlotPreparing); err != nil {
 		t.Fatalf("Free->Preparing should succeed: %v", err)
 	}
-	if err := ValidateTransition(supervisorv1.SlotFree, supervisorv1.SlotReady); !errors.Is(err, ErrInvalidTransition) {
+	if err := ValidateTransition(southboundv1.SlotFree, southboundv1.SlotReady); !errors.Is(err, ErrInvalidTransition) {
 		t.Fatalf("Free->Ready should fail with ErrInvalidTransition, got %v", err)
 	}
-	if err := ValidateTransition(supervisorv1.SlotStopping, supervisorv1.SlotReady); !errors.Is(err, ErrInvalidTransition) {
+	if err := ValidateTransition(southboundv1.SlotStopping, southboundv1.SlotReady); !errors.Is(err, ErrInvalidTransition) {
 		t.Fatalf("Stopping->Ready should fail, got %v", err)
 	}
 }
@@ -142,12 +142,12 @@ func (k *fakeKiller) WaitEmpty(_ context.Context, _ procs.Group) error { return 
 
 type fakeControl struct {
 	mu       sync.Mutex
-	snapshot supervisorv1.RuntimeSnapshot
+	snapshot southboundv1.RuntimeSnapshot
 	drained  bool
 	authBody []byte
 }
 
-func (c *fakeControl) RuntimeState(context.Context) (supervisorv1.RuntimeSnapshot, error) {
+func (c *fakeControl) RuntimeState(context.Context) (southboundv1.RuntimeSnapshot, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.snapshot, nil
@@ -159,10 +159,10 @@ func (c *fakeControl) Drain(context.Context) error {
 	c.mu.Unlock()
 	return nil
 }
-func (c *fakeControl) Forward(_ context.Context, action supervisorv1.ControlAction, body []byte) ([]byte, error) {
+func (c *fakeControl) Forward(_ context.Context, action southboundv1.ControlAction, body []byte) ([]byte, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if action == supervisorv1.ControlAuth {
+	if action == southboundv1.ControlAuth {
 		c.authBody = append([]byte(nil), body...)
 	}
 	return []byte(`{"ok":true}`), nil
@@ -190,9 +190,9 @@ func TestSlotManagerLifecycleAndRevoke(t *testing.T) {
 	mgr := NewManager(Deps{
 		Config: cfg,
 		Probe: probe.Result{
-			Level:        supervisorv1.IsolationL1,
+			Level:        southboundv1.IsolationL1,
 			Tier:         probe.TierR2,
-			AllowedModes: []supervisorv1.Mode{supervisorv1.ModeCloudHost, supervisorv1.ModeAutonomousAgent},
+			AllowedModes: []southboundv1.Mode{southboundv1.ModeCloudHost, southboundv1.ModeAutonomousAgent},
 		},
 		Storage: resolver,
 		Locker:  storage.NewDirLocker(),
@@ -212,17 +212,17 @@ func TestSlotManagerLifecycleAndRevoke(t *testing.T) {
 	})
 
 	ctx := context.Background()
-	s1, err := mgr.Ensure(ctx, supervisorv1.EnsureRequest{
-		SandboxID:  "sb-alpha",
+	s1, err := mgr.Ensure(ctx, southboundv1.EnsureRequest{
+		InstanceID: "sb-alpha",
 		Generation: 1,
-		Mode:       supervisorv1.ModeCloudHost,
-		Lease:      supervisorv1.Lease{Epoch: 10, Holder: "pod-1"},
-		Auth:       &supervisorv1.AuthInjection{ControlPlaneURL: "https://cp.example", AccessToken: "tok-secret"},
+		Mode:       southboundv1.ModeCloudHost,
+		Lease:      southboundv1.Lease{Epoch: 10, Holder: "pod-1"},
+		Auth:       &southboundv1.AuthInjection{ControlPlaneURL: "https://cp.example", AccessToken: "tok-secret"},
 	})
 	if err != nil {
 		t.Fatalf("Ensure: %v", err)
 	}
-	if s1.State != supervisorv1.SlotReady || s1.Index != 0 {
+	if s1.State != southboundv1.SlotReady || s1.Index != 0 {
 		t.Fatalf("unexpected slot: %+v", s1)
 	}
 
@@ -242,22 +242,22 @@ func TestSlotManagerLifecycleAndRevoke(t *testing.T) {
 	}
 
 	// Idempotent Ensure returns same slot.
-	s1Again, err := mgr.Ensure(ctx, supervisorv1.EnsureRequest{
-		SandboxID:  "sb-alpha",
+	s1Again, err := mgr.Ensure(ctx, southboundv1.EnsureRequest{
+		InstanceID: "sb-alpha",
 		Generation: 1,
-		Mode:       supervisorv1.ModeCloudHost,
-		Lease:      supervisorv1.Lease{Epoch: 10, Holder: "pod-1"},
+		Mode:       southboundv1.ModeCloudHost,
+		Lease:      southboundv1.Lease{Epoch: 10, Holder: "pod-1"},
 	})
 	if err != nil || s1Again.Index != s1.Index {
 		t.Fatalf("idempotent Ensure failed: %+v %v", s1Again, err)
 	}
 
 	// Stale epoch rejected.
-	if _, err := mgr.Ensure(ctx, supervisorv1.EnsureRequest{
-		SandboxID:  "sb-alpha",
+	if _, err := mgr.Ensure(ctx, southboundv1.EnsureRequest{
+		InstanceID: "sb-alpha",
 		Generation: 1,
-		Mode:       supervisorv1.ModeCloudHost,
-		Lease:      supervisorv1.Lease{Epoch: 9, Holder: "pod-old"},
+		Mode:       southboundv1.ModeCloudHost,
+		Lease:      southboundv1.Lease{Epoch: 9, Holder: "pod-old"},
 	}); !errors.Is(err, ErrStaleEpoch) {
 		t.Fatalf("expected ErrStaleEpoch, got %v", err)
 	}

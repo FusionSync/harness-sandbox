@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/harness-sandbox/harness-sandbox/pkg/sdk/supervisorv1"
+	southboundv1 "github.com/FusionSync/harness-control/pkg/southbound/v1"
 )
 
 // Optional path/timeout/TLS environment variable overrides.
@@ -39,9 +39,9 @@ func Defaults() Config {
 		ListenAddr:     ":8443",
 		APIAuth:        APIAuthBearer,
 		SlotsMax:       8,
-		DefaultMode:    supervisorv1.ModeCloudHost,
-		DefaultNetwork: supervisorv1.NetworkShared,
-		DefaultLimits: supervisorv1.Limits{
+		DefaultMode:    southboundv1.ModeCloudHost,
+		DefaultNetwork: southboundv1.NetworkShared,
+		DefaultLimits: southboundv1.Limits{
 			MemoryMiB: 1536,
 			CPUMilli:  1000,
 			Pids:      512,
@@ -124,10 +124,10 @@ func (EnvLoader) Load(environ []string) (Config, error) {
 		cfg.Paths.StorageRoot = v
 	}
 	if v := strings.TrimSpace(env[EnvMode]); v != "" {
-		cfg.DefaultMode = supervisorv1.Mode(v)
+		cfg.DefaultMode = southboundv1.Mode(v)
 	}
 	if v := strings.TrimSpace(env[EnvNetworkDefault]); v != "" {
-		cfg.DefaultNetwork = supervisorv1.NetworkMode(v)
+		cfg.DefaultNetwork = southboundv1.NetworkMode(v)
 	}
 	if v := strings.TrimSpace(env[EnvAllowLandlockFallback]); v != "" {
 		b, err := strconv.ParseBool(v)
@@ -198,12 +198,12 @@ func Validate(cfg Config) error {
 		return fmt.Errorf("config: slotsMax must be > 0, got %d", cfg.SlotsMax)
 	}
 	switch cfg.DefaultMode {
-	case supervisorv1.ModeCloudHost, supervisorv1.ModeAutonomousAgent, supervisorv1.ModeStandalonePair:
+	case southboundv1.ModeCloudHost, southboundv1.ModeAutonomousAgent, southboundv1.ModeStandalonePair:
 	default:
 		return fmt.Errorf("config: invalid defaultMode %q", cfg.DefaultMode)
 	}
 	switch cfg.DefaultNetwork {
-	case supervisorv1.NetworkShared, supervisorv1.NetworkIsolated:
+	case southboundv1.NetworkShared, southboundv1.NetworkIsolated:
 	default:
 		return fmt.Errorf("config: invalid defaultNetwork %q", cfg.DefaultNetwork)
 	}

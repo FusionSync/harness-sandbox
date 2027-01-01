@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	southboundv1 "github.com/FusionSync/harness-control/pkg/southbound/v1"
 	"github.com/harness-sandbox/harness-sandbox/internal/pkg/clock"
 	pkgmetrics "github.com/harness-sandbox/harness-sandbox/internal/pkg/metrics"
 	"github.com/harness-sandbox/harness-sandbox/internal/pkg/secret"
@@ -32,7 +33,6 @@ import (
 	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/sandbox"
 	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/slot"
 	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/storage"
-	"github.com/harness-sandbox/harness-sandbox/pkg/sdk/supervisorv1"
 )
 
 // slotRuntimeJS is a real Node 22 server run inside the outer bwrap sandbox
@@ -435,11 +435,11 @@ func TestStage2ContainerAttackSuite(t *testing.T) {
 		Probe:   probeRes,
 		Metrics: reg,
 		Auth:    api.NewBearerAuthenticator(rev.FromBytes([]byte(apiKey))),
-	}, supervisorv1.ModeCloudHost)
+	}, southboundv1.ModeCloudHost)
 
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
-	client := supervisorv1.NewHTTPClient(ts.URL, supervisorv1.WithBearerToken(apiKey))
+	client := southboundv1.NewHTTPClient(ts.URL, southboundv1.WithBearerToken(apiKey))
 
 	proxyJSON := func(method, sandboxID, path string, body any) (int, map[string]any) {
 		var r io.Reader
@@ -479,30 +479,30 @@ func TestStage2ContainerAttackSuite(t *testing.T) {
 	// =========================================================================
 	// [A2] Concurrently ensure Slot A and Slot B & verify HTTP + WS proxy
 	// =========================================================================
-	var ensA, ensB supervisorv1.EnsureResponse
+	var ensA, ensB southboundv1.EnsureResponse
 	var errA, errB error
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		ensA, errA = client.Ensure(ctx, supervisorv1.EnsureRequest{
-			SandboxID:  "slot-a",
+		ensA, errA = client.Ensure(ctx, southboundv1.EnsureRequest{
+			InstanceID: "slot-a",
 			Generation: 1,
-			Mode:       supervisorv1.ModeCloudHost,
-			Network:    supervisorv1.NetworkShared,
-			Lease:      supervisorv1.Lease{Epoch: 1, Holder: "pod-attack"},
-			Limits:     supervisorv1.Limits{MemoryMiB: 512, Pids: 12, TmpMiB: 64, HeapMiB: 256},
+			Mode:       southboundv1.ModeCloudHost,
+			Network:    southboundv1.NetworkShared,
+			Lease:      southboundv1.Lease{Epoch: 1, Holder: "pod-attack"},
+			Limits:     southboundv1.Limits{MemoryMiB: 512, Pids: 12, TmpMiB: 64, HeapMiB: 256},
 		})
 	}()
 	go func() {
 		defer wg.Done()
-		ensB, errB = client.Ensure(ctx, supervisorv1.EnsureRequest{
-			SandboxID:  "slot-b",
+		ensB, errB = client.Ensure(ctx, southboundv1.EnsureRequest{
+			InstanceID: "slot-b",
 			Generation: 1,
-			Mode:       supervisorv1.ModeCloudHost,
-			Network:    supervisorv1.NetworkShared,
-			Lease:      supervisorv1.Lease{Epoch: 1, Holder: "pod-attack"},
-			Limits:     supervisorv1.Limits{MemoryMiB: 512, Pids: 64, TmpMiB: 64, HeapMiB: 256},
+			Mode:       southboundv1.ModeCloudHost,
+			Network:    southboundv1.NetworkShared,
+			Lease:      southboundv1.Lease{Epoch: 1, Holder: "pod-attack"},
+			Limits:     southboundv1.Limits{MemoryMiB: 512, Pids: 64, TmpMiB: 64, HeapMiB: 256},
 		})
 	}()
 	wg.Wait()
@@ -664,9 +664,9 @@ func TestStage2ContainerAttackSuite(t *testing.T) {
 	verifyWSEcho(t, ts.URL, apiKey, "slot-b", "SLOT_B_SURVIVED")
 
 	// Also explicitly test DELETE ?force=true < 2s on a fresh slot-c.
-	_, err = client.Ensure(ctx, supervisorv1.EnsureRequest{
-		SandboxID: "slot-c", Generation: 1, Mode: supervisorv1.ModeCloudHost,
-		Network: supervisorv1.NetworkShared, Lease: supervisorv1.Lease{Epoch: 1, Holder: "pod-attack"},
+	_, err = client.Ensure(ctx, southboundv1.EnsureRequest{
+		InstanceID: "slot-c", Generation: 1, Mode: southboundv1.ModeCloudHost,
+		Network: southboundv1.NetworkShared, Lease: southboundv1.Lease{Epoch: 1, Holder: "pod-attack"},
 	})
 	if err != nil {
 		t.Fatalf("[A5] Ensure slot-c: %v", err)
@@ -710,7 +710,7 @@ func TestStage2ContainerAttackSuite(t *testing.T) {
 	if err != nil {
 		t.Fatalf("[A6] Slot B was falsely suspended while activeTerminals=1! err=%v", err)
 	}
-	if stB.State != supervisorv1.SlotBusy && stB.State != supervisorv1.SlotReady {
+	if stB.State != southboundv1.SlotBusy && stB.State != southboundv1.SlotReady {
 		t.Fatalf("[A6] unexpected Slot B state while busy: %s", stB.State)
 	}
 
@@ -734,18 +734,18 @@ func TestStage2ContainerAttackSuite(t *testing.T) {
 
 	// Re-Ensure Slot B -> MUST wake to Ready in < 1.5s with workspace file intact!
 	wakeStart := time.Now()
-	ensBWake, err := client.Ensure(ctx, supervisorv1.EnsureRequest{
-		SandboxID:  "slot-b",
+	ensBWake, err := client.Ensure(ctx, southboundv1.EnsureRequest{
+		InstanceID: "slot-b",
 		Generation: 2,
-		Mode:       supervisorv1.ModeCloudHost,
-		Network:    supervisorv1.NetworkShared,
-		Lease:      supervisorv1.Lease{Epoch: 2, Holder: "pod-attack"},
+		Mode:       southboundv1.ModeCloudHost,
+		Network:    southboundv1.NetworkShared,
+		Lease:      southboundv1.Lease{Epoch: 2, Holder: "pod-attack"},
 	})
 	wakeElapsed := time.Since(wakeStart)
 	if err != nil {
 		t.Fatalf("[A6] Wake Ensure slot-b failed: %v", err)
 	}
-	if ensBWake.State != supervisorv1.SlotReady {
+	if ensBWake.State != southboundv1.SlotReady {
 		t.Fatalf("[A6] Wake state = %s, want Ready", ensBWake.State)
 	}
 	if wakeElapsed >= 1500*time.Millisecond {
@@ -769,7 +769,7 @@ func dialProxyWS(t *testing.T, baseURL, apiKey, sandboxID string) (net.Conn, *bu
 		t.Fatalf("dial proxy ws: %v", err)
 	}
 	_, err = fmt.Fprintf(conn,
-		"GET /v1/sandboxes/%s/proxy/ws HTTP/1.1\r\n"+
+		"GET /v1/slots/%s/proxy/ws HTTP/1.1\r\n"+
 			"Host: localhost\r\n"+
 			"Authorization: Bearer %s\r\n"+
 			"Upgrade: websocket\r\n"+

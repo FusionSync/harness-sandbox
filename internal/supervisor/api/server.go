@@ -12,10 +12,10 @@ import (
 	"strings"
 	"time"
 
+	southboundv1 "github.com/FusionSync/harness-control/pkg/southbound/v1"
 	"github.com/harness-sandbox/harness-sandbox/internal/pkg/secret"
 	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/probe"
 	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/slot"
-	"github.com/harness-sandbox/harness-sandbox/pkg/sdk/supervisorv1"
 )
 
 // ErrUnauthenticated is returned by Authenticator when credentials are missing or invalid.
@@ -76,20 +76,20 @@ func (MTLSAuthenticator) Authenticate(r *http.Request) error {
 }
 
 type statusProvider interface {
-	Status(ctx context.Context, sandboxID string) (supervisorv1.SandboxStatus, error)
+	Status(ctx context.Context, instanceID string) (southboundv1.SlotStatus, error)
 }
 
-// HTTPServer implements Server for the supervisor northbound API.
+// HTTPServer implements Server for the supervisor southbound v1 API.
 type HTTPServer struct {
 	deps        Deps
-	defaultMode supervisorv1.Mode
+	defaultMode southboundv1.Mode
 	mux         *http.ServeMux
 }
 
-// NewServer constructs the northbound HTTP server.
-func NewServer(deps Deps, defaultMode supervisorv1.Mode) *HTTPServer {
+// NewServer constructs the southbound v1 HTTP server.
+func NewServer(deps Deps, defaultMode southboundv1.Mode) *HTTPServer {
 	if defaultMode == "" {
-		defaultMode = supervisorv1.ModeCloudHost
+		defaultMode = southboundv1.ModeCloudHost
 	}
 	s := &HTTPServer{
 		deps:        deps,
@@ -110,19 +110,19 @@ func (s *HTTPServer) registerRoutes() {
 	s.mux.HandleFunc("GET /healthz", s.handleHealthz)
 	s.mux.HandleFunc("GET /readyz", s.handleReadyz)
 
-	// Authenticated /v1 API.
-	s.mux.Handle("POST /v1/sandboxes", s.withAuth(http.HandlerFunc(s.handleEnsure)))
-	s.mux.Handle("GET /v1/sandboxes/{id}", s.withAuth(http.HandlerFunc(s.handleGet)))
-	s.mux.Handle("DELETE /v1/sandboxes/{id}", s.withAuth(http.HandlerFunc(s.handleDelete)))
-	s.mux.Handle("POST /v1/sandboxes/{id}/drain", s.withAuth(http.HandlerFunc(s.handleDrain)))
-	s.mux.Handle("POST /v1/sandboxes/{id}/control/{action}", s.withAuth(http.HandlerFunc(s.handleControl)))
+	// Authenticated /v1 southbound executor API (pkg/southbound/v1).
+	s.mux.Handle("POST /v1/slots", s.withAuth(http.HandlerFunc(s.handleEnsure)))
+	s.mux.Handle("GET /v1/slots/{id}", s.withAuth(http.HandlerFunc(s.handleGet)))
+	s.mux.Handle("DELETE /v1/slots/{id}", s.withAuth(http.HandlerFunc(s.handleDelete)))
+	s.mux.Handle("POST /v1/slots/{id}/drain", s.withAuth(http.HandlerFunc(s.handleDrain)))
+	s.mux.Handle("POST /v1/slots/{id}/control/{action}", s.withAuth(http.HandlerFunc(s.handleControl)))
 	s.mux.Handle("GET /v1/capacity", s.withAuth(http.HandlerFunc(s.handleCapacity)))
 	s.mux.Handle("GET /v1/metrics", s.withAuth(http.HandlerFunc(s.handleMetrics)))
 
 	// Data-plane proxy: ANY method + WebSocket Upgrade.
 	if s.deps.Proxy != nil {
-		s.mux.Handle("/v1/sandboxes/{id}/proxy", s.withAuth(s.deps.Proxy.Handler()))
-		s.mux.Handle("/v1/sandboxes/{id}/proxy/{path...}", s.withAuth(s.deps.Proxy.Handler()))
+		s.mux.Handle("/v1/slots/{id}/proxy", s.withAuth(s.deps.Proxy.Handler()))
+		s.mux.Handle("/v1/slots/{id}/proxy/{path...}", s.withAuth(s.deps.Proxy.Handler()))
 	}
 }
 
@@ -130,7 +130,7 @@ func (s *HTTPServer) withAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if s.deps.Auth != nil {
 			if err := s.deps.Auth.Authenticate(r); err != nil {
-				writeError(w, http.StatusUnauthorized, supervisorv1.ErrorCodeUnauthenticated, "unauthorized")
+				writeError(w, http.StatusUnauthorized, southboundv1.ErrorCodeUnauthenticated, "unauthorized")
 				return
 			}
 		}
@@ -167,10 +167,10 @@ func (s *HTTPServer) handleReadyz(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *HTTPServer) handleEnsure(w http.ResponseWriter, r *http.Request) {
-	var req supervisorv1.EnsureRequest
+	var req southboundv1.EnsureRequest
 	dec := json.NewDecoder(io.LimitReader(r.Body, 2<<20))
 	if err := dec.Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, supervisorv1.ErrorCodeConflict, "invalid json request body")
+		writeError(w, http.StatusBadRequest, southboundv1.ErrorCodeConflict, "invalid json request body")
 		return
 	}
 
@@ -180,12 +180,12 @@ func (s *HTTPServer) handleEnsure(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusOK, supervisorv1.EnsureResponse{
-		SandboxID:      sl.SandboxID,
+	writeJSON(w, http.StatusOK, southboundv1.EnsureResponse{
+		InstanceID:     sl.SandboxID,
 		Slot:           sl.Index,
 		State:          sl.State,
 		IsolationLevel: s.deps.Probe.Level,
-		ProxyBase:      fmt.Sprintf("/v1/sandboxes/%s/proxy", sl.SandboxID),
+		ProxyBase:      fmt.Sprintf("/v1/slots/%s/proxy", sl.SandboxID),
 	})
 }
 
@@ -203,11 +203,11 @@ func (s *HTTPServer) handleGet(w http.ResponseWriter, r *http.Request) {
 
 	sl, ok := s.deps.Slots.Get(id)
 	if !ok {
-		writeError(w, http.StatusNotFound, supervisorv1.ErrorCodeNotFound, "sandbox not found")
+		writeError(w, http.StatusNotFound, southboundv1.ErrorCodeNotFound, "slot not found")
 		return
 	}
-	writeJSON(w, http.StatusOK, supervisorv1.SandboxStatus{
-		SandboxID:      sl.SandboxID,
+	writeJSON(w, http.StatusOK, southboundv1.SlotStatus{
+		InstanceID:     sl.SandboxID,
 		Generation:     sl.Generation,
 		Slot:           sl.Index,
 		State:          sl.State,
@@ -222,7 +222,7 @@ func (s *HTTPServer) handleGet(w http.ResponseWriter, r *http.Request) {
 
 func (s *HTTPServer) handleDrain(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	var req supervisorv1.DrainRequest
+	var req southboundv1.DrainRequest
 	if r.Body != nil {
 		_ = json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req)
 	}
@@ -254,11 +254,11 @@ func (s *HTTPServer) handleDelete(w http.ResponseWriter, r *http.Request) {
 
 func (s *HTTPServer) handleControl(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	action := supervisorv1.ControlAction(r.PathValue("action"))
+	action := southboundv1.ControlAction(r.PathValue("action"))
 	switch action {
-	case supervisorv1.ControlAuth, supervisorv1.ControlBootstrap:
+	case southboundv1.ControlAuth, southboundv1.ControlBootstrap:
 	default:
-		writeError(w, http.StatusForbidden, supervisorv1.ErrorCodeModeRejected, "control action not allowed")
+		writeError(w, http.StatusForbidden, southboundv1.ErrorCodeModeRejected, "control action not allowed")
 		return
 	}
 
@@ -269,14 +269,14 @@ func (s *HTTPServer) handleControl(w http.ResponseWriter, r *http.Request) {
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, 2<<20))
 	if err != nil {
-		writeError(w, http.StatusBadRequest, supervisorv1.ErrorCodeInternal, "failed to read body")
+		writeError(w, http.StatusBadRequest, southboundv1.ErrorCodeInternal, "failed to read body")
 		return
 	}
 	defer secret.Zeroize(body)
 
 	out, err := ctrl.Forward(r.Context(), action, body)
 	if err != nil {
-		writeError(w, http.StatusBadGateway, supervisorv1.ErrorCodeInternal, err.Error())
+		writeError(w, http.StatusBadGateway, southboundv1.ErrorCodeInternal, err.Error())
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -299,21 +299,21 @@ func (s *HTTPServer) handleMetrics(w http.ResponseWriter, r *http.Request) {
 func writeMappedError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, slot.ErrNotFound):
-		writeError(w, http.StatusNotFound, supervisorv1.ErrorCodeNotFound, err.Error())
+		writeError(w, http.StatusNotFound, southboundv1.ErrorCodeNotFound, err.Error())
 	case errors.Is(err, slot.ErrStaleEpoch):
-		writeError(w, http.StatusConflict, supervisorv1.ErrorCodeStaleEpoch, err.Error())
+		writeError(w, http.StatusConflict, southboundv1.ErrorCodeStaleEpoch, err.Error())
 	case errors.Is(err, slot.ErrConflict), errors.Is(err, slot.ErrInvalidTransition):
-		writeError(w, http.StatusConflict, supervisorv1.ErrorCodeConflict, err.Error())
+		writeError(w, http.StatusConflict, southboundv1.ErrorCodeConflict, err.Error())
 	case errors.Is(err, slot.ErrNoCapacity):
-		writeError(w, http.StatusServiceUnavailable, supervisorv1.ErrorCodeNoCapacity, err.Error())
+		writeError(w, http.StatusServiceUnavailable, southboundv1.ErrorCodeNoCapacity, err.Error())
 	case errors.Is(err, slot.ErrDraining), errors.Is(err, slot.ErrNotReady):
-		writeError(w, http.StatusServiceUnavailable, supervisorv1.ErrorCodeDraining, err.Error())
+		writeError(w, http.StatusServiceUnavailable, southboundv1.ErrorCodeDraining, err.Error())
 	case errors.Is(err, slot.ErrInvalidMount), errors.Is(err, slot.ErrInvalidSandboxID):
-		writeError(w, http.StatusBadRequest, supervisorv1.ErrorCodeInvalidMount, err.Error())
+		writeError(w, http.StatusBadRequest, southboundv1.ErrorCodeInvalidMount, err.Error())
 	case errors.Is(err, slot.ErrModeRejected):
-		writeError(w, http.StatusForbidden, supervisorv1.ErrorCodeModeRejected, err.Error())
+		writeError(w, http.StatusForbidden, southboundv1.ErrorCodeModeRejected, err.Error())
 	default:
-		writeError(w, http.StatusInternalServerError, supervisorv1.ErrorCodeInternal, err.Error())
+		writeError(w, http.StatusInternalServerError, southboundv1.ErrorCodeInternal, err.Error())
 	}
 }
 
@@ -323,6 +323,6 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-func writeError(w http.ResponseWriter, status int, code supervisorv1.ErrorCode, msg string) {
-	writeJSON(w, status, supervisorv1.Error{Code: code, Message: msg})
+func writeError(w http.ResponseWriter, status int, code southboundv1.ErrorCode, msg string) {
+	writeJSON(w, status, southboundv1.Error{Code: code, Message: msg})
 }

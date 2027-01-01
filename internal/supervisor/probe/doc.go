@@ -6,6 +6,6 @@
 // landlock-run --probe; pasta --version.
 //
 // Output: Result, exported via /v1/capacity.isolationLevel and /readyz reasons.
-// Allowed deps: config, pkg/sdk/supervisorv1, internal/pkg/**.
+// Allowed deps: config, pkg/southbound/v1, internal/pkg/**.
 // Forbidden: slot, proxy, api.
 package probe

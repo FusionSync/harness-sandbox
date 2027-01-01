@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	southboundv1 "github.com/FusionSync/harness-control/pkg/southbound/v1"
 	"github.com/harness-sandbox/harness-sandbox/internal/pkg/clock"
 	"github.com/harness-sandbox/harness-sandbox/internal/pkg/ids"
 	pkgmetrics "github.com/harness-sandbox/harness-sandbox/internal/pkg/metrics"
@@ -29,7 +30,6 @@ import (
 	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/resources"
 	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/sandbox"
 	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/storage"
-	"github.com/harness-sandbox/harness-sandbox/pkg/sdk/supervisorv1"
 )
 
 // ProxyStatsFunc is an optional callback wired by cmd/harness-supervisor so
@@ -72,9 +72,9 @@ type slotEntry struct {
 	sandboxID      string
 	generation     int64
 	state          State
-	mode           supervisorv1.Mode
-	network        supervisorv1.NetworkMode
-	limits         supervisorv1.Limits
+	mode           southboundv1.Mode
+	network        southboundv1.NetworkMode
+	limits         southboundv1.Limits
 	leaseEpoch     int64
 	leaseHolder    string
 	lockDir        string
@@ -86,7 +86,7 @@ type slotEntry struct {
 	netnsCloser    io.Closer
 	startedAt      time.Time
 	lastActiveAt   time.Time
-	lastRuntime    supervisorv1.RuntimeSnapshot
+	lastRuntime    southboundv1.RuntimeSnapshot
 	lastCPU        time.Duration
 	hasLastCPU     bool
 
@@ -219,11 +219,11 @@ func (m *SlotManager) Transitions() <-chan Transition {
 }
 
 // Ensure idempotently ensures sandboxID is running in a slot.
-func (m *SlotManager) Ensure(ctx context.Context, req supervisorv1.EnsureRequest) (Slot, error) {
+func (m *SlotManager) Ensure(ctx context.Context, req southboundv1.EnsureRequest) (Slot, error) {
 	if m.podDraining.Load() {
 		return Slot{}, ErrDraining
 	}
-	if err := ids.ValidateSandboxID(ids.SandboxID(req.SandboxID)); err != nil {
+	if err := ids.ValidateSandboxID(ids.SandboxID(req.InstanceID)); err != nil {
 		return Slot{}, fmt.Errorf("%w: %v", ErrInvalidSandboxID, err)
 	}
 
@@ -238,11 +238,11 @@ func (m *SlotManager) Ensure(ctx context.Context, req supervisorv1.EnsureRequest
 	network := req.Network
 	if network == "" {
 		network = m.deps.Config.DefaultNetwork
-		if mode == supervisorv1.ModeAutonomousAgent && m.deps.Probe.NetnsAvailable {
-			network = supervisorv1.NetworkIsolated
+		if mode == southboundv1.ModeAutonomousAgent && m.deps.Probe.NetnsAvailable {
+			network = southboundv1.NetworkIsolated
 		}
 	}
-	if network == supervisorv1.NetworkIsolated && !m.deps.Probe.NetnsAvailable {
+	if network == southboundv1.NetworkIsolated && !m.deps.Probe.NetnsAvailable {
 		return Slot{}, fmt.Errorf("%w: isolated network requested but pasta is unavailable", ErrModeRejected)
 	}
 
@@ -251,9 +251,9 @@ func (m *SlotManager) Ensure(ctx context.Context, req supervisorv1.EnsureRequest
 
 	for {
 		m.mu.Lock()
-		if existing, ok := m.bySandbox[req.SandboxID]; ok {
+		if existing, ok := m.bySandbox[req.InstanceID]; ok {
 			switch existing.state {
-			case supervisorv1.SlotReady, supervisorv1.SlotBusy:
+			case southboundv1.SlotReady, southboundv1.SlotBusy:
 				if req.Generation != 0 && req.Generation < existing.generation {
 					m.mu.Unlock()
 					return Slot{}, fmt.Errorf("%w: generation %d < %d", ErrConflict, req.Generation, existing.generation)
@@ -267,14 +267,14 @@ func (m *SlotManager) Ensure(ctx context.Context, req supervisorv1.EnsureRequest
 				}
 				if req.Idle.SuspendAfterSeconds > 0 {
 					if judge, ok := m.deps.IdleJudge.(*FourSignalIdleJudge); ok {
-						judge.SetSuspendAfter(req.SandboxID, time.Duration(req.Idle.SuspendAfterSeconds)*time.Second)
+						judge.SetSuspendAfter(req.InstanceID, time.Duration(req.Idle.SuspendAfterSeconds)*time.Second)
 					}
 				}
 				snap := snapshotEntry(existing)
 				m.mu.Unlock()
 				return snap, nil
 
-			case supervisorv1.SlotPreparing, supervisorv1.SlotStarting:
+			case southboundv1.SlotPreparing, southboundv1.SlotStarting:
 				readyCh := existing.readyCh
 				m.mu.Unlock()
 				select {
@@ -287,7 +287,7 @@ func (m *SlotManager) Ensure(ctx context.Context, req supervisorv1.EnsureRequest
 					return Slot{}, ctx.Err()
 				}
 
-			case supervisorv1.SlotDraining, supervisorv1.SlotStopping, supervisorv1.SlotRevoking, supervisorv1.SlotFailed:
+			case southboundv1.SlotDraining, southboundv1.SlotStopping, southboundv1.SlotRevoking, southboundv1.SlotFailed:
 				freedCh := existing.freedCh
 				m.mu.Unlock()
 				select {
@@ -315,9 +315,9 @@ func (m *SlotManager) Ensure(ctx context.Context, req supervisorv1.EnsureRequest
 		now := m.deps.Clock.Now()
 		entry := &slotEntry{
 			index:          slotIdx,
-			sandboxID:      req.SandboxID,
+			sandboxID:      req.InstanceID,
 			generation:     req.Generation,
-			state:          supervisorv1.SlotFree,
+			state:          southboundv1.SlotFree,
 			mode:           mode,
 			network:        network,
 			limits:         limits,
@@ -330,12 +330,12 @@ func (m *SlotManager) Ensure(ctx context.Context, req supervisorv1.EnsureRequest
 			readyCh:        make(chan struct{}),
 			freedCh:        make(chan struct{}),
 		}
-		if err := m.transitionLocked(entry, supervisorv1.SlotPreparing, "ensure"); err != nil {
+		if err := m.transitionLocked(entry, southboundv1.SlotPreparing, "ensure"); err != nil {
 			m.mu.Unlock()
 			return Slot{}, err
 		}
 		m.slots[slotIdx] = entry
-		m.bySandbox[req.SandboxID] = entry
+		m.bySandbox[req.InstanceID] = entry
 		m.refreshMetricsLocked()
 		m.mu.Unlock()
 
@@ -350,7 +350,7 @@ func (m *SlotManager) Ensure(ctx context.Context, req supervisorv1.EnsureRequest
 
 		if req.Idle.SuspendAfterSeconds > 0 {
 			if judge, ok := m.deps.IdleJudge.(*FourSignalIdleJudge); ok {
-				judge.SetSuspendAfter(req.SandboxID, time.Duration(req.Idle.SuspendAfterSeconds)*time.Second)
+				judge.SetSuspendAfter(req.InstanceID, time.Duration(req.Idle.SuspendAfterSeconds)*time.Second)
 			}
 		}
 
@@ -362,18 +362,18 @@ func (m *SlotManager) Ensure(ctx context.Context, req supervisorv1.EnsureRequest
 	}
 }
 
-func (m *SlotManager) startSlot(ctx context.Context, entry *slotEntry, req supervisorv1.EnsureRequest, startTime time.Time) error {
+func (m *SlotManager) startSlot(ctx context.Context, entry *slotEntry, req southboundv1.EnsureRequest, startTime time.Time) error {
 	// 1. Resolve & prepare mounts.
 	mounts := req.Mounts
 	if len(mounts) == 0 {
-		mounts = []supervisorv1.Mount{
-			{Kind: supervisorv1.MountDSHHome, Source: filepath.Join("sandboxes", req.SandboxID, "dsh-home")},
-			{Kind: supervisorv1.MountWorkspace, Source: filepath.Join("sandboxes", req.SandboxID, "workspace")},
+		mounts = []southboundv1.Mount{
+			{Kind: southboundv1.MountAppHome, Source: filepath.Join("sandboxes", req.InstanceID, "dsh-home")},
+			{Kind: southboundv1.MountWorkspace, Source: filepath.Join("sandboxes", req.InstanceID, "workspace")},
 		}
 	}
 	plans := make([]storage.MountPlan, 0, len(mounts))
 	for _, mt := range mounts {
-		plan, err := m.deps.Storage.Resolve(req.SandboxID, mt)
+		plan, err := m.deps.Storage.Resolve(req.InstanceID, mt)
 		if err != nil {
 			return fmt.Errorf("%w: %v", ErrInvalidMount, err)
 		}
@@ -384,10 +384,10 @@ func (m *SlotManager) startSlot(ctx context.Context, entry *slotEntry, req super
 	}
 
 	// 2. Acquire fencing storage lock.
-	lockDir := filepath.Join(m.deps.Config.Paths.StorageRoot, "sandboxes", req.SandboxID)
+	lockDir := filepath.Join(m.deps.Config.Paths.StorageRoot, "sandboxes", req.InstanceID)
 	entry.lockDir = lockDir
 	lf := storage.LockFile{
-		SandboxID:  req.SandboxID,
+		SandboxID:  req.InstanceID,
 		Holder:     req.Lease.Holder,
 		Epoch:      req.Lease.Epoch,
 		Generation: req.Generation,
@@ -454,7 +454,7 @@ func (m *SlotManager) startSlot(ctx context.Context, entry *slotEntry, req super
 	}
 
 	m.mu.Lock()
-	if err := m.transitionLocked(entry, supervisorv1.SlotStarting, "spawning"); err != nil {
+	if err := m.transitionLocked(entry, southboundv1.SlotStarting, "spawning"); err != nil {
 		m.mu.Unlock()
 		_ = pipeR.Close()
 		_ = pipeW.Close()
@@ -493,7 +493,7 @@ func (m *SlotManager) startSlot(ctx context.Context, entry *slotEntry, req super
 	}
 
 	// 10. Attach per-slot pasta netns if isolated.
-	if entry.network == supervisorv1.NetworkIsolated && m.deps.Netns != nil && m.deps.Netns.Available() {
+	if entry.network == southboundv1.NetworkIsolated && m.deps.Netns != nil && m.deps.Netns.Available() {
 		closer, err := m.deps.Netns.Attach(ctx, entry.group.PID, sandbox.EgressPolicy{
 			DenyCIDRs: []string{"169.254.169.254/32"},
 		})
@@ -518,7 +518,7 @@ func (m *SlotManager) startSlot(ctx context.Context, entry *slotEntry, req super
 			return fmt.Errorf("slot: marshal auth injection: %w", err)
 		}
 		defer secret.Zeroize(authRaw)
-		if _, err := ctrl.Forward(ctx, supervisorv1.ControlAuth, authRaw); err != nil {
+		if _, err := ctrl.Forward(ctx, southboundv1.ControlAuth, authRaw); err != nil {
 			return fmt.Errorf("slot: inject auth: %w", err)
 		}
 	}
@@ -526,7 +526,7 @@ func (m *SlotManager) startSlot(ctx context.Context, entry *slotEntry, req super
 	// 13. Transition Starting -> Ready.
 	m.mu.Lock()
 	entry.lastActiveAt = m.deps.Clock.Now()
-	err = m.transitionLocked(entry, supervisorv1.SlotReady, "uds-ready")
+	err = m.transitionLocked(entry, southboundv1.SlotReady, "uds-ready")
 	m.refreshMetricsLocked()
 	m.mu.Unlock()
 	if err != nil {
@@ -597,11 +597,11 @@ func (m *SlotManager) cleanupFailedSlot(ctx context.Context, entry *slotEntry, r
 	_ = os.Remove(entry.hostSocketPath)
 
 	m.mu.Lock()
-	if CanTransition(entry.state, supervisorv1.SlotFailed) {
-		_ = m.transitionLocked(entry, supervisorv1.SlotFailed, reason)
+	if CanTransition(entry.state, southboundv1.SlotFailed) {
+		_ = m.transitionLocked(entry, southboundv1.SlotFailed, reason)
 	}
-	if CanTransition(entry.state, supervisorv1.SlotFree) {
-		_ = m.transitionLocked(entry, supervisorv1.SlotFree, "cleanup")
+	if CanTransition(entry.state, southboundv1.SlotFree) {
+		_ = m.transitionLocked(entry, southboundv1.SlotFree, "cleanup")
 	}
 	m.releaseEntryLocked(entry)
 	m.mu.Unlock()
@@ -618,30 +618,30 @@ func (m *SlotManager) Get(sandboxID string) (Slot, bool) {
 	return snapshotEntry(e), true
 }
 
-// Status returns the full wire SandboxStatus including live usage and runtime snapshot.
-func (m *SlotManager) Status(ctx context.Context, sandboxID string) (supervisorv1.SandboxStatus, error) {
+// Status returns the full wire SlotStatus including live usage and runtime snapshot.
+func (m *SlotManager) Status(ctx context.Context, sandboxID string) (southboundv1.SlotStatus, error) {
 	m.mu.Lock()
 	e, ok := m.bySandbox[sandboxID]
 	if !ok {
 		m.mu.Unlock()
-		return supervisorv1.SandboxStatus{}, ErrNotFound
+		return southboundv1.SlotStatus{}, ErrNotFound
 	}
 	snap := snapshotEntry(e)
 	ctrl := e.ctrl
 	rt := e.lastRuntime
 	m.mu.Unlock()
 
-	var usage supervisorv1.Usage
+	var usage southboundv1.Usage
 	if m.deps.Resources != nil {
 		if u, err := m.deps.Resources.Usage(ctx, snap.Index); err == nil {
-			usage = supervisorv1.Usage{
+			usage = southboundv1.Usage{
 				MemoryBytes: u.MemoryBytes,
 				Pids:        u.Pids,
 				CPUSeconds:  u.CPU.Seconds(),
 			}
 		}
 	}
-	if ctrl != nil && (snap.State == supervisorv1.SlotReady || snap.State == supervisorv1.SlotBusy) {
+	if ctrl != nil && (snap.State == southboundv1.SlotReady || snap.State == southboundv1.SlotBusy) {
 		qCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
 		if liveRT, err := ctrl.RuntimeState(qCtx); err == nil {
 			rt = liveRT
@@ -649,8 +649,8 @@ func (m *SlotManager) Status(ctx context.Context, sandboxID string) (supervisorv
 		cancel()
 	}
 
-	return supervisorv1.SandboxStatus{
-		SandboxID:      snap.SandboxID,
+	return southboundv1.SlotStatus{
+		InstanceID:     snap.SandboxID,
 		Generation:     snap.Generation,
 		Slot:           snap.Index,
 		State:          snap.State,
@@ -688,7 +688,7 @@ func (m *SlotManager) Drain(ctx context.Context, sandboxID string, deadline time
 		m.mu.Unlock()
 		return ErrNotFound
 	}
-	if entry.state == supervisorv1.SlotDraining || entry.state == supervisorv1.SlotStopping {
+	if entry.state == southboundv1.SlotDraining || entry.state == southboundv1.SlotStopping {
 		freedCh := entry.freedCh
 		m.mu.Unlock()
 		select {
@@ -698,7 +698,7 @@ func (m *SlotManager) Drain(ctx context.Context, sandboxID string, deadline time
 			return ctx.Err()
 		}
 	}
-	if err := m.transitionLocked(entry, supervisorv1.SlotDraining, "drain"); err != nil {
+	if err := m.transitionLocked(entry, southboundv1.SlotDraining, "drain"); err != nil {
 		m.mu.Unlock()
 		return err
 	}
@@ -733,7 +733,7 @@ func (m *SlotManager) Drain(ctx context.Context, sandboxID string, deadline time
 stopPhase:
 	m.mu.Lock()
 	// Check if a concurrent Revoke already took over this entry.
-	if entry.state == supervisorv1.SlotRevoking || entry.state == supervisorv1.SlotFree {
+	if entry.state == southboundv1.SlotRevoking || entry.state == southboundv1.SlotFree {
 		freedCh := entry.freedCh
 		m.mu.Unlock()
 		select {
@@ -743,7 +743,7 @@ stopPhase:
 			return ctx.Err()
 		}
 	}
-	if err := m.transitionLocked(entry, supervisorv1.SlotStopping, "drain-complete"); err != nil {
+	if err := m.transitionLocked(entry, southboundv1.SlotStopping, "drain-complete"); err != nil {
 		m.mu.Unlock()
 		return err
 	}
@@ -763,8 +763,8 @@ stopPhase:
 	m.teardownResources(stopCtx, entry)
 
 	m.mu.Lock()
-	if CanTransition(entry.state, supervisorv1.SlotFree) {
-		_ = m.transitionLocked(entry, supervisorv1.SlotFree, "stopped")
+	if CanTransition(entry.state, southboundv1.SlotFree) {
+		_ = m.transitionLocked(entry, southboundv1.SlotFree, "stopped")
 	}
 	m.releaseEntryLocked(entry)
 	m.mu.Unlock()
@@ -782,7 +782,7 @@ func (m *SlotManager) Revoke(ctx context.Context, sandboxID string) error {
 		m.mu.Unlock()
 		return ErrNotFound
 	}
-	if entry.state == supervisorv1.SlotRevoking {
+	if entry.state == southboundv1.SlotRevoking {
 		freedCh := entry.freedCh
 		m.mu.Unlock()
 		select {
@@ -792,7 +792,7 @@ func (m *SlotManager) Revoke(ctx context.Context, sandboxID string) error {
 			return ctx.Err()
 		}
 	}
-	if err := m.transitionLocked(entry, supervisorv1.SlotRevoking, "revoke"); err != nil {
+	if err := m.transitionLocked(entry, southboundv1.SlotRevoking, "revoke"); err != nil {
 		m.mu.Unlock()
 		return err
 	}
@@ -812,7 +812,7 @@ func (m *SlotManager) Revoke(ctx context.Context, sandboxID string) error {
 		_ = m.deps.Killer.Kill(entry.group)
 		if err := m.deps.Killer.WaitEmpty(revokeCtx, entry.group); err != nil {
 			m.deps.Logger.Warn("slot revoke WaitEmpty exceeded deadline",
-				"sandboxId", sandboxID, "slot", entry.index, "err", err)
+				"instanceId", sandboxID, "slot", entry.index, "err", err)
 		}
 	}
 
@@ -821,12 +821,12 @@ func (m *SlotManager) Revoke(ctx context.Context, sandboxID string) error {
 	elapsed := m.deps.Clock.Now().Sub(start)
 	if elapsed > 1500*time.Millisecond {
 		m.deps.Logger.Warn("slot revoke exceeded 1.5s alert threshold",
-			"sandboxId", sandboxID, "slot", entry.index, "elapsed", elapsed)
+			"instanceId", sandboxID, "slot", entry.index, "elapsed", elapsed)
 	}
 
 	m.mu.Lock()
-	if CanTransition(entry.state, supervisorv1.SlotFree) {
-		_ = m.transitionLocked(entry, supervisorv1.SlotFree, "revoked")
+	if CanTransition(entry.state, southboundv1.SlotFree) {
+		_ = m.transitionLocked(entry, southboundv1.SlotFree, "revoked")
 	}
 	m.releaseEntryLocked(entry)
 	m.mu.Unlock()
@@ -868,7 +868,7 @@ func (m *SlotManager) Control(sandboxID string) (ControlClient, error) {
 	if !ok {
 		return nil, ErrNotFound
 	}
-	if e.state != supervisorv1.SlotReady && e.state != supervisorv1.SlotBusy {
+	if e.state != southboundv1.SlotReady && e.state != southboundv1.SlotBusy {
 		return nil, fmt.Errorf("%w: state=%s", ErrNotReady, e.state)
 	}
 	return e.ctrl, nil
@@ -882,7 +882,7 @@ func (m *SlotManager) Dialer(sandboxID string) (func(ctx context.Context) (net.C
 	if !ok {
 		return nil, ErrNotFound
 	}
-	if e.state != supervisorv1.SlotReady && e.state != supervisorv1.SlotBusy {
+	if e.state != southboundv1.SlotReady && e.state != southboundv1.SlotBusy {
 		return nil, fmt.Errorf("%w: state=%s", ErrNotReady, e.state)
 	}
 	sockPath := e.hostSocketPath
@@ -900,14 +900,14 @@ func (m *SlotManager) GatekeeperToken(sandboxID string) (secret.Secret, error) {
 	if !ok {
 		return secret.Secret{}, ErrNotFound
 	}
-	if e.state != supervisorv1.SlotReady && e.state != supervisorv1.SlotBusy {
+	if e.state != southboundv1.SlotReady && e.state != southboundv1.SlotBusy {
 		return secret.Secret{}, fmt.Errorf("%w: state=%s", ErrNotReady, e.state)
 	}
 	return e.secrets.GatekeeperToken, nil
 }
 
 // Capacity computes current supervisor capacity and watermarks.
-func (m *SlotManager) Capacity() supervisorv1.Capacity {
+func (m *SlotManager) Capacity() southboundv1.Capacity {
 	m.mu.Lock()
 	used := len(m.bySandbox)
 	total := len(m.slots)
@@ -921,7 +921,7 @@ func (m *SlotManager) Capacity() supervisorv1.Capacity {
 	if warm < 0 {
 		warm = 0
 	}
-	return supervisorv1.Capacity{
+	return southboundv1.Capacity{
 		SlotsTotal:           total,
 		SlotsUsed:            used,
 		SlotsWarm:            warm,
@@ -974,7 +974,7 @@ func (m *SlotManager) CheckIdleOnce(ctx context.Context) {
 	m.mu.Lock()
 	candidates := make([]*slotEntry, 0, len(m.bySandbox))
 	for _, e := range m.bySandbox {
-		if e.state == supervisorv1.SlotReady || e.state == supervisorv1.SlotBusy {
+		if e.state == southboundv1.SlotReady || e.state == southboundv1.SlotBusy {
 			candidates = append(candidates, e)
 		}
 	}
@@ -984,7 +984,7 @@ func (m *SlotManager) CheckIdleOnce(ctx context.Context) {
 	statsFnPtr := m.proxyStats.Load()
 
 	for _, entry := range candidates {
-		var rt supervisorv1.RuntimeSnapshot
+		var rt southboundv1.RuntimeSnapshot
 		if entry.ctrl != nil {
 			qCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
 			if s, err := entry.ctrl.RuntimeState(qCtx); err == nil {
@@ -1021,11 +1021,11 @@ func (m *SlotManager) CheckIdleOnce(ctx context.Context) {
 		entry.lastRuntime = rt
 		if busy {
 			entry.lastActiveAt = now
-			if entry.state == supervisorv1.SlotReady {
-				_ = m.transitionLocked(entry, supervisorv1.SlotBusy, "active")
+			if entry.state == southboundv1.SlotReady {
+				_ = m.transitionLocked(entry, southboundv1.SlotBusy, "active")
 			}
-		} else if entry.state == supervisorv1.SlotBusy {
-			_ = m.transitionLocked(entry, supervisorv1.SlotReady, "idle")
+		} else if entry.state == southboundv1.SlotBusy {
+			_ = m.transitionLocked(entry, southboundv1.SlotReady, "idle")
 		}
 		if lastByteAt.IsZero() {
 			lastByteAt = entry.lastActiveAt
@@ -1062,7 +1062,7 @@ func (m *SlotManager) handleBreach(ctx context.Context, b resources.Breach) {
 		return
 	}
 	m.deps.Logger.Warn("resource breach detected; revoking slot",
-		"sandboxId", sandboxID, "slot", b.Slot, "kind", b.Kind,
+		"instanceId", sandboxID, "slot", b.Slot, "kind", b.Kind,
 		"memBytes", b.Usage.MemoryBytes, "pids", b.Usage.Pids)
 	go func() {
 		_ = m.Revoke(ctx, sandboxID)
@@ -1073,7 +1073,7 @@ func (m *SlotManager) handleExit(ctx context.Context, ev procs.ExitEvent) {
 	m.mu.Lock()
 	var victim *slotEntry
 	for _, e := range m.bySandbox {
-		if e.group.PID == ev.PID && (e.state == supervisorv1.SlotReady || e.state == supervisorv1.SlotBusy) {
+		if e.group.PID == ev.PID && (e.state == southboundv1.SlotReady || e.state == southboundv1.SlotBusy) {
 			victim = e
 			break
 		}
@@ -1083,7 +1083,7 @@ func (m *SlotManager) handleExit(ctx context.Context, ev procs.ExitEvent) {
 		return
 	}
 	m.deps.Logger.Warn("slot root process exited unexpectedly; cleaning up",
-		"sandboxId", victim.sandboxID, "slot", victim.index, "pid", ev.PID, "code", ev.ExitCode)
+		"instanceId", victim.sandboxID, "slot", victim.index, "pid", ev.PID, "code", ev.ExitCode)
 	go func() {
 		_ = m.Revoke(ctx, victim.sandboxID)
 	}()
@@ -1140,15 +1140,15 @@ func (m *SlotManager) refreshMetricsLocked() {
 	m.mSlotsWarm.Set(float64(warm), nil)
 
 	stateCounts := map[State]int{
-		supervisorv1.SlotFree:      warm,
-		supervisorv1.SlotPreparing: 0,
-		supervisorv1.SlotStarting:  0,
-		supervisorv1.SlotReady:     0,
-		supervisorv1.SlotBusy:      0,
-		supervisorv1.SlotDraining:  0,
-		supervisorv1.SlotStopping:  0,
-		supervisorv1.SlotRevoking:  0,
-		supervisorv1.SlotFailed:    0,
+		southboundv1.SlotFree:      warm,
+		southboundv1.SlotPreparing: 0,
+		southboundv1.SlotStarting:  0,
+		southboundv1.SlotReady:     0,
+		southboundv1.SlotBusy:      0,
+		southboundv1.SlotDraining:  0,
+		southboundv1.SlotStopping:  0,
+		southboundv1.SlotRevoking:  0,
+		southboundv1.SlotFailed:    0,
 	}
 	activeTurns := 0
 	for _, e := range m.bySandbox {
@@ -1179,7 +1179,7 @@ func snapshotEntry(e *slotEntry) Slot {
 	}
 }
 
-func mergeLimits(def, req supervisorv1.Limits) supervisorv1.Limits {
+func mergeLimits(def, req southboundv1.Limits) southboundv1.Limits {
 	out := def
 	if req.MemoryMiB > 0 {
 		out.MemoryMiB = req.MemoryMiB
@@ -1199,7 +1199,7 @@ func mergeLimits(def, req supervisorv1.Limits) supervisorv1.Limits {
 	return out
 }
 
-func collectExistingPatches(paths config.Paths, mode supervisorv1.Mode) []string {
+func collectExistingPatches(paths config.Paths, mode southboundv1.Mode) []string {
 	var candidates []string
 	if paths.BasePatch != "" {
 		candidates = append(candidates, paths.BasePatch)

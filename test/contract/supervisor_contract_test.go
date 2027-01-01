@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	southboundv1 "github.com/FusionSync/harness-control/pkg/southbound/v1"
 	"github.com/harness-sandbox/harness-sandbox/internal/pkg/clock"
 	pkgmetrics "github.com/harness-sandbox/harness-sandbox/internal/pkg/metrics"
 	"github.com/harness-sandbox/harness-sandbox/internal/pkg/secret"
@@ -32,7 +33,6 @@ import (
 	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/sandbox"
 	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/slot"
 	"github.com/harness-sandbox/harness-sandbox/internal/supervisor/storage"
-	"github.com/harness-sandbox/harness-sandbox/pkg/sdk/supervisorv1"
 )
 
 // inProcessSlotSpawner simulates spawning a slot by starting a real Unix domain
@@ -106,7 +106,7 @@ func (s *inProcessSlotSpawner) Spawn(_ context.Context, spec procs.SpawnSpec) (p
 			mu.Lock()
 			d := draining
 			mu.Unlock()
-			_ = json.NewEncoder(w).Encode(supervisorv1.RuntimeSnapshot{
+			_ = json.NewEncoder(w).Encode(southboundv1.RuntimeSnapshot{
 				ActiveTurns:     0,
 				ActiveTerminals: 0,
 				Draining:        d,
@@ -206,7 +206,11 @@ func (s *inProcessSlotSpawner) Kill(g procs.Group) error {
 func (s *inProcessSlotSpawner) WaitEmpty(_ context.Context, _ procs.Group) error { return nil }
 
 func TestSupervisorV1ContractRoundTrip(t *testing.T) {
-	tmp := t.TempDir()
+	tmp, err := os.MkdirTemp("/tmp", "hsup-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(tmp) })
 	cfg := config.Defaults()
 	cfg.SlotsMax = 4
 	cfg.Paths.StorageRoot = filepath.Join(tmp, "storage")
@@ -222,9 +226,9 @@ func TestSupervisorV1ContractRoundTrip(t *testing.T) {
 	reg := pkgmetrics.NewRegistry()
 	rev := secret.NewRevealer()
 	probeRes := probe.Result{
-		Level:        supervisorv1.IsolationL1,
+		Level:        southboundv1.IsolationL1,
 		Tier:         probe.TierR2,
-		AllowedModes: []supervisorv1.Mode{supervisorv1.ModeCloudHost, supervisorv1.ModeAutonomousAgent},
+		AllowedModes: []southboundv1.Mode{southboundv1.ModeCloudHost, southboundv1.ModeAutonomousAgent},
 	}
 
 	slotMgr := slot.NewManager(slot.Deps{
@@ -250,32 +254,32 @@ func TestSupervisorV1ContractRoundTrip(t *testing.T) {
 		Probe:   probeRes,
 		Metrics: reg,
 		Auth:    api.NewBearerAuthenticator(rev.FromBytes([]byte(apiKey))),
-	}, supervisorv1.ModeCloudHost)
+	}, southboundv1.ModeCloudHost)
 
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
 	// Unauthenticated client rejected with 401.
-	unauthClient := supervisorv1.NewHTTPClient(ts.URL)
+	unauthClient := southboundv1.NewHTTPClient(ts.URL)
 	if _, err := unauthClient.Capacity(context.Background()); err == nil {
 		t.Fatal("expected unauthenticated error")
 	}
 
-	client := supervisorv1.NewHTTPClient(ts.URL, supervisorv1.WithBearerToken(apiKey))
+	client := southboundv1.NewHTTPClient(ts.URL, southboundv1.WithBearerToken(apiKey))
 	ctx := context.Background()
 
 	// 1. Ensure sandbox.
-	ens, err := client.Ensure(ctx, supervisorv1.EnsureRequest{
-		SandboxID:  "sb-contract-1",
+	ens, err := client.Ensure(ctx, southboundv1.EnsureRequest{
+		InstanceID: "sb-contract-1",
 		Generation: 1,
-		Mode:       supervisorv1.ModeCloudHost,
-		Lease:      supervisorv1.Lease{Epoch: 5, Holder: "pod-contract"},
-		Auth:       &supervisorv1.AuthInjection{ControlPlaneURL: "https://cp.local", AccessToken: "access-123"},
+		Mode:       southboundv1.ModeCloudHost,
+		Lease:      southboundv1.Lease{Epoch: 5, Holder: "pod-contract"},
+		Auth:       &southboundv1.AuthInjection{ControlPlaneURL: "https://cp.local", AccessToken: "access-123"},
 	})
 	if err != nil {
 		t.Fatalf("Ensure: %v", err)
 	}
-	if ens.State != supervisorv1.SlotReady || ens.IsolationLevel != supervisorv1.IsolationL1 {
+	if ens.State != southboundv1.SlotReady || ens.IsolationLevel != southboundv1.IsolationL1 {
 		t.Fatalf("unexpected EnsureResponse: %+v", ens)
 	}
 
@@ -284,7 +288,7 @@ func TestSupervisorV1ContractRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Get: %v", err)
 	}
-	if st.State != supervisorv1.SlotReady || st.LeaseEpoch != 5 {
+	if st.State != southboundv1.SlotReady || st.LeaseEpoch != 5 {
 		t.Fatalf("unexpected status: %+v", st)
 	}
 	capResp, err := client.Capacity(ctx)
@@ -296,7 +300,7 @@ func TestSupervisorV1ContractRoundTrip(t *testing.T) {
 	}
 
 	// 3. Control bootstrap forwarding.
-	ctrlOut, err := client.Control(ctx, "sb-contract-1", supervisorv1.ControlBootstrap, json.RawMessage(`{"sessionId":"s1"}`))
+	ctrlOut, err := client.Control(ctx, "sb-contract-1", southboundv1.ControlBootstrap, json.RawMessage(`{"sessionId":"s1"}`))
 	if err != nil {
 		t.Fatalf("Control bootstrap: %v", err)
 	}
@@ -324,7 +328,7 @@ func TestSupervisorV1ContractRoundTrip(t *testing.T) {
 	}
 	defer wsConn.Close()
 	_, err = fmt.Fprintf(wsConn,
-		"GET /v1/sandboxes/sb-contract-1/proxy/ws HTTP/1.1\r\n"+
+		"GET /v1/slots/sb-contract-1/proxy/ws HTTP/1.1\r\n"+
 			"Host: localhost\r\n"+
 			"Authorization: Bearer %s\r\n"+
 			"Upgrade: websocket\r\n"+
