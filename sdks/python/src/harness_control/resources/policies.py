@@ -119,13 +119,11 @@ def _register_capability_payload(
 
 def _issue_ticket_payload(
     node_id: str,
-    domain: str | None,
+    domain: str,
     session_id: str | None,
     ttl_seconds: int | None,
 ) -> dict[str, Any]:
-    payload: dict[str, Any] = {"nodeId": node_id}
-    if domain is not None:
-        payload["domain"] = domain
+    payload: dict[str, Any] = {"nodeId": node_id, "domain": domain}
     if session_id is not None:
         payload["sessionId"] = session_id
     if ttl_seconds is not None:
@@ -284,12 +282,12 @@ class PoliciesResource(SyncResource):
         self,
         node_id: str,
         *,
-        domain: str | None = None,
+        domain: str,
         session_id: str | None = None,
         ttl_seconds: int | None = None,
         accept_language: str | None = None,
     ) -> PolicyTicket:
-        """POST /v1/policy/ticket — issue a short-lived Ed25519 signed policy ticket."""
+        """POST /v1/policy/ticket — issue a short-lived Ed25519 signed policy ticket for an explicit domain."""
         data = self._client._request(
             "POST",
             "/v1/policy/ticket",
@@ -445,12 +443,12 @@ class AsyncPoliciesResource(AsyncResource):
         self,
         node_id: str,
         *,
-        domain: str | None = None,
+        domain: str,
         session_id: str | None = None,
         ttl_seconds: int | None = None,
         accept_language: str | None = None,
     ) -> PolicyTicket:
-        """POST /v1/policy/ticket — issue a short-lived Ed25519 signed policy ticket."""
+        """POST /v1/policy/ticket — issue a short-lived Ed25519 signed policy ticket for an explicit domain."""
         data = await self._client._request(
             "POST",
             "/v1/policy/ticket",

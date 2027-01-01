@@ -412,6 +412,7 @@ def test_live_sync_full_lifecycle_and_i18n(live_control_url: str) -> None:
         assert ticket.public_key
         assert ticket.claims.node_id == node_id
         assert ticket.claims.is_owner is True
+        assert ticket.claims.domain_claims.get("pep") == "dsh-gatekeeper"
 
         assert client.policies.delete(rule.id).ok is True
 

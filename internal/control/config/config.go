@@ -4,16 +4,17 @@ import "time"
 
 // Config is the immutable harness-control v2 configuration.
 type Config struct {
-	ListenAddr     string
-	PublicBaseURL  string
-	DB             DBConfig
-	Redis          RedisConfig
-	Auth           AuthConfig
-	Relays         RelaySeedConfig
-	Supervisor     SupervisorConfig
-	CompatPrefixes []string      // e.g. ["/client"]; empty disables compat
-	WakeHoldTTL    time.Duration // default 30s
-	WakeRetryAfter time.Duration // default 1500ms
+	ListenAddr         string
+	PublicBaseURL      string
+	DB                 DBConfig
+	Redis              RedisConfig
+	Auth               AuthConfig
+	Relays             RelaySeedConfig
+	Supervisor         SupervisorConfig
+	CompatPrefixes     []string      // e.g. ["/client"]; empty disables compat
+	WakeHoldTTL        time.Duration // default 30s
+	WakeRetryAfter     time.Duration // default 1500ms
+	EnableDSHExtension bool          // HARNESS_ENABLE_DSH_EXTENSION (default true)
 }
 
 // DBConfig configures PostgreSQL 16 (production) or pure-Go SQLite (dev/tests).

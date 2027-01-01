@@ -38,6 +38,7 @@ type Deps struct {
 	Signal          *signal.Hub
 	Instances       *instance.Service
 	Hosts           *instance.HostRegistry
+	I18n            *ctli18n.Catalog
 	SupervisorToken string
 	CompatPrefixes  []string
 	Readiness       ReadinessChecker
@@ -56,7 +57,11 @@ func NewServer(deps Deps) *Server {
 	gin.SetMode(gin.ReleaseMode)
 	r := gin.New()
 	r.Use(gin.Recovery())
-	r.Use(ctli18n.Middleware())
+	if deps.I18n != nil {
+		r.Use(deps.I18n.Middleware())
+	} else {
+		r.Use(ctli18n.Middleware())
+	}
 
 	s := &Server{
 		deps:     deps,
@@ -314,8 +319,16 @@ func mapDomainErr(c *gin.Context, err error) {
 		writeLocalizedErr(c, http.StatusBadRequest, "bad_request", "err.external_password", nil, err.Error())
 	case errors.Is(err, mesh.ErrDeviceNetIDMismatch):
 		writeLocalizedErr(c, http.StatusBadRequest, "bad_request", "err.device_net_id_mismatch", nil, err.Error())
+	case errors.Is(err, policy.ErrDomainRequired):
+		writeLocalizedErr(c, http.StatusBadRequest, "validation_error", "err.policy_domain_required", nil, err.Error())
 	case errors.Is(err, policy.ErrInvalidRule):
-		writeLocalizedErr(c, http.StatusBadRequest, "bad_request", "err.policy_invalid_rule", nil, err.Error())
+		if detail := strings.TrimSpace(strings.TrimPrefix(err.Error(), policy.ErrInvalidRule.Error()+":")); detail != "" && detail != err.Error() {
+			writeLocalizedErr(c, http.StatusBadRequest, "bad_request", "err.policy_invalid_rule_detail", map[string]any{"Detail": detail}, err.Error())
+		} else {
+			writeLocalizedErr(c, http.StatusBadRequest, "bad_request", "err.policy_invalid_rule", nil, err.Error())
+		}
+	case errors.Is(err, instance.ErrUnsupportedProvider):
+		writeLocalizedErr(c, http.StatusBadRequest, "bad_request", "err.unsupported_provider", nil, err.Error())
 	case errors.Is(err, mesh.ErrInvalidInput):
 		writeLocalizedErr(c, http.StatusBadRequest, "bad_request", "err.bad_request", nil, err.Error())
 	case errors.Is(err, mesh.ErrBadProof):

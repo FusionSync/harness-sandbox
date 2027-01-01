@@ -327,6 +327,7 @@ test(
       assert.equal(ticket.ticket.split('.').length, 3);
       assert.equal(ticket.claims.node_id, nodeId);
       assert.equal(ticket.claims.is_owner, true);
+      assert.equal(ticket.claims.domain_claims?.pep, 'dsh-gatekeeper');
 
       assert.equal((await client.policies.delete(rule.id)).ok, true);
 

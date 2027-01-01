@@ -489,6 +489,7 @@ export interface PolicyTicketClaims {
   deny?: string[];
   conditions?: PolicyConditions;
   rules?: PolicyTicketActionRule[];
+  domain_claims?: Record<string, unknown>;
   sub?: string;
   jti?: string;
   iat?: number;
@@ -497,7 +498,7 @@ export interface PolicyTicketClaims {
 
 export interface IssuePolicyTicketRequest {
   nodeId: string;
-  domain?: string;
+  domain: string;
   sessionId?: string;
   ttlSeconds?: number;
 }

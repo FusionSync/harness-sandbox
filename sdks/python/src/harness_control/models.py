@@ -381,6 +381,7 @@ class PolicyTicketClaims(HarnessModel):
     deny: list[str] = Field(default_factory=list)
     conditions: PolicyConditions = Field(default_factory=PolicyConditions)
     rules: list[PolicyTicketActionRule] = Field(default_factory=list)
+    domain_claims: dict[str, Any] = Field(default_factory=dict)
     sub: str | None = None
     jti: str | None = None
     iat: int | None = None

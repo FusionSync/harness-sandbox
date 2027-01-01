@@ -156,4 +156,25 @@ func TestAPII18nErrorMessagesAndCapabilities(t *testing.T) {
 	if defLabel != "Connect Peer" {
 		t.Fatalf("missing Accept-Language should default to English, got %q", defLabel)
 	}
+
+	// DSH extension capabilities are also localized dynamically via extension i18n registration
+	_, enDshLabel, _ := findCap(enCaps, "dsh", "route:terminal/*")
+	_, zhDshLabel, _ := findCap(zhCaps, "dsh", "route:terminal/*")
+	if enDshLabel != "Interactive Terminals" || zhDshLabel != "交互式终端" {
+		t.Fatalf("DSH extension capability localization mismatch: en=%q zh=%q", enDshLabel, zhDshLabel)
+	}
+
+	// 4. POST /v1/policy/ticket missing domain returns localized 400 in en-US and zh-CN
+	st, enMissingDom := doJSONWithLang(t, http.MethodPost, base+"/v1/policy/ticket", adminTok, "en-US", map[string]any{
+		"nodeId": "01950000-0000-7000-8000-000000000001",
+	})
+	if st != http.StatusBadRequest || enMissingDom["message"] != "Policy domain is required." {
+		t.Fatalf("en-US missing ticket domain mismatch: %d %v", st, enMissingDom)
+	}
+	st, zhMissingDom := doJSONWithLang(t, http.MethodPost, base+"/v1/policy/ticket", adminTok, "zh-CN", map[string]any{
+		"nodeId": "01950000-0000-7000-8000-000000000001",
+	})
+	if st != http.StatusBadRequest || zhMissingDom["message"] != "策略域（domain）为必填项。" {
+		t.Fatalf("zh-CN missing ticket domain mismatch: %d %v", st, zhMissingDom)
+	}
 }

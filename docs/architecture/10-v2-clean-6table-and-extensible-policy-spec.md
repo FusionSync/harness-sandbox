@@ -38,18 +38,21 @@ The append-only partitioned audit table `connection_records` intentionally omits
 
 ---
 
-## 3. Extensible Policy Center & Four Decision Invariants
+## 3. Three-Layer Capability Module, Callback & Policy Architecture
 
-- **Source Precedence**: `admin (100) > external (50) > owner (10)`. A lower-priority source cannot modify or delete a rule authored by a higher-priority source.
-- **Four Decision Invariants**:
-  1. Filter non-expired rules (`expires_at IS NULL OR expires_at > now`) matching `domain`, `subject`, `resource`, and `action` (exact match, `*`, or prefix wildcard such as `route:terminal/*`).
-  2. **Deny always overrides**: any matching `deny` rule rejects the request and returns `extra.reason` from the highest-priority deny source.
-  3. If no `deny` rule matches and `owner_id == uid`, the resource owner is allowed by default.
-  4. Non-owners default to deny; when one or more `allow` rules match, `conditions` (`paths`, `readonly`, `session_id`) are reduced to their **strictest intersection** (an empty intersection fails closed).
-- **Dynamic Policy Capability Registry**:
-  - Pre-registers built-in domains: `mesh` (`connect`, `signal`, `relay`, `*`), `compute` (`wake`, `lifecycle`, `proxy`, `*`), and `dsh` (`route:api/session/*`, `route:terminal/*`, `route:sidebar/files/read`, `route:sidebar/files/write`, `route:sidebar/git`, `*`).
-  - Exposes `GET/POST /v1/policy/capabilities` so new plugins or application domains can register capability dictionaries at runtime.
-  - Exposes `POST /v1/policy/ticket` to evaluate effective domain rules for a target node and sign a short-lived Ed25519 JWT ticket for offline enforcement by remote DSH Gatekeeper PEPs.
+`harness-control` enforces a strict three-layer separation with **zero cross-module leakage**:
+
+1. **Layer 1 — Pure Domain-Agnostic Policy Base (`internal/control/policy/`)**:
+   - `policy.NewRegistry()` starts completely empty (zero hardcoded `mesh`, `compute`, or `dsh` business rules or defaults).
+   - Enforces source precedence (`admin=100 > external=50 > owner=10`), expiration filtering (`expires_at IS NULL OR expires_at > now`), Deny-Overrides (`extra.reason` from highest-priority deny source), and strictest `conditions` intersection (`paths`, `readonly`, `session_id`; empty intersection fails closed).
+   - Defines the `policy.DomainHandler` callback interface (`ValidateRule`, `Evaluate(ctx, req, next)`, `EnrichTicket`) with an embeddable `BaseDomainHandler`.
+   - `POST /v1/policy/ticket` requires an explicit non-empty `domain` (returns localized `400` if omitted), runs the owning module's `EnrichTicket` hook when present, and signs a short-lived Ed25519 JWT for offline PEP verification.
+2. **Layer 2 — Core Built-In Go Capability Modules**:
+   - **`internal/control/mesh` (`policy.go`)**: owns the `"mesh"` capability catalog (`*`, `connect`, `signal`, `relay`) and `meshDomainHandler` (action/resource validation, archived-node check, same-owner implicit mesh peering, and mesh ticket claim enrichment).
+   - **`internal/control/instance` (`policy.go` + `ProviderRegistry`)**: owns the `"compute"` capability catalog (`*`, `create`, `start`, `stop`, `wake`, `lifecycle`, `proxy`, `delete`) and `computeDomainHandler` (same-owner implicit instance access, rule validation, ticket enrichment). The core `instance` package depends only on the generic `Provider` interface and `ProviderRegistry` — zero `dsh-home` or `SandboxSlotProvider` hardcoding.
+3. **Layer 3 — Pluggable Extensions & External Runtime Plugins**:
+   - **`internal/control/extensions/dsh/`**: encapsulates all `harness-control`-side DSH/Supervisor semantics (`"dsh"` capability catalog, `dshDomainHandler` route/path/readonly validation and Gatekeeper PEP ticket claim enrichment, embedded `en`/`zh-CN` capability catalogs registered into `i18n.Catalog`, and `SandboxSlotProvider` registered as `"sandbox_slot"` into `instance.ProviderRegistry`). Controlled cleanly via `HARNESS_ENABLE_DSH_EXTENSION` (default `true`; setting `false` boots a pure `mesh` + `compute` + `policy` base with zero `dsh` domain or provider).
+   - **External Runtime Plugins (`POST /v1/policy/capabilities`)**: idempotent upsert by domain. External plugins (such as `packages/harness-mesh/harness-gatekeeper`'s `registerDshPolicyCapabilities(baseUrl, token)`) can register capability domains dynamically at runtime with no Go `DomainHandler`, automatically falling back to the generic base evaluator + wildcard matching.
 
 ---
 
@@ -63,4 +66,4 @@ Full OpenAPI 3.1 contract: [`api/openapi/control-v1.yaml`](../../api/openapi/con
 4. **Relays**: `GET|POST /v1/relays`, `PATCH|DELETE /v1/relays/:id`
 5. **Connections**: `GET /v1/connections`, `POST /v1/connections/report`
 6. **Instances & Hosts**: `GET|POST /v1/instances`, `GET|DELETE /v1/instances/:id`, `POST /v1/instances/:id/{start,suspend,stop}`, `ANY /v1/instances/:id/proxy/*path`, `GET /v1/hosts`, `POST /v1/hosts/{register,heartbeat}`
-7. **Policies**: `GET|POST /v1/policies`, `DELETE /v1/policies/:id`, `GET|POST /v1/policy/capabilities`, `POST /v1/policy/ticket`
+7. **Policies**: `GET|POST /v1/policies`, `PATCH|DELETE /v1/policies/:id`, `GET|POST /v1/policy/capabilities`, `POST /v1/policy/ticket`

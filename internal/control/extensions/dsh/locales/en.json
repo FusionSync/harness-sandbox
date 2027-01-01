@@ -1,0 +1,15 @@
+{
+  "cap.domain.dsh.description": "Fine-grained DSH Gatekeeper PEP routes and workspace capabilities",
+  "cap.dsh.*.label": "Full DSH Access",
+  "cap.dsh.*.description": "Full DSH application access",
+  "cap.dsh.route:api/session/*.label": "Agent Session APIs",
+  "cap.dsh.route:api/session/*.description": "Access DSH agent session APIs",
+  "cap.dsh.route:terminal/*.label": "Interactive Terminals",
+  "cap.dsh.route:terminal/*.description": "Open and interact with DSH PTY terminals",
+  "cap.dsh.route:sidebar/files/read.label": "Read Workspace Files",
+  "cap.dsh.route:sidebar/files/read.description": "Read workspace files via sidebar",
+  "cap.dsh.route:sidebar/files/write.label": "Write Workspace Files",
+  "cap.dsh.route:sidebar/files/write.description": "Write or modify workspace files via sidebar",
+  "cap.dsh.route:sidebar/git.label": "Workspace Git Access",
+  "cap.dsh.route:sidebar/git.description": "Access sidebar Git status and operations"
+}

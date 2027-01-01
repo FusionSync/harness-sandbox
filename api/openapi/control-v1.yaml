@@ -441,21 +441,44 @@ paths:
           description: Policy rule deleted
   /v1/policy/capabilities:
     get:
-      summary: List registered permission domains and capability dictionaries (mesh, compute, dsh, custom)
+      summary: List registered permission domains and capability dictionaries (core modules, extensions, and dynamic plugins)
       responses:
         "200":
           description: Capability registry
     post:
-      summary: Dynamically register or extend an application permission domain (admin)
+      summary: Idempotently register or extend a capability domain dictionary at runtime (admin)
       responses:
         "200":
           description: Domain capabilities registered
   /v1/policy/ticket:
     post:
-      summary: Issue short-lived Ed25519 signed policy ticket for remote DSH Gatekeeper PEP
+      summary: Issue short-lived Ed25519 signed policy ticket for an explicit capability domain PEP
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [nodeId, domain]
+              properties:
+                nodeId:
+                  type: string
+                  format: uuid
+                domain:
+                  type: string
+                  minLength: 1
+                  maxLength: 64
+                sessionId:
+                  type: string
+                ttlSeconds:
+                  type: integer
       responses:
         "200":
           description: Signed policy ticket issued
+        "400":
+          description: Validation error (missing or invalid domain/nodeId)
+        "403":
+          description: No allowed actions in domain for target node
 
 components:
   securitySchemes:

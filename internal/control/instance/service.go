@@ -80,7 +80,7 @@ type wakeFlight struct {
 type Service struct {
 	db            *gorm.DB
 	leases        lease.Store
-	providers     map[string]Provider
+	providers     *ProviderRegistry
 	hosts         *HostRegistry
 	mesh          *mesh.Service
 	policy        *policy.Engine
@@ -101,18 +101,19 @@ type Service struct {
 
 // Config configures instance.Service.
 type Config struct {
-	DB            *gorm.DB
-	Leases        lease.Store
-	Hosts         *HostRegistry
-	Providers     map[string]Provider
-	Mesh          *mesh.Service
-	Policy        *policy.Engine
-	Hub           *signal.Hub
-	PublicBaseURL string
-	LeaseTTL      time.Duration
-	WakeHoldTTL   time.Duration
-	WakeRetry     time.Duration
-	Clock         clock.Clock
+	DB               *gorm.DB
+	Leases           lease.Store
+	Hosts            *HostRegistry
+	ProviderRegistry *ProviderRegistry
+	Providers        map[string]Provider // optional convenience entries registered into ProviderRegistry
+	Mesh             *mesh.Service
+	Policy           *policy.Engine
+	Hub              *signal.Hub
+	PublicBaseURL    string
+	LeaseTTL         time.Duration
+	WakeHoldTTL      time.Duration
+	WakeRetry        time.Duration
+	Clock            clock.Clock
 }
 
 // NewService constructs an instance.Service and registers its WakeHook + OnReady flush on mesh.Service.
@@ -133,20 +134,18 @@ func NewService(cfg Config) *Service {
 	if cfg.Leases == nil {
 		cfg.Leases = lease.NewMemoryStore(clk)
 	}
-	if cfg.Providers == nil {
-		cfg.Providers = map[string]Provider{}
+	reg := cfg.ProviderRegistry
+	if reg == nil {
+		reg = NewProviderRegistry()
 	}
-	if _, ok := cfg.Providers[store.ProviderK8sContainer]; !ok {
-		cfg.Providers[store.ProviderK8sContainer] = NewReservedProvider(store.ProviderK8sContainer)
-	}
-	if _, ok := cfg.Providers[store.ProviderCloudVM]; !ok {
-		cfg.Providers[store.ProviderCloudVM] = NewReservedProvider(store.ProviderCloudVM)
+	for name, prov := range cfg.Providers {
+		reg.Register(name, prov)
 	}
 
 	s := &Service{
 		db:            cfg.DB,
 		leases:        cfg.Leases,
-		providers:     cfg.Providers,
+		providers:     reg,
 		hosts:         cfg.Hosts,
 		mesh:          cfg.Mesh,
 		policy:        cfg.Policy,
@@ -166,6 +165,16 @@ func NewService(cfg Config) *Service {
 		s.mesh.OnReady(s.handleNodeReady)
 	}
 	return s
+}
+
+// Providers returns the pluggable ProviderRegistry used by this Service.
+func (s *Service) Providers() *ProviderRegistry {
+	return s.providers
+}
+
+// RegisterProvider registers a pluggable compute runtime provider by name.
+func (s *Service) RegisterProvider(name string, p Provider) {
+	s.providers.Register(name, p)
 }
 
 // SetOnCloseProxy installs a callback to immediately sever live proxy streams/WS on instance stop/delete.
@@ -193,8 +202,8 @@ func (s *Service) Create(ctx context.Context, p auth.Principal, in CreateInput) 
 	if provider == "" {
 		provider = store.ProviderSandboxSlot
 	}
-	if _, ok := s.providers[provider]; !ok {
-		return InstanceView{}, fmt.Errorf("unsupported provider %q", provider)
+	if _, ok := s.providers.Get(provider); !ok {
+		return InstanceView{}, fmt.Errorf("%w: %s", ErrUnsupportedProvider, provider)
 	}
 	desired := strings.TrimSpace(in.DesiredState)
 	if desired == "" {
@@ -291,7 +300,7 @@ func (s *Service) Start(ctx context.Context, p auth.Principal, id uuid.UUID) (In
 	if err != nil {
 		return InstanceView{}, err
 	}
-	if err := s.authorize(ctx, p, inst, "lifecycle"); err != nil {
+	if err := s.authorizeAny(ctx, p, inst, ActionStart, ActionLifecycle); err != nil {
 		return InstanceView{}, err
 	}
 	_, updated, err := s.ensureRunning(ctx, p.UserID, inst)
@@ -307,10 +316,10 @@ func (s *Service) Suspend(ctx context.Context, p auth.Principal, id uuid.UUID) (
 	if err != nil {
 		return InstanceView{}, err
 	}
-	if err := s.authorize(ctx, p, inst, "lifecycle"); err != nil {
+	if err := s.authorizeAny(ctx, p, inst, ActionSuspend, ActionLifecycle); err != nil {
 		return InstanceView{}, err
 	}
-	if prov, ok := s.providers[inst.Provider]; ok && inst.ProviderRef != "" {
+	if prov, ok := s.providers.Get(inst.Provider); ok && inst.ProviderRef != "" {
 		if err := prov.Suspend(ctx, inst); err != nil {
 			return InstanceView{}, err
 		}
@@ -338,10 +347,10 @@ func (s *Service) Stop(ctx context.Context, p auth.Principal, id uuid.UUID) (Ins
 	if err != nil {
 		return InstanceView{}, err
 	}
-	if err := s.authorize(ctx, p, inst, "lifecycle"); err != nil {
+	if err := s.authorizeAny(ctx, p, inst, ActionStop, ActionLifecycle); err != nil {
 		return InstanceView{}, err
 	}
-	if prov, ok := s.providers[inst.Provider]; ok && inst.ProviderRef != "" {
+	if prov, ok := s.providers.Get(inst.Provider); ok && inst.ProviderRef != "" {
 		if err := prov.Stop(ctx, inst); err != nil {
 			return InstanceView{}, err
 		}
@@ -374,12 +383,12 @@ func (s *Service) Delete(ctx context.Context, p auth.Principal, id uuid.UUID) er
 	if err != nil {
 		return err
 	}
-	if err := s.authorize(ctx, p, inst, "lifecycle"); err != nil {
+	if err := s.authorizeAny(ctx, p, inst, ActionDelete, ActionLifecycle); err != nil {
 		return err
 	}
 
 	s.closeProxy(id)
-	if prov, ok := s.providers[inst.Provider]; ok && inst.ProviderRef != "" {
+	if prov, ok := s.providers.Get(inst.Provider); ok && inst.ProviderRef != "" {
 		_ = prov.Revoke(ctx, inst)
 	}
 	s.releaseLease(ctx, id)
@@ -398,12 +407,12 @@ func (s *Service) ResolveOrWakeForProxy(ctx context.Context, p auth.Principal, i
 	if err != nil {
 		return "", err
 	}
-	if err := s.authorize(ctx, p, inst, "proxy"); err != nil {
+	if err := s.authorize(ctx, p, inst, ActionProxy); err != nil {
 		return "", err
 	}
-	prov, ok := s.providers[inst.Provider]
+	prov, ok := s.providers.Get(inst.Provider)
 	if !ok {
-		return "", fmt.Errorf("unsupported provider %q", inst.Provider)
+		return "", fmt.Errorf("%w: %s", ErrUnsupportedProvider, inst.Provider)
 	}
 	if inst.Phase == store.PhaseRunning && inst.ProviderRef != "" {
 		if base, err := prov.ResolveProxyBase(inst); err == nil {
@@ -423,9 +432,9 @@ func (s *Service) ResolveOrWakeForProxy(ctx context.Context, p auth.Principal, i
 // ensureRunning acquires a single-writer lease, increments instances.lease_epoch via DB CAS,
 // boots the slot on the provider, and updates provider_ref + phase='running'.
 func (s *Service) ensureRunning(ctx context.Context, actorID uuid.UUID, inst store.Instance) (Placement, store.Instance, error) {
-	prov, ok := s.providers[inst.Provider]
+	prov, ok := s.providers.Get(inst.Provider)
 	if !ok {
-		return Placement{}, store.Instance{}, fmt.Errorf("unsupported provider %q", inst.Provider)
+		return Placement{}, store.Instance{}, fmt.Errorf("%w: %s", ErrUnsupportedProvider, inst.Provider)
 	}
 
 	holder := "control-" + store.NewUUIDv7().String()[:8]
@@ -624,7 +633,7 @@ func (s *Service) authorize(ctx context.Context, p auth.Principal, inst store.In
 	}
 	dec, err := s.policy.Evaluate(ctx, policy.EvalRequest{
 		SubjectID:    p.UserID,
-		Domain:       "compute",
+		Domain:       PolicyDomain,
 		ResourceType: store.PolicyResourceInstance,
 		ResourceID:   inst.ID.String(),
 		OwnerID:      inst.OwnerID,
@@ -635,6 +644,39 @@ func (s *Service) authorize(ctx context.Context, p auth.Principal, inst store.In
 	}
 	if !dec.Allowed {
 		return fmt.Errorf("%w: %s", ErrForbidden, dec.Reason)
+	}
+	return nil
+}
+
+func (s *Service) authorizeAny(ctx context.Context, p auth.Principal, inst store.Instance, actions ...string) error {
+	if p.IsAdmin() {
+		return nil
+	}
+	var allowed bool
+	var lastReason string
+	for _, action := range actions {
+		dec, err := s.policy.Evaluate(ctx, policy.EvalRequest{
+			SubjectID:    p.UserID,
+			Domain:       PolicyDomain,
+			ResourceType: store.PolicyResourceInstance,
+			ResourceID:   inst.ID.String(),
+			OwnerID:      inst.OwnerID,
+			Action:       action,
+		})
+		if err != nil {
+			return err
+		}
+		if dec.ExplicitDeny {
+			return fmt.Errorf("%w: %s", ErrForbidden, dec.Reason)
+		}
+		if dec.Allowed {
+			allowed = true
+		} else {
+			lastReason = dec.Reason
+		}
+	}
+	if !allowed {
+		return fmt.Errorf("%w: %s", ErrForbidden, lastReason)
 	}
 	return nil
 }

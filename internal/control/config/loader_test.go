@@ -13,6 +13,34 @@ func TestDefaultsAndValidate(t *testing.T) {
 	if cfg.DB.Driver != "sqlite" {
 		t.Fatalf("expected default sqlite driver, got %q", cfg.DB.Driver)
 	}
+	if !cfg.EnableDSHExtension {
+		t.Fatal("expected EnableDSHExtension default to be true")
+	}
+}
+
+func TestLoadFromDSHExtensionToggle(t *testing.T) {
+	cfg, err := LoadFrom(func(k string) (string, bool) {
+		if k == "HARNESS_ENABLE_DSH_EXTENSION" {
+			return "false", true
+		}
+		return "", false
+	})
+	if err != nil {
+		t.Fatalf("LoadFrom(HARNESS_ENABLE_DSH_EXTENSION=false): %v", err)
+	}
+	if cfg.EnableDSHExtension {
+		t.Fatal("expected EnableDSHExtension=false")
+	}
+
+	_, err = LoadFrom(func(k string) (string, bool) {
+		if k == "HARNESS_ENABLE_DSH_EXTENSION" {
+			return "not-a-bool", true
+		}
+		return "", false
+	})
+	if err == nil {
+		t.Fatal("expected error for invalid HARNESS_ENABLE_DSH_EXTENSION")
+	}
 }
 
 func TestLoadFromEnvOverrides(t *testing.T) {

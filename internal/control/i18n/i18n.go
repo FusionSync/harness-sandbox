@@ -3,6 +3,8 @@ package i18n
 import (
 	"embed"
 	"encoding/json"
+	"fmt"
+	"io/fs"
 	"strings"
 	"sync"
 
@@ -22,27 +24,114 @@ const (
 )
 
 var (
-	initOnce      sync.Once
-	defaultBundle *goi18n.Bundle
-	langMatcher   = language.NewMatcher([]language.Tag{
+	defaultCatalogOnce sync.Once
+	defaultCatalog     *Catalog
+	langMatcher        = language.NewMatcher([]language.Tag{
 		language.English,
 		language.SimplifiedChinese,
 	})
 )
 
-func bundle() *goi18n.Bundle {
-	initOnce.Do(func() {
-		b := goi18n.NewBundle(language.English)
-		b.RegisterUnmarshalFunc("json", json.Unmarshal)
-		if _, err := b.LoadMessageFileFS(localeFS, "locales/en.json"); err != nil {
-			panic("i18n: load en.json: " + err.Error())
-		}
-		if _, err := b.LoadMessageFileFS(localeFS, "locales/zh-CN.json"); err != nil {
-			panic("i18n: load zh-CN.json: " + err.Error())
-		}
-		defaultBundle = b
+// Catalog wraps a go-i18n/v2 Bundle with thread-safe dynamic message registration
+// so pluggable extensions (such as the DSH extension) can register their own localized
+// catalogs without hardcoding extension strings in core i18n.
+type Catalog struct {
+	mu     sync.RWMutex
+	bundle *goi18n.Bundle
+}
+
+// NewCatalog creates a fresh Catalog pre-loaded with core English and Simplified Chinese messages.
+func NewCatalog() *Catalog {
+	b := goi18n.NewBundle(language.English)
+	b.RegisterUnmarshalFunc("json", json.Unmarshal)
+	if _, err := b.LoadMessageFileFS(localeFS, "locales/en.json"); err != nil {
+		panic("i18n: load en.json: " + err.Error())
+	}
+	if _, err := b.LoadMessageFileFS(localeFS, "locales/zh-CN.json"); err != nil {
+		panic("i18n: load zh-CN.json: " + err.Error())
+	}
+	return &Catalog{bundle: b}
+}
+
+// DefaultCatalog returns the process-wide default Catalog.
+func DefaultCatalog() *Catalog {
+	defaultCatalogOnce.Do(func() {
+		defaultCatalog = NewCatalog()
 	})
-	return defaultBundle
+	return defaultCatalog
+}
+
+// RegisterJSON parses a flat JSON key-value message catalog for locale ("en" or "zh-CN")
+// and merges its entries into the Catalog.
+func (cat *Catalog) RegisterJSON(locale string, data []byte) error {
+	tag, err := language.Parse(strings.TrimSpace(locale))
+	if err != nil {
+		return fmt.Errorf("i18n: parse locale %q: %w", locale, err)
+	}
+	cat.mu.Lock()
+	defer cat.mu.Unlock()
+	if _, err := cat.bundle.ParseMessageFileBytes(data, tag.String()+".json"); err != nil {
+		return fmt.Errorf("i18n: parse message catalog for %q: %w", locale, err)
+	}
+	return nil
+}
+
+// RegisterMessages merges a map of messageID -> template strings for locale into the Catalog.
+func (cat *Catalog) RegisterMessages(locale string, msgs map[string]string) error {
+	if len(msgs) == 0 {
+		return nil
+	}
+	raw, err := json.Marshal(msgs)
+	if err != nil {
+		return fmt.Errorf("i18n: marshal messages for %q: %w", locale, err)
+	}
+	return cat.RegisterJSON(locale, raw)
+}
+
+// RegisterLocaleFS loads JSON locale files from an embedded or OS fs.FS into the Catalog.
+// Each entry in files maps a canonical locale (e.g. "en", "zh-CN") to its path inside fsys.
+func (cat *Catalog) RegisterLocaleFS(fsys fs.FS, files map[string]string) error {
+	for locale, path := range files {
+		raw, err := fs.ReadFile(fsys, path)
+		if err != nil {
+			return fmt.Errorf("i18n: read %s: %w", path, err)
+		}
+		if err := cat.RegisterJSON(locale, raw); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// NewLocalizer constructs a Localizer backed by this Catalog for the given negotiated locale.
+func (cat *Catalog) NewLocalizer(locale string) *Localizer {
+	if cat == nil {
+		cat = DefaultCatalog()
+	}
+	cat.mu.RLock()
+	defer cat.mu.RUnlock()
+	if locale == LocaleZhCN {
+		return &Localizer{
+			locale: LocaleZhCN,
+			cat:    cat,
+			inner:  goi18n.NewLocalizer(cat.bundle, LocaleZhCN, LocaleEn),
+		}
+	}
+	return &Localizer{
+		locale: LocaleEn,
+		cat:    cat,
+		inner:  goi18n.NewLocalizer(cat.bundle, LocaleEn),
+	}
+}
+
+// Middleware negotiates locale from ?lang= or Accept-Language and stores a Localizer
+// backed by this Catalog in gin.Context.
+func (cat *Catalog) Middleware() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		locale := NegotiateLocale(c.Query("lang"), c.GetHeader("Accept-Language"))
+		c.Set(ctxLocalizerKey, cat.NewLocalizer(locale))
+		c.Next()
+	}
 }
 
 // NegotiateLocale picks a supported locale ("en" or "zh-CN") from an explicit
@@ -76,22 +165,13 @@ func NegotiateLocale(langParam, acceptLanguage string) string {
 // Localizer wraps go-i18n/v2 Localizer with the negotiated locale tag.
 type Localizer struct {
 	locale string
+	cat    *Catalog
 	inner  *goi18n.Localizer
 }
 
-// NewLocalizer constructs a Localizer for the given negotiated locale.
+// NewLocalizer constructs a Localizer from DefaultCatalog for the given negotiated locale.
 func NewLocalizer(locale string) *Localizer {
-	b := bundle()
-	if locale == LocaleZhCN {
-		return &Localizer{
-			locale: LocaleZhCN,
-			inner:  goi18n.NewLocalizer(b, LocaleZhCN, LocaleEn),
-		}
-	}
-	return &Localizer{
-		locale: LocaleEn,
-		inner:  goi18n.NewLocalizer(b, LocaleEn),
-	}
+	return DefaultCatalog().NewLocalizer(locale)
 }
 
 // Locale returns the negotiated canonical locale ("en" or "zh-CN").
@@ -117,6 +197,10 @@ func (l *Localizer) T(messageID string, templateData map[string]any, fallback st
 			Other: fallback,
 		}
 	}
+	if l.cat != nil {
+		l.cat.mu.RLock()
+		defer l.cat.mu.RUnlock()
+	}
 	msg, err := l.inner.Localize(cfg)
 	if err != nil || msg == "" {
 		if fallback != "" {
@@ -132,11 +216,15 @@ func (l *Localizer) HasMessage(messageID string) bool {
 	if l == nil {
 		l = NewLocalizer(LocaleEn)
 	}
+	if l.cat != nil {
+		l.cat.mu.RLock()
+		defer l.cat.mu.RUnlock()
+	}
 	_, err := l.inner.Localize(&goi18n.LocalizeConfig{MessageID: messageID})
 	return err == nil
 }
 
-// LocalizeDomainDescription translates a built-in policy domain description or returns fallback.
+// LocalizeDomainDescription translates a registered policy domain description or returns fallback.
 func (l *Localizer) LocalizeDomainDescription(domain, fallback string) string {
 	key := "cap.domain." + domain + ".description"
 	if !l.HasMessage(key) {
@@ -145,7 +233,7 @@ func (l *Localizer) LocalizeDomainDescription(domain, fallback string) string {
 	return l.T(key, nil, fallback)
 }
 
-// LocalizeCapability translates a built-in policy capability's label and description,
+// LocalizeCapability translates a registered policy capability's label and description,
 // falling back cleanly for custom dynamically registered capabilities.
 func (l *Localizer) LocalizeCapability(domain, action, fallbackLabel, fallbackDesc string) (label, desc string) {
 	labelKey := "cap." + domain + "." + action + ".label"
@@ -166,13 +254,9 @@ func (l *Localizer) LocalizeCapability(domain, action, fallbackLabel, fallbackDe
 	return label, desc
 }
 
-// Middleware negotiates locale from ?lang= or Accept-Language and stores a Localizer in gin.Context.
+// Middleware negotiates locale from ?lang= or Accept-Language using DefaultCatalog.
 func Middleware() gin.HandlerFunc {
-	return func(c *gin.Context) {
-		locale := NegotiateLocale(c.Query("lang"), c.GetHeader("Accept-Language"))
-		c.Set(ctxLocalizerKey, NewLocalizer(locale))
-		c.Next()
-	}
+	return DefaultCatalog().Middleware()
 }
 
 // FromContext retrieves the request-scoped Localizer (defaulting to English).

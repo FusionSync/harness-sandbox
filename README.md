@@ -47,7 +47,20 @@ HARNESS_CONTROL_DB_DRIVER=postgres \
 HARNESS_CONTROL_DB_DSN="postgres://harness:password@127.0.0.1:5432/harness?sslmode=disable" \
 HARNESS_CONTROL_REDIS_URL="redis://127.0.0.1:6379/0" \
 ./bin/harness-control
+
+# Pure base mode (mesh + compute + domain-agnostic policy only, DSH extension disabled)
+HARNESS_ENABLE_DSH_EXTENSION=false ./bin/harness-control
 ```
+
+---
+
+## Layered Capability-Module & Extension Architecture
+
+`harness-control` keeps its policy engine strictly domain-agnostic and cleanly separates built-in modules from pluggable extensions:
+
+1. **Pure Policy Base (`internal/control/policy`)**: starts with an empty capability registry, enforces priority ACL (`admin=100 > external=50 > owner=10`), Deny-Overrides, expiration, condition intersection, and explicit-domain Ed25519 ticket signing via `DomainHandler` callbacks (`ValidateRule`, `Evaluate`, `EnrichTicket`).
+2. **Core Modules (`internal/control/mesh`, `internal/control/instance`)**: each module registers its own capability catalog (`mesh`, `compute`) and `DomainHandler` callbacks; `instance` uses a generic `ProviderRegistry` with zero hardcoded `dsh-home` mounts.
+3. **Pluggable Extensions & Runtime Plugins (`internal/control/extensions/dsh`, `POST /v1/policy/capabilities`)**: all DSH/Supervisor semantics (`dsh` capabilities, `dshDomainHandler`, embedded `en`/`zh-CN` labels, and `SandboxSlotProvider`) live in `internal/control/extensions/dsh` (toggled via `HARNESS_ENABLE_DSH_EXTENSION`, default `true`). External plugins (such as `registerDshPolicyCapabilities` in `packages/harness-mesh/harness-gatekeeper`) can also dynamically register domains at runtime.
 
 ---
 

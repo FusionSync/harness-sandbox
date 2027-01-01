@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -25,18 +26,19 @@ type TicketActionRule struct {
 	Conditions Conditions `json:"conditions,omitempty"`
 }
 
-// TicketClaims is the JWT payload signed by harness-control (EdDSA) and verified offline
-// by a remote DSH Gatekeeper PEP.
+// TicketClaims is the JWT payload signed by the control plane (EdDSA) and verified offline
+// by any remote capability-domain Policy Enforcement Point (PEP).
 type TicketClaims struct {
-	Domain     string             `json:"domain"`
-	NodeID     string             `json:"node_id"`
-	OwnerID    string             `json:"owner_id"`
-	IsOwner    bool               `json:"is_owner"`
-	SessionID  string             `json:"session_id,omitempty"`
-	Allow      []string           `json:"allow,omitempty"`
-	Deny       []string           `json:"deny,omitempty"`
-	Conditions Conditions         `json:"conditions,omitempty"`
-	Rules      []TicketActionRule `json:"rules,omitempty"`
+	Domain       string             `json:"domain"`
+	NodeID       string             `json:"node_id"`
+	OwnerID      string             `json:"owner_id"`
+	IsOwner      bool               `json:"is_owner"`
+	SessionID    string             `json:"session_id,omitempty"`
+	Allow        []string           `json:"allow,omitempty"`
+	Deny         []string           `json:"deny,omitempty"`
+	Conditions   Conditions         `json:"conditions,omitempty"`
+	Rules        []TicketActionRule `json:"rules,omitempty"`
+	DomainClaims map[string]any     `json:"domain_claims,omitempty"`
 	jwt.RegisteredClaims
 }
 
@@ -64,7 +66,7 @@ func NewTicketSigner(pub ed25519.PublicKey, priv ed25519.PrivateKey, clk clock.C
 	return &TicketSigner{pub: pub, priv: priv, clk: clk}, nil
 }
 
-// PublicKeyBase64 returns the raw 32-byte Ed25519 public key encoded in base64 (for PEP verification).
+// PublicKeyBase64 returns the raw 32-byte Ed25519 public key encoded in base64 (for offline PEP verification).
 func (s *TicketSigner) PublicKeyBase64() string {
 	return base64.StdEncoding.EncodeToString(s.pub)
 }
@@ -90,8 +92,11 @@ func (s *TicketSigner) Verify(tokenStr string) (TicketClaims, error) {
 	return claims, nil
 }
 
-// IssueTicket evaluates all matched rules for (subjectID, domain, nodeID) and bundles
-// the effective allowed/denied capabilities and intersected conditions into a short-lived signed JWT.
+// IssueTicket evaluates all matched rules for (subjectID, domain, nodeID), invokes any
+// registered DomainHandler.EnrichTicket hook, and signs the effective capabilities and
+// intersected conditions into a short-lived Ed25519 JWT for offline PEP enforcement.
+//
+// Callers MUST specify an explicit non-empty capability domain; no domain fallback exists.
 func (e *Engine) IssueTicket(
 	ctx context.Context,
 	subjectID uuid.UUID,
@@ -104,8 +109,9 @@ func (e *Engine) IssueTicket(
 	if e.signer == nil {
 		return "", TicketClaims{}, errors.New("policy: ticket signer not configured")
 	}
-	if domain == "" {
-		domain = "dsh"
+	domain = strings.TrimSpace(domain)
+	if domain == "" || domain == "*" {
+		return "", TicketClaims{}, ErrDomainRequired
 	}
 	if ttl <= 0 {
 		ttl = 5 * time.Minute
@@ -186,7 +192,7 @@ func (e *Engine) IssueTicket(
 
 	isOwner := ownerID != uuid.Nil && ownerID == subjectID
 	if !isOwner && len(allowedActions) == 0 {
-		return "", TicketClaims{}, errors.New("policy: no allowed actions in domain for target node")
+		return "", TicketClaims{}, ErrTicketDenied
 	}
 
 	var topCond Conditions
@@ -194,17 +200,48 @@ func (e *Engine) IssueTicket(
 		topCond, _ = intersectConditions(allAllowRules)
 	}
 
+	summaryDecision := EvalDecision{
+		Allowed:    isOwner || len(allowedActions) > 0,
+		IsOwner:    isOwner,
+		Conditions: topCond,
+	}
+
+	var enriched map[string]any
+	if handler := e.registry.Handler(domain); handler != nil {
+		enriched = make(map[string]any)
+		tReq := TicketRequest{
+			SubjectID:  subjectID.String(),
+			NodeID:     nodeID.String(),
+			OwnerID:    ownerID.String(),
+			Domain:     domain,
+			SessionID:  sessionID,
+			Actions:    append([]string(nil), actions...),
+			Allow:      append([]string(nil), allowedActions...),
+			Deny:       append([]string(nil), deniedActions...),
+			Rules:      append([]TicketActionRule(nil), actionRules...),
+			Conditions: topCond,
+			IsOwner:    isOwner,
+		}
+		if err := handler.EnrichTicket(ctx, tReq, summaryDecision, enriched); err != nil {
+			return "", TicketClaims{}, err
+		}
+		if len(enriched) == 0 {
+			enriched = nil
+		}
+	}
+
 	exp := now.Add(ttl)
 	claims := TicketClaims{
-		Domain:     domain,
-		NodeID:     nodeID.String(),
-		OwnerID:    ownerID.String(),
-		IsOwner:    isOwner,
-		SessionID:  sessionID,
-		Allow:      allowedActions,
-		Deny:       deniedActions,
-		Conditions: topCond,
-		Rules:      actionRules,
+		Domain:       domain,
+		NodeID:       nodeID.String(),
+		OwnerID:      ownerID.String(),
+		IsOwner:      isOwner,
+		SessionID:    sessionID,
+		Allow:        allowedActions,
+		Deny:         deniedActions,
+		Conditions:   topCond,
+		Rules:        actionRules,
+		DomainClaims: enriched,
 		RegisteredClaims: jwt.RegisteredClaims{
 			ID:        store.NewUUIDv7().String(),
 			Subject:   subjectID.String(),

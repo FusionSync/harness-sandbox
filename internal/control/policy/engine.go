@@ -24,6 +24,8 @@ var (
 	ErrRuleConflict        = errors.New("policy: updated rule conflicts with an existing policy rule")
 	ErrSourcePriorityError = errors.New("policy: lower source cannot modify or delete higher-source rule")
 	ErrInvalidRule         = errors.New("policy: invalid policy rule")
+	ErrDomainRequired      = errors.New("policy: domain is required")
+	ErrTicketDenied        = errors.New("policy: no allowed actions in domain for target resource")
 )
 
 // Conditions represents structured fine-grained policy constraints stored in policy_rules.conditions.
@@ -34,7 +36,7 @@ type Conditions struct {
 	SessionIDs []string `json:"session_ids,omitempty"`
 }
 
-// EvalRequest describes an authorization check against the 4 Policy Iron Laws.
+// EvalRequest describes an authorization check against the policy engine and domain handlers.
 type EvalRequest struct {
 	SubjectID    uuid.UUID
 	Domain       string
@@ -42,15 +44,17 @@ type EvalRequest struct {
 	ResourceID   string
 	OwnerID      uuid.UUID
 	Action       string
+	Context      map[string]any // optional domain-specific runtime attributes for DomainHandler.Evaluate
 }
 
-// EvalDecision is the result of evaluating policy_rules.
+// EvalDecision is the result of evaluating policy_rules and any registered DomainHandler.
 type EvalDecision struct {
 	Allowed       bool       `json:"allowed"`
 	IsOwner       bool       `json:"isOwner"`
 	Reason        string     `json:"reason,omitempty"`
 	MatchedSource string     `json:"matchedSource,omitempty"`
 	Conditions    Conditions `json:"conditions,omitempty"`
+	ExplicitDeny  bool       `json:"-"` // true when an explicit Deny rule matched
 }
 
 // UpsertInput defines a policy_rules create/update payload.
@@ -130,6 +134,16 @@ func (e *Engine) Signer() *TicketSigner {
 	return e.signer
 }
 
+// RegisterModule registers a capability domain catalog and its in-process DomainHandler callbacks.
+func (e *Engine) RegisterModule(dc DomainCapabilities, handler DomainHandler) error {
+	return e.registry.RegisterModule(dc, handler)
+}
+
+// RegisterCapability registers or extends a capability domain catalog without an in-process Go handler.
+func (e *Engine) RegisterCapability(dc DomainCapabilities) error {
+	return e.registry.RegisterCapability(dc)
+}
+
 // Upsert idempotently creates or updates a policy rule using the 7-column unique key:
 // (source, domain, subject_type, subject_id, resource_type, resource_id, action).
 // Enforces that callerMaxSource >= input.Source (lower source cannot write higher source).
@@ -177,6 +191,27 @@ func (e *Engine) Upsert(ctx context.Context, actorID uuid.UUID, callerMaxSource 
 			return store.PolicyRule{}, fmt.Errorf("%w: extra json: %v", ErrInvalidRule, err)
 		}
 		extraJSON = datatypes.JSON(raw)
+	}
+
+	candidate := store.PolicyRule{
+		BaseModel: store.BaseModel{
+			CreatedBy: &actorID,
+			UpdatedBy: &actorID,
+			Extra:     extraJSON,
+		},
+		Source:       in.Source,
+		Domain:       in.Domain,
+		SubjectType:  in.SubjectType,
+		SubjectID:    in.SubjectID,
+		ResourceType: in.ResourceType,
+		ResourceID:   in.ResourceID,
+		Action:       in.Action,
+		Effect:       in.Effect,
+		Conditions:   condJSON,
+		ExpiresAt:    in.ExpiresAt,
+	}
+	if err := e.validateWithDomainHandler(ctx, &candidate); err != nil {
+		return store.PolicyRule{}, err
 	}
 
 	var existing store.PolicyRule
@@ -321,6 +356,57 @@ func (e *Engine) Update(ctx context.Context, actorID uuid.UUID, callerMaxSource 
 		return store.PolicyRule{}, ErrRuleConflict
 	}
 
+	nextCondJSON := existing.Conditions
+	if in.SetConditions {
+		nextCondJSON = datatypes.JSON([]byte("{}"))
+		if len(in.Conditions) > 0 {
+			raw, merr := json.Marshal(in.Conditions)
+			if merr != nil {
+				return store.PolicyRule{}, fmt.Errorf("%w: conditions json: %v", ErrInvalidRule, merr)
+			}
+			nextCondJSON = datatypes.JSON(raw)
+		}
+	}
+	nextExpiresAt := existing.ExpiresAt
+	if in.SetExpiresAt {
+		nextExpiresAt = in.ExpiresAt
+	}
+	nextExtraJSON := existing.Extra
+	if in.SetExtra {
+		nextExtraJSON = datatypes.JSON([]byte("{}"))
+		if len(in.Extra) > 0 {
+			raw, merr := json.Marshal(in.Extra)
+			if merr != nil {
+				return store.PolicyRule{}, fmt.Errorf("%w: extra json: %v", ErrInvalidRule, merr)
+			}
+			nextExtraJSON = datatypes.JSON(raw)
+		}
+	}
+
+	candidate := store.PolicyRule{
+		BaseModel: store.BaseModel{
+			ID:        existing.ID,
+			CreatedAt: existing.CreatedAt,
+			UpdatedAt: e.clk.Now().UTC(),
+			CreatedBy: existing.CreatedBy,
+			UpdatedBy: &actorID,
+			Extra:     nextExtraJSON,
+		},
+		Source:       nextSource,
+		Domain:       nextDomain,
+		SubjectType:  nextSubjectType,
+		SubjectID:    nextSubjectID,
+		ResourceType: nextResourceType,
+		ResourceID:   nextResourceID,
+		Action:       nextAction,
+		Effect:       nextEffect,
+		Conditions:   nextCondJSON,
+		ExpiresAt:    nextExpiresAt,
+	}
+	if err := e.validateWithDomainHandler(ctx, &candidate); err != nil {
+		return store.PolicyRule{}, err
+	}
+
 	updates := map[string]any{
 		"source":        nextSource,
 		"domain":        nextDomain,
@@ -335,29 +421,13 @@ func (e *Engine) Update(ctx context.Context, actorID uuid.UUID, callerMaxSource 
 	}
 
 	if in.SetConditions {
-		condJSON := datatypes.JSON([]byte("{}"))
-		if len(in.Conditions) > 0 {
-			raw, merr := json.Marshal(in.Conditions)
-			if merr != nil {
-				return store.PolicyRule{}, fmt.Errorf("%w: conditions json: %v", ErrInvalidRule, merr)
-			}
-			condJSON = datatypes.JSON(raw)
-		}
-		updates["conditions"] = condJSON
+		updates["conditions"] = nextCondJSON
 	}
 	if in.SetExpiresAt {
-		updates["expires_at"] = in.ExpiresAt
+		updates["expires_at"] = nextExpiresAt
 	}
 	if in.SetExtra {
-		extraJSON := datatypes.JSON([]byte("{}"))
-		if len(in.Extra) > 0 {
-			raw, merr := json.Marshal(in.Extra)
-			if merr != nil {
-				return store.PolicyRule{}, fmt.Errorf("%w: extra json: %v", ErrInvalidRule, merr)
-			}
-			extraJSON = datatypes.JSON(raw)
-		}
-		updates["extra"] = extraJSON
+		updates["extra"] = nextExtraJSON
 	}
 
 	if err := e.db.WithContext(ctx).Model(&existing).Updates(updates).Error; err != nil {
@@ -406,12 +476,41 @@ func (e *Engine) List(ctx context.Context, f ListFilter) ([]store.PolicyRule, er
 	return out, nil
 }
 
-// Evaluate applies the 4 Policy Decision Iron Laws:
-//  1. Match non-expired rules matching domain, subject, resource, action (exact or wildcard).
-//  2. Deny ALWAYS overrides; returns extra.reason of the highest-priority-source deny rule.
-//  3. No Deny & owner_id == subject_id -> owner allowed by default.
-//  4. Non-owner defaults to deny; matched Allow rules intersect conditions strictly.
+// Evaluate applies the core priority ACL pipeline and delegates domain-specific
+// default access, condition matching, and resource checks to any registered DomainHandler.
+// When no Go DomainHandler is registered (e.g., dynamically registered external domains),
+// BaseDomainHandler semantics are used automatically.
 func (e *Engine) Evaluate(ctx context.Context, req EvalRequest) (EvalDecision, error) {
+	handler := e.registry.Handler(req.Domain)
+	if handler == nil {
+		handler = BaseDomainHandler{}
+	}
+	return handler.Evaluate(ctx, req, e.evaluateACL)
+}
+
+func (e *Engine) validateWithDomainHandler(ctx context.Context, rule *store.PolicyRule) error {
+	handler := e.registry.Handler(rule.Domain)
+	if handler == nil {
+		return nil
+	}
+	if err := handler.ValidateRule(ctx, rule); err != nil {
+		if errors.Is(err, ErrInvalidRule) {
+			return err
+		}
+		return fmt.Errorf("%w: %v", ErrInvalidRule, err)
+	}
+	return nil
+}
+
+// evaluateACL executes the pure domain-agnostic priority ACL decision laws:
+//  1. Match non-expired rules matching domain, subject, resource, and action (exact or wildcard).
+//  2. Deny ALWAYS overrides; returns extra.reason of the highest-priority-source deny rule
+//     (admin=100 > external=50 > owner=10).
+//  3. Matched Allow rules compute the strictest intersection of structured conditions
+//     (empty intersection fails closed).
+//  4. If no rule matched, returns default_deny so the DomainHandler (or BaseDomainHandler)
+//     decides domain-specific default ownership behavior.
+func (e *Engine) evaluateACL(ctx context.Context, req EvalRequest) (EvalDecision, error) {
 	now := e.clk.Now().UTC()
 	subID := req.SubjectID.String()
 
@@ -435,7 +534,7 @@ func (e *Engine) Evaluate(ctx context.Context, req EvalRequest) (EvalDecision, e
 
 	isOwner := req.OwnerID != uuid.Nil && req.OwnerID == req.SubjectID
 
-	// Iron Law #2: Deny ALWAYS overrides (pick highest source weight: admin > external > owner).
+	// Deny ALWAYS overrides (pick highest source weight: admin > external > owner).
 	if len(denies) > 0 {
 		sort.Slice(denies, func(i, j int) bool {
 			wi := store.PolicySourceWeight(denies[i].Source)
@@ -455,23 +554,15 @@ func (e *Engine) Evaluate(ctx context.Context, req EvalRequest) (EvalDecision, e
 			IsOwner:       isOwner,
 			Reason:        reason,
 			MatchedSource: top.Source,
+			ExplicitDeny:  true,
 		}, nil
 	}
 
-	// Iron Law #3: No Deny and resource owner -> allow by default.
-	if isOwner {
-		return EvalDecision{
-			Allowed: true,
-			IsOwner: true,
-			Reason:  "owner_default_allow",
-		}, nil
-	}
-
-	// Iron Law #4: Non-owner defaults to deny; if Allow matched, intersect conditions strictly.
+	// No explicit Deny; if no Allow matched, defer default ownership policy to DomainHandler.
 	if len(allows) == 0 {
 		return EvalDecision{
 			Allowed: false,
-			IsOwner: false,
+			IsOwner: isOwner,
 			Reason:  "default_deny",
 		}, nil
 	}
@@ -480,7 +571,7 @@ func (e *Engine) Evaluate(ctx context.Context, req EvalRequest) (EvalDecision, e
 	if !ok {
 		return EvalDecision{
 			Allowed: false,
-			IsOwner: false,
+			IsOwner: isOwner,
 			Reason:  "conditions_intersection_empty",
 		}, nil
 	}
@@ -490,7 +581,7 @@ func (e *Engine) Evaluate(ctx context.Context, req EvalRequest) (EvalDecision, e
 	})
 	return EvalDecision{
 		Allowed:       true,
-		IsOwner:       false,
+		IsOwner:       isOwner,
 		MatchedSource: allows[0].Source,
 		Conditions:    merged,
 	}, nil

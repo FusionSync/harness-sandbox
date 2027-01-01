@@ -21,6 +21,8 @@ import (
 
 	ctlapi "github.com/harness-sandbox/harness-sandbox/internal/control/api"
 	"github.com/harness-sandbox/harness-sandbox/internal/control/auth"
+	dshext "github.com/harness-sandbox/harness-sandbox/internal/control/extensions/dsh"
+	ctli18n "github.com/harness-sandbox/harness-sandbox/internal/control/i18n"
 	"github.com/harness-sandbox/harness-sandbox/internal/control/ice"
 	"github.com/harness-sandbox/harness-sandbox/internal/control/instance"
 	"github.com/harness-sandbox/harness-sandbox/internal/control/lease"
@@ -208,25 +210,40 @@ func newControlSupervisorRig(t *testing.T, slotsPerSup int) *controlSupervisorRi
 		t.Fatal(err)
 	}
 	polEngine := policy.NewEngine(db.GORM, policy.NewRegistry(), signer, clk)
+	i18nCat := ctli18n.NewCatalog()
 	hub, err := ctlsignal.NewHub("/v1/signal/ws", []byte("contract-signal-secret"), clk)
 	if err != nil {
 		t.Fatal(err)
 	}
 	meshSvc := mesh.NewService(db.GORM, memPresence, polEngine, hub, clk)
+	if err := meshSvc.RegisterPolicy(polEngine); err != nil {
+		t.Fatal(err)
+	}
+	if err := instance.RegisterPolicy(polEngine); err != nil {
+		t.Fatal(err)
+	}
 	hosts := instance.NewHostRegistry(clk)
+	provReg := instance.NewProviderRegistry()
+	if err := dshext.Register(dshext.Options{
+		Policy:          polEngine,
+		Providers:       provReg,
+		Hosts:           hosts,
+		I18n:            i18nCat,
+		SupervisorToken: contractSupBearer,
+	}); err != nil {
+		t.Fatal(err)
+	}
 	instSvc := instance.NewService(instance.Config{
-		DB:     db.GORM,
-		Leases: lease.NewMemoryStore(clk),
-		Hosts:  hosts,
-		Providers: map[string]instance.Provider{
-			store.ProviderSandboxSlot: instance.NewSandboxSlotProvider(hosts, contractSupBearer, nil),
-		},
-		Mesh:        meshSvc,
-		Policy:      polEngine,
-		Hub:         hub,
-		WakeHoldTTL: 15 * time.Second,
-		WakeRetry:   1500 * time.Millisecond,
-		Clock:       clk,
+		DB:               db.GORM,
+		Leases:           lease.NewMemoryStore(clk),
+		Hosts:            hosts,
+		ProviderRegistry: provReg,
+		Mesh:             meshSvc,
+		Policy:           polEngine,
+		Hub:              hub,
+		WakeHoldTTL:      15 * time.Second,
+		WakeRetry:        1500 * time.Millisecond,
+		Clock:            clk,
 	})
 
 	apiSrv := ctlapi.NewServer(ctlapi.Deps{
@@ -237,6 +254,7 @@ func newControlSupervisorRig(t *testing.T, slotsPerSup int) *controlSupervisorRi
 		Signal:          hub,
 		Instances:       instSvc,
 		Hosts:           hosts,
+		I18n:            i18nCat,
 		SupervisorToken: contractSupBearer,
 		CompatPrefixes:  []string{"/client"},
 	})

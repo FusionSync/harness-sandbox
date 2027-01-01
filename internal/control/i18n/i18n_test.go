@@ -60,4 +60,30 @@ func TestLocalizerMessagesAndCapabilities(t *testing.T) {
 	if cLabel != "Run Custom" || cDesc != "Custom description" {
 		t.Fatalf("custom capability fallback = (%q, %q)", cLabel, cDesc)
 	}
+
+	// Core catalog must NOT pre-register extension-owned DSH messages
+	coreCat := i18n.NewCatalog()
+	if coreCat.NewLocalizer(i18n.LocaleEn).HasMessage("cap.domain.dsh.description") {
+		t.Fatal("core i18n catalog must not pre-register extension domain cap.domain.dsh.description")
+	}
+
+	// Dynamic catalog registration merges extension strings cleanly per catalog
+	if err := coreCat.RegisterMessages(i18n.LocaleEn, map[string]string{
+		"cap.domain.ext_demo.description": "Extension Demo Domain",
+		"cap.ext_demo.run.label":          "Run Demo",
+	}); err != nil {
+		t.Fatalf("RegisterMessages en: %v", err)
+	}
+	if err := coreCat.RegisterMessages(i18n.LocaleZhCN, map[string]string{
+		"cap.domain.ext_demo.description": "扩展演示域",
+		"cap.ext_demo.run.label":          "运行演示",
+	}); err != nil {
+		t.Fatalf("RegisterMessages zh-CN: %v", err)
+	}
+	if got := coreCat.NewLocalizer(i18n.LocaleZhCN).LocalizeDomainDescription("ext_demo", "fallback"); got != "扩展演示域" {
+		t.Fatalf("expected dynamic zh-CN domain description, got %q", got)
+	}
+	if gotLabel, _ := coreCat.NewLocalizer(i18n.LocaleZhCN).LocalizeCapability("ext_demo", "run", "Run Demo", ""); gotLabel != "运行演示" {
+		t.Fatalf("expected dynamic zh-CN capability label, got %q", gotLabel)
+	}
 }

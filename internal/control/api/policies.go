@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -338,7 +339,7 @@ func (s *Server) handleRegisterCapabilities(c *gin.Context) {
 
 type policyTicketRequest struct {
 	NodeID     string `json:"nodeId" validate:"required,uuid"`
-	Domain     string `json:"domain"`
+	Domain     string `json:"domain" validate:"max=64"`
 	SessionID  string `json:"sessionId"`
 	TTLSeconds int    `json:"ttlSeconds"`
 }
@@ -354,6 +355,11 @@ func (s *Server) handleIssuePolicyTicket(c *gin.Context) {
 		writeErr(c, http.StatusBadRequest, "validation_error", err.Error())
 		return
 	}
+	domain := strings.TrimSpace(req.Domain)
+	if domain == "" || domain == "*" {
+		writeLocalizedErr(c, http.StatusBadRequest, "validation_error", "err.policy_domain_required", nil, policy.ErrDomainRequired.Error())
+		return
+	}
 	nodeID, _ := uuid.Parse(req.NodeID)
 	node, err := s.deps.Mesh.ResolveNode(c.Request.Context(), nodeID.String())
 	if err != nil {
@@ -366,11 +372,15 @@ func (s *Server) handleIssuePolicyTicket(c *gin.Context) {
 		p.UserID,
 		node.ID,
 		node.OwnerID,
-		strings.TrimSpace(req.Domain),
+		domain,
 		strings.TrimSpace(req.SessionID),
 		ttl,
 	)
 	if err != nil {
+		if errors.Is(err, policy.ErrDomainRequired) || errors.Is(err, policy.ErrInvalidRule) {
+			mapDomainErr(c, err)
+			return
+		}
 		writeErr(c, http.StatusForbidden, "forbidden", err.Error())
 		return
 	}

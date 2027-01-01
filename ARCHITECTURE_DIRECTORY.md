@@ -55,15 +55,17 @@ harness-sandbox/
 │   │   ├── proxy/                         HTTP/SSE/WS reverse proxy to 0600 Gatekeeper UDS
 │   │   └── api/                           Supervisor northbound HTTP API
 │   └── control/                           v2 unified control plane
-│       ├── config/                        Config loader (Postgres/SQLite, Redis, JWT, relay key, compat)
+│       ├── config/                        Config loader (Postgres/SQLite, Redis, JWT, relay key, compat, extension toggles)
+│       ├── i18n/                          Extensible go-i18n/v2 Catalog (core en/zh-CN + dynamic extension catalog registration)
 │       ├── store/                         GORM 6-table models (UUIDv7), goose/v3 opener, AES-256-GCM cipher
 │       ├── lease/                         go-redis/v9 Lua atomic leases, distributed locks, presence & pairing
 │       ├── auth/                          Standalone setup/login/password (bcrypt + jwt/v5), users & external sync
-│       ├── policy/                        4-law Policy Engine, dynamic Capability Registry, Ed25519 ticket signer
+│       ├── policy/                        Pure domain-agnostic Policy Engine, DomainHandler hooks, empty Registry & Ed25519 ticket signer
 │       ├── ice/                           Relay endpoint CRUD & dynamic coturn HMAC-SHA1 ICE builder
 │       ├── signal/                        gorilla/websocket signaling hub with JWT channel tokens
-│       ├── mesh/                          Ed25519 node registry (archive-only), signaling & connection_records audit
-│       ├── instance/                      Fixed-container HostRegistry, sandbox_slot provider, CAS epoch & WakeHook
+│       ├── mesh/                          Ed25519 node registry (archive-only), signaling, audit & "mesh" policy module
+│       ├── instance/                      Generic HostRegistry, pluggable ProviderRegistry, CAS epoch, WakeHook & "compute" policy module
+│       ├── extensions/dsh/                Pluggable DSH extension ("dsh" policy + callbacks, en/zh-CN catalog, sandbox_slot provider)
 │       └── api/                           Gin + validator/v10 7-group REST API + compat mount + proxy
 │
 ├── packages/harness-mesh/                 9-package L1 TypeScript DSH plugin suite & bundle packager

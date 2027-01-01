@@ -21,6 +21,8 @@ import (
 	"github.com/harness-sandbox/harness-sandbox/internal/control/api"
 	"github.com/harness-sandbox/harness-sandbox/internal/control/auth"
 	"github.com/harness-sandbox/harness-sandbox/internal/control/config"
+	dshext "github.com/harness-sandbox/harness-sandbox/internal/control/extensions/dsh"
+	ctli18n "github.com/harness-sandbox/harness-sandbox/internal/control/i18n"
 	"github.com/harness-sandbox/harness-sandbox/internal/control/ice"
 	"github.com/harness-sandbox/harness-sandbox/internal/control/instance"
 	"github.com/harness-sandbox/harness-sandbox/internal/control/lease"
@@ -126,12 +128,13 @@ func run(logger *slog.Logger) error {
 		return fmt.Errorf("seed relays: %w", err)
 	}
 
-	// 5. Extensible Policy Engine + Capability Registry + Ed25519 Ticket Signer.
+	// 5. Pure domain-agnostic Policy Engine + Capability Registry + Ed25519 Ticket Signer + i18n Catalog.
 	ticketSigner, err := policy.NewTicketSigner(nil, nil, clk)
 	if err != nil {
 		return fmt.Errorf("init policy ticket signer: %w", err)
 	}
 	policyEngine := policy.NewEngine(db.GORM, policy.NewRegistry(), ticketSigner, clk)
+	i18nCatalog := ctli18n.NewCatalog()
 
 	// 6. gorilla/websocket Signaling Hub.
 	wsURL := strings.Replace(cfg.PublicBaseURL, "https://", "wss://", 1)
@@ -142,30 +145,48 @@ func run(logger *slog.Logger) error {
 		return fmt.Errorf("init signal hub: %w", err)
 	}
 
-	// 7. Mesh / Nodes / Connection Records service.
+	// 7. Core capability modules: Mesh & Compute Instances register their own policy catalogs & DomainHandlers.
 	meshSvc := mesh.NewService(db.GORM, presenceStore, policyEngine, sigHub, clk)
+	if err := meshSvc.RegisterPolicy(policyEngine); err != nil {
+		return fmt.Errorf("register mesh policy module: %w", err)
+	}
+	if err := instance.RegisterPolicy(policyEngine); err != nil {
+		return fmt.Errorf("register compute policy module: %w", err)
+	}
 
-	// 8. Fixed-container Hosts + Instances service (sandbox_slot provider + WakeHook).
+	// 8. Generic Hosts + ProviderRegistry + pluggable extensions (e.g., DSH extension).
 	hosts := instance.NewHostRegistry(clk)
 	supToken := string(loadSecretBytes(cfg.Supervisor.BearerTokenFile, ""))
-	slotProvider := instance.NewSandboxSlotProvider(hosts, supToken, nil)
+	providerRegistry := instance.NewProviderRegistry()
+
+	if cfg.EnableDSHExtension {
+		if err := dshext.Register(dshext.Options{
+			Policy:          policyEngine,
+			Providers:       providerRegistry,
+			Hosts:           hosts,
+			I18n:            i18nCatalog,
+			SupervisorToken: supToken,
+		}); err != nil {
+			return fmt.Errorf("register dsh extension: %w", err)
+		}
+		logger.Info("enabled DSH extension (dsh policy domain, i18n catalog, sandbox_slot provider)")
+	} else {
+		logger.Info("DSH extension disabled via HARNESS_ENABLE_DSH_EXTENSION=false")
+	}
+
 	instSvc := instance.NewService(instance.Config{
-		DB:     db.GORM,
-		Leases: leaseStore,
-		Hosts:  hosts,
-		Providers: map[string]instance.Provider{
-			store.ProviderSandboxSlot:  slotProvider,
-			store.ProviderK8sContainer: instance.NewReservedProvider(store.ProviderK8sContainer),
-			store.ProviderCloudVM:      instance.NewReservedProvider(store.ProviderCloudVM),
-		},
-		Mesh:          meshSvc,
-		Policy:        policyEngine,
-		Hub:           sigHub,
-		PublicBaseURL: cfg.PublicBaseURL,
-		LeaseTTL:      cfg.Supervisor.LeaseTTL,
-		WakeHoldTTL:   cfg.WakeHoldTTL,
-		WakeRetry:     cfg.WakeRetryAfter,
-		Clock:         clk,
+		DB:               db.GORM,
+		Leases:           leaseStore,
+		Hosts:            hosts,
+		ProviderRegistry: providerRegistry,
+		Mesh:             meshSvc,
+		Policy:           policyEngine,
+		Hub:              sigHub,
+		PublicBaseURL:    cfg.PublicBaseURL,
+		LeaseTTL:         cfg.Supervisor.LeaseTTL,
+		WakeHoldTTL:      cfg.WakeHoldTTL,
+		WakeRetry:        cfg.WakeRetryAfter,
+		Clock:            clk,
 	})
 
 	// 9. Gin API Server.
@@ -177,6 +198,7 @@ func run(logger *slog.Logger) error {
 		Signal:          sigHub,
 		Instances:       instSvc,
 		Hosts:           hosts,
+		I18n:            i18nCatalog,
 		SupervisorToken: supToken,
 		CompatPrefixes:  cfg.CompatPrefixes,
 		Readiness: func(rctx context.Context) error {
@@ -200,7 +222,7 @@ func run(logger *slog.Logger) error {
 
 	grp := lifecycle.NewGroup()
 	grp.Add(&httpComponent{server: httpServer, logger: logger})
-	logger.Info("starting harness-control v2", "listen", cfg.ListenAddr, "db", db.Driver, "compat", cfg.CompatPrefixes)
+	logger.Info("starting harness-control v2", "listen", cfg.ListenAddr, "db", db.Driver, "compat", cfg.CompatPrefixes, "dshExtension", cfg.EnableDSHExtension)
 	return grp.Run(ctx)
 }
 

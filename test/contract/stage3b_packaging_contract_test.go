@@ -449,10 +449,11 @@ func TestRepositorySanitizationClean(t *testing.T) {
 	// Official Chinese i18n locale catalogs and explicit i18n localization unit tests
 	// are the ONLY files permitted to contain CJK characters.
 	allowedCJKFiles := map[string]bool{
-		filepath.Join("internal", "control", "i18n", "locales", "zh-CN.json"): true,
-		filepath.Join("web", "console", "src", "locales", "zh-CN.json"):       true,
-		filepath.Join("internal", "control", "i18n", "i18n_test.go"):          true,
-		filepath.Join("internal", "control", "api", "i18n_test.go"):           true,
+		filepath.Join("internal", "control", "i18n", "locales", "zh-CN.json"):              true,
+		filepath.Join("internal", "control", "extensions", "dsh", "locales", "zh-CN.json"): true,
+		filepath.Join("web", "console", "src", "locales", "zh-CN.json"):                    true,
+		filepath.Join("internal", "control", "i18n", "i18n_test.go"):                       true,
+		filepath.Join("internal", "control", "api", "i18n_test.go"):                        true,
 	}
 
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {

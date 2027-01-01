@@ -21,6 +21,8 @@ import (
 
 	"github.com/harness-sandbox/harness-sandbox/internal/control/api"
 	"github.com/harness-sandbox/harness-sandbox/internal/control/auth"
+	dshext "github.com/harness-sandbox/harness-sandbox/internal/control/extensions/dsh"
+	ctli18n "github.com/harness-sandbox/harness-sandbox/internal/control/i18n"
 	"github.com/harness-sandbox/harness-sandbox/internal/control/ice"
 	"github.com/harness-sandbox/harness-sandbox/internal/control/instance"
 	"github.com/harness-sandbox/harness-sandbox/internal/control/lease"
@@ -41,7 +43,16 @@ type testEnv struct {
 	hosts        *instance.HostRegistry
 }
 
+type testEnvOptions struct {
+	enableDSH bool
+}
+
 func newTestEnv(t *testing.T) *testEnv {
+	t.Helper()
+	return newTestEnvWithOptions(t, testEnvOptions{enableDSH: true})
+}
+
+func newTestEnvWithOptions(t *testing.T, opts testEnvOptions) *testEnv {
 	t.Helper()
 	ctx := context.Background()
 	clk := clock.Real()
@@ -116,23 +127,39 @@ func newTestEnv(t *testing.T) *testEnv {
 		t.Fatal(err)
 	}
 	polEngine := policy.NewEngine(db.GORM, policy.NewRegistry(), signer, clk)
+	i18nCat := ctli18n.NewCatalog()
 	sigHub, err := signal.NewHub("/v1/signal/ws", []byte("test-signal-secret"), clk)
 	if err != nil {
 		t.Fatal(err)
 	}
 	meshSvc := mesh.NewService(db.GORM, presenceStore, polEngine, sigHub, clk)
+	if err := meshSvc.RegisterPolicy(polEngine); err != nil {
+		t.Fatal(err)
+	}
+	if err := instance.RegisterPolicy(polEngine); err != nil {
+		t.Fatal(err)
+	}
 	hosts := instance.NewHostRegistry(clk)
+	provReg := instance.NewProviderRegistry()
+	if opts.enableDSH {
+		if err := dshext.Register(dshext.Options{
+			Policy:    polEngine,
+			Providers: provReg,
+			Hosts:     hosts,
+			I18n:      i18nCat,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	instSvc := instance.NewService(instance.Config{
-		DB:     db.GORM,
-		Leases: leaseStore,
-		Hosts:  hosts,
-		Providers: map[string]instance.Provider{
-			store.ProviderSandboxSlot: instance.NewSandboxSlotProvider(hosts, "", nil),
-		},
-		Mesh:   meshSvc,
-		Policy: polEngine,
-		Hub:    sigHub,
-		Clock:  clk,
+		DB:               db.GORM,
+		Leases:           leaseStore,
+		Hosts:            hosts,
+		ProviderRegistry: provReg,
+		Mesh:             meshSvc,
+		Policy:           polEngine,
+		Hub:              sigHub,
+		Clock:            clk,
 	})
 
 	srv := api.NewServer(api.Deps{
@@ -143,6 +170,7 @@ func newTestEnv(t *testing.T) *testEnv {
 		Signal:         sigHub,
 		Instances:      instSvc,
 		Hosts:          hosts,
+		I18n:           i18nCat,
 		CompatPrefixes: []string{"/client"},
 		Readiness: func(rctx context.Context) error {
 			if err := db.Ping(rctx); err != nil {
@@ -866,5 +894,171 @@ func TestPolicyRulePatchLifecycleAndGuards(t *testing.T) {
 	})
 	if st != http.StatusNotFound {
 		t.Fatalf("expected 404 for unknown policy rule id, got %d", st)
+	}
+}
+
+func TestDSHExtensionDisabledBareBaseAndDynamicRegistration(t *testing.T) {
+	env := newTestEnvWithOptions(t, testEnvOptions{enableDSH: false})
+	base := env.ts.URL
+
+	st, setupResp := doJSON(t, http.MethodPost, base+"/v1/auth/setup", "", map[string]any{
+		"username":    "bareadmin",
+		"password":    "Secret123!",
+		"displayName": "Bare Admin",
+	})
+	if st != http.StatusCreated {
+		t.Fatalf("setup failed: %d %v", st, setupResp)
+	}
+	adminTok := setupResp["token"].(string)
+
+	st, guestUser := doJSON(t, http.MethodPost, base+"/v1/users", adminTok, map[string]any{
+		"username":    "bareguest",
+		"password":    "GuestPass123!",
+		"displayName": "Bare Guest",
+	})
+	if st != http.StatusCreated {
+		t.Fatalf("create guest failed: %d %v", st, guestUser)
+	}
+	guestID := guestUser["id"].(string)
+	_, guestLogin := doJSON(t, http.MethodPost, base+"/v1/auth/login", "", map[string]any{
+		"username": "bareguest",
+		"password": "GuestPass123!",
+	})
+	guestTok := guestLogin["token"].(string)
+
+	// 1. Bare base exposes ONLY mesh and compute (0 dsh).
+	st, capsBody := doJSON(t, http.MethodGet, base+"/v1/policy/capabilities", adminTok, nil)
+	if st != http.StatusOK {
+		t.Fatalf("list capabilities: %d %v", st, capsBody)
+	}
+	rawDomains := capsBody["domains"].([]any)
+	domainNames := make([]string, 0, len(rawDomains))
+	for _, item := range rawDomains {
+		domainNames = append(domainNames, item.(map[string]any)["domain"].(string))
+	}
+	if len(domainNames) != 2 || domainNames[0] != "compute" || domainNames[1] != "mesh" {
+		t.Fatalf("expected ONLY [compute mesh] when DSH extension disabled, got %v", domainNames)
+	}
+
+	// 2. Creating sandbox_slot instance fails cleanly (400) because DSH extension is disabled.
+	st, errBody := doJSON(t, http.MethodPost, base+"/v1/instances", adminTok, map[string]any{
+		"provider": "sandbox_slot",
+	})
+	if st != http.StatusBadRequest {
+		t.Fatalf("expected 400 when sandbox_slot provider is disabled, got %d %v", st, errBody)
+	}
+
+	// 3. Register a node and verify POST /v1/policy/ticket rejects missing/empty domain with HTTP 400!
+	nodeID, _, _ := registerTestNode(t, base, adminTok, "bare-node-1", "")
+	st, missingDom := doJSON(t, http.MethodPost, base+"/v1/policy/ticket", adminTok, map[string]any{
+		"nodeId": nodeID,
+	})
+	if st != http.StatusBadRequest || missingDom["code"] != "validation_error" {
+		t.Fatalf("expected 400 validation_error when domain omitted on ticket, got %d %v", st, missingDom)
+	}
+
+	// 4. Dynamically register "dsh" via POST /v1/policy/capabilities (twice to verify idempotency!).
+	dshSpec := map[string]any{
+		"domain":      "dsh",
+		"description": "Dynamically registered DSH Gatekeeper capabilities",
+		"capabilities": []map[string]any{
+			{"action": "*", "label": "Full DSH Access", "conditions": []string{"paths", "readonly", "session_id"}},
+			{"action": "route:sidebar/files/read", "label": "Read Files", "conditions": []string{"paths", "readonly"}},
+			{"action": "route:terminal/*", "label": "Terminals", "conditions": []string{"paths"}},
+		},
+	}
+	for i := 0; i < 2; i++ {
+		st, regResp := doJSON(t, http.MethodPost, base+"/v1/policy/capabilities", adminTok, dshSpec)
+		if st != http.StatusOK || regResp["domain"] != "dsh" {
+			t.Fatalf("dynamic dsh registration attempt %d failed: %d %v", i+1, st, regResp)
+		}
+	}
+
+	// Now GET /v1/policy/capabilities includes dsh!
+	st, capsAfter := doJSON(t, http.MethodGet, base+"/v1/policy/capabilities", adminTok, nil)
+	if st != http.StatusOK || len(capsAfter["domains"].([]any)) != 3 {
+		t.Fatalf("expected 3 domains after dynamic dsh registration, got %d %v", st, capsAfter)
+	}
+
+	// 5. Create dsh rule + issue signed Ed25519 ticket using generic base evaluator (no Go DomainHandler).
+	st, ruleResp := doJSON(t, http.MethodPost, base+"/v1/policies", adminTok, map[string]any{
+		"source":       "owner",
+		"domain":       "dsh",
+		"subjectType":  "user",
+		"subjectId":    guestID,
+		"resourceType": "node",
+		"resourceId":   nodeID,
+		"action":       "route:sidebar/files/read",
+		"effect":       "allow",
+		"conditions":   map[string]any{"paths": []string{"/workspace/docs"}, "readonly": true},
+	})
+	if st != http.StatusOK {
+		t.Fatalf("create dynamic dsh rule failed: %d %v", st, ruleResp)
+	}
+
+	st, ticketResp := doJSON(t, http.MethodPost, base+"/v1/policy/ticket", guestTok, map[string]any{
+		"nodeId": nodeID,
+		"domain": "dsh",
+	})
+	if st != http.StatusOK {
+		t.Fatalf("issue ticket for dynamically registered dsh domain failed: %d %v", st, ticketResp)
+	}
+	claims, err := env.policyEngine.Signer().Verify(ticketResp["ticket"].(string))
+	if err != nil {
+		t.Fatalf("verify ticket: %v", err)
+	}
+	if claims.Domain != "dsh" || len(claims.Allow) != 1 || claims.Allow[0] != "route:sidebar/files/read" {
+		t.Fatalf("unexpected ticket claims on dynamic dsh domain: %+v", claims)
+	}
+	// Because the Go DSH extension is disabled, no Go DomainHandler ran EnrichTicket.
+	if len(claims.DomainClaims) != 0 {
+		t.Fatalf("expected no Go extension domain_claims when DSH extension disabled, got %+v", claims.DomainClaims)
+	}
+}
+
+func TestDSHExtensionEnabledTicketEnrichmentAndValidation(t *testing.T) {
+	env := newTestEnvWithOptions(t, testEnvOptions{enableDSH: true})
+	base := env.ts.URL
+
+	st, setupResp := doJSON(t, http.MethodPost, base+"/v1/auth/setup", "", map[string]any{
+		"username":    "dshadmin",
+		"password":    "Secret123!",
+		"displayName": "DSH Admin",
+	})
+	if st != http.StatusCreated {
+		t.Fatalf("setup failed: %d %v", st, setupResp)
+	}
+	adminTok := setupResp["token"].(string)
+	nodeID, _, _ := registerTestNode(t, base, adminTok, "dsh-node-1", "")
+
+	// ValidateRule rejects invalid dsh action via HTTP 400.
+	st, badRule := doJSON(t, http.MethodPost, base+"/v1/policies", adminTok, map[string]any{
+		"source":       "admin",
+		"domain":       "dsh",
+		"subjectType":  "any",
+		"subjectId":    "*",
+		"resourceType": "node",
+		"resourceId":   nodeID,
+		"action":       "not_a_route",
+		"effect":       "allow",
+	})
+	if st != http.StatusBadRequest {
+		t.Fatalf("expected 400 from dshDomainHandler.ValidateRule, got %d %v", st, badRule)
+	}
+
+	// Ticket issued with DSH extension enabled carries enriched domain_claims verified under Ed25519.
+	st, ticketResp := doJSON(t, http.MethodPost, base+"/v1/policy/ticket", adminTok, map[string]any{
+		"nodeId": nodeID,
+		"domain": "dsh",
+	})
+	if st != http.StatusOK {
+		t.Fatalf("issue dsh ticket failed: %d %v", st, ticketResp)
+	}
+	claims, err := env.policyEngine.Signer().Verify(ticketResp["ticket"].(string))
+	if err != nil {
+		t.Fatalf("verify ticket: %v", err)
+	}
+	if claims.DomainClaims["pep"] != "dsh-gatekeeper" || claims.DomainClaims["role"] != "owner" || claims.DomainClaims["scope"] != "full" {
+		t.Fatalf("expected enriched DSH domain_claims, got %+v", claims.DomainClaims)
 	}
 }

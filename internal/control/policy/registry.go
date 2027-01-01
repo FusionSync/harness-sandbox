@@ -22,56 +22,42 @@ type DomainCapabilities struct {
 	Capabilities []CapabilityDefinition `json:"capabilities"`
 }
 
-// Registry is the extensible Policy Capability Registry.
-// Pre-registers built-in `mesh`, `compute`, and `dsh` domains and allows runtime
-// dynamic registration of new domains/capabilities for plugins and apps.
+// Registry is the pure, domain-agnostic Policy Capability and Module Handler Registry.
+// NewRegistry starts completely empty; built-in Go modules, pluggable extensions, and
+// external runtime plugins each register their own domain definitions (and optional
+// in-process DomainHandler callbacks) into the registry.
 type Registry struct {
-	mu      sync.RWMutex
-	domains map[string]DomainCapabilities
+	mu       sync.RWMutex
+	domains  map[string]DomainCapabilities
+	handlers map[string]DomainHandler
 }
 
-// NewRegistry creates a Registry pre-populated with `mesh`, `compute`, and `dsh`.
+// NewRegistry creates an empty Registry with zero hardcoded business domains.
 func NewRegistry() *Registry {
-	r := &Registry{
-		domains: make(map[string]DomainCapabilities),
+	return &Registry{
+		domains:  make(map[string]DomainCapabilities),
+		handlers: make(map[string]DomainHandler),
 	}
-	_ = r.Register(DomainCapabilities{
-		Domain:      "mesh",
-		Description: "DeviceNet peer-to-peer and relayed mesh networking",
-		Capabilities: []CapabilityDefinition{
-			{Action: "*", Label: "All Mesh Actions", Description: "All mesh networking actions"},
-			{Action: "connect", Label: "Connect Peer", Description: "Establish DeviceNet connection and signal peer"},
-			{Action: "signal", Label: "Exchange Signals", Description: "Exchange signaling envelopes with peer"},
-			{Action: "relay", Label: "Relay Traffic", Description: "Use circuit relay or TURN toward peer"},
-		},
-	})
-	_ = r.Register(DomainCapabilities{
-		Domain:      "compute",
-		Description: "Isolated instance lifecycle, Click-to-Wake, and data-plane proxy",
-		Capabilities: []CapabilityDefinition{
-			{Action: "*", Label: "All Compute Actions", Description: "All compute instance actions"},
-			{Action: "wake", Label: "Wake Instance", Description: "Trigger Click-to-Wake on a suspended instance"},
-			{Action: "lifecycle", Label: "Manage Lifecycle", Description: "Start, suspend, stop, or delete an instance"},
-			{Action: "proxy", Label: "Data-Plane Proxy", Description: "Access instance HTTP/WS data-plane proxy"},
-		},
-	})
-	_ = r.Register(DomainCapabilities{
-		Domain:      "dsh",
-		Description: "Fine-grained DSH Gatekeeper PEP routes and workspace capabilities",
-		Capabilities: []CapabilityDefinition{
-			{Action: "*", Label: "Full DSH Access", Description: "Full DSH application access", Conditions: []string{"paths", "readonly", "session_id"}},
-			{Action: "route:api/session/*", Label: "Agent Session APIs", Description: "Access DSH agent session APIs", Conditions: []string{"session_id", "readonly"}},
-			{Action: "route:terminal/*", Label: "Interactive Terminals", Description: "Open and interact with DSH PTY terminals", Conditions: []string{"paths"}},
-			{Action: "route:sidebar/files/read", Label: "Read Workspace Files", Description: "Read workspace files via sidebar", Conditions: []string{"paths", "readonly"}},
-			{Action: "route:sidebar/files/write", Label: "Write Workspace Files", Description: "Write or modify workspace files via sidebar", Conditions: []string{"paths"}},
-			{Action: "route:sidebar/git", Label: "Workspace Git Access", Description: "Access sidebar Git status and operations", Conditions: []string{"paths", "readonly"}},
-		},
-	})
-	return r
 }
 
-// Register dynamically registers or extends a domain and its capability dictionary.
+// RegisterCapability idempotently registers or extends a capability domain dictionary.
+// If an in-process DomainHandler is already registered for the domain, it is preserved.
+func (r *Registry) RegisterCapability(dc DomainCapabilities) error {
+	return r.upsertDomain(dc, nil, false)
+}
+
+// Register is an alias for RegisterCapability for compatibility with external callers.
 func (r *Registry) Register(dc DomainCapabilities) error {
+	return r.RegisterCapability(dc)
+}
+
+// RegisterModule idempotently registers a capability domain dictionary together with
+// its in-process Go DomainHandler callbacks.
+func (r *Registry) RegisterModule(dc DomainCapabilities, handler DomainHandler) error {
+	return r.upsertDomain(dc, handler, true)
+}
+
+func (r *Registry) upsertDomain(dc DomainCapabilities, handler DomainHandler, setHandler bool) error {
 	dc.Domain = strings.TrimSpace(dc.Domain)
 	if dc.Domain == "" || dc.Domain == "*" {
 		return errors.New("policy: domain must be a non-empty name (not '*')")
@@ -99,6 +85,9 @@ func (r *Registry) Register(dc DomainCapabilities) error {
 			return errors.New("policy: capability action cannot be empty")
 		}
 		c.Action = action
+		if len(c.Conditions) > 0 {
+			c.Conditions = append([]string(nil), c.Conditions...)
+		}
 		capMap[action] = c
 	}
 
@@ -113,7 +102,30 @@ func (r *Registry) Register(dc DomainCapabilities) error {
 		Description:  dc.Description,
 		Capabilities: merged,
 	}
+	if setHandler {
+		if handler != nil {
+			r.handlers[dc.Domain] = handler
+		} else {
+			delete(r.handlers, dc.Domain)
+		}
+	}
 	return nil
+}
+
+// Handler returns the registered Go DomainHandler for domain, or nil when the domain
+// uses the generic base evaluator (e.g., dynamically registered external plugins).
+func (r *Registry) Handler(domain string) DomainHandler {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.handlers[strings.TrimSpace(domain)]
+}
+
+// Has reports whether domain is registered in the capability catalog.
+func (r *Registry) Has(domain string) bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	_, ok := r.domains[strings.TrimSpace(domain)]
+	return ok
 }
 
 // List returns all registered domain capability dictionaries sorted by domain name.

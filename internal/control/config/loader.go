@@ -34,9 +34,10 @@ func Defaults() Config {
 		Supervisor: SupervisorConfig{
 			LeaseTTL: 30 * time.Second,
 		},
-		CompatPrefixes: []string{"/client"},
-		WakeHoldTTL:    30 * time.Second,
-		WakeRetryAfter: 1500 * time.Millisecond,
+		CompatPrefixes:     []string{"/client"},
+		WakeHoldTTL:        30 * time.Second,
+		WakeRetryAfter:     1500 * time.Millisecond,
+		EnableDSHExtension: true,
 	}
 }
 
@@ -172,6 +173,15 @@ func LoadFrom(lookup func(string) (string, bool)) (Config, error) {
 			return Config{}, fmt.Errorf("%w: HARNESS_CONTROL_WAKE_RETRY_AFTER: %v", ErrInvalidConfig, err)
 		}
 		cfg.WakeRetryAfter = d
+	}
+
+	// Pluggable extensions.
+	if v, ok := lookup("HARNESS_ENABLE_DSH_EXTENSION"); ok && strings.TrimSpace(v) != "" {
+		b, err := strconv.ParseBool(strings.TrimSpace(v))
+		if err != nil {
+			return Config{}, fmt.Errorf("%w: HARNESS_ENABLE_DSH_EXTENSION: %v", ErrInvalidConfig, err)
+		}
+		cfg.EnableDSHExtension = b
 	}
 
 	if err := Validate(cfg); err != nil {

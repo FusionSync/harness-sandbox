@@ -41,7 +41,7 @@ func (s *Server) handleListInstances(c *gin.Context) {
 type createInstanceRequest struct {
 	OwnerID      string             `json:"ownerId"`
 	NodeID       string             `json:"nodeId"`
-	Provider     string             `json:"provider" validate:"omitempty,oneof=sandbox_slot k8s_container cloud_vm"`
+	Provider     string             `json:"provider" validate:"omitempty,min=1,max=32"`
 	DesiredState string             `json:"desiredState" validate:"omitempty,oneof=running stopped"`
 	Spec         store.InstanceSpec `json:"spec"`
 	Extra        map[string]any     `json:"extra"`
